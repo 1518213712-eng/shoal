@@ -1,0 +1,207 @@
+/* 设置页的布局和行样式。通用颜色、字体与控件沿用 style.css 的变量。 */
+#settings .sheet > .settings-shell { max-width: 1120px; margin: 24px auto 0; }
+.settings-shell { display: grid; grid-template-columns: 176px minmax(0, 1fr); gap: 44px; align-items: start; min-width: 0; }
+.settings-nav { position: sticky; top: 76px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.settings-nav button { min-height: 36px; padding: 0 12px; border-radius: 11px; color: var(--soft); font-size: 14px; text-align: left; transition: color .16s, background .16s; }
+.settings-nav button:hover { color: var(--ink); background: var(--hover); }
+.settings-nav button[aria-selected="true"] { color: var(--ink); background: var(--on); }
+.settings-panels { min-width: 0; max-width: 780px; }
+.settings-panels > section { min-width: 0; padding: 0 0 48px; margin: 0; }
+.settings-panels > section[data-active="false"] { display: none; }
+.settings-panels .sh { padding-bottom: 18px; gap: 20px; }
+.settings-panels .sh h3 { font-size: 20px; font-weight: 550; line-height: 1.35; }
+.settings-panels .sh p { max-width: 92ch; margin-top: 4px; font-size: 13px; line-height: 1.5; color: var(--faint); }
+.settings-panels .sh > .btn { flex: none; white-space: nowrap; }
+
+/* 账号 */
+.account-list, .missing-list { min-width: 0; }
+.account-row { border-top: 1px solid var(--line); min-width: 0; }
+.account-top { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 14px; align-items: center; min-width: 0; }
+.account-head { display: grid; grid-template-columns: minmax(0, 1fr) 152px 190px 20px; align-items: center; gap: 20px; width: 100%; min-width: 0; min-height: 64px; color: var(--soft); }
+.account-head:hover { color: var(--ink); }
+.account-head .sub-who { min-width: 0; }
+.account-head .sub-who b { color: var(--ink); font-weight: 500; }
+.account-status { position: relative; padding-left: 14px; white-space: nowrap; font-size: 13px; color: var(--soft); }
+.account-status::before { content: ""; position: absolute; left: 0; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-radius: 1.5px; background: var(--rail); }
+.account-status[data-tone="ok"]::before { background: var(--lagoon); }
+.account-status[data-tone="warn"] { color: var(--amber); }
+.account-status[data-tone="warn"]::before { background: var(--amber); }
+/* 额度条一格一格的，和侧栏底部那排是同一种 */
+.qmin { display: grid; grid-template-columns: 44px 1fr 44px; align-items: center; gap: 10px; width: 100%; }
+.qmin small { color: var(--faint); font-size: 12px; white-space: nowrap; }
+.qmin i { height: 8px; background: linear-gradient(90deg, var(--who) var(--v), var(--on) 0); -webkit-mask: repeating-linear-gradient(90deg, #000 0 4px, transparent 4px 6px); mask: repeating-linear-gradient(90deg, #000 0 4px, transparent 4px 6px); }
+.qmin em { font: 13px var(--mono); font-variant-numeric: tabular-nums; color: var(--ink); text-align: right; }
+.qmin em:nth-child(2) { grid-column: 2 / -1; }
+.qmin[data-low] em { color: var(--amber); }
+.account-quota { min-width: 0; }
+.account-arrow { display: grid; place-items: center; color: var(--faint); }
+.account-arrow .ic, .missing-toggle .ic { width: 14px; height: 14px; transition: rotate .22s var(--silk); }
+[aria-expanded="true"] > .account-arrow .ic, .missing-toggle[aria-expanded="true"] .ic { rotate: 180deg; }
+.account-primary { display: inline-flex; align-items: center; justify-content: flex-end; min-width: 62px; }
+.account-primary .btn { height: 30px; padding-inline: 11px; }
+.account-details { max-height: 0; overflow: hidden; opacity: 0; transition: max-height .16s var(--silk), opacity .16s ease-out; }
+.account-row.is-open .account-details { max-height: 420px; padding: 0 0 14px 36px; opacity: 1; }
+.account-tools { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; min-width: 0; padding: 10px 0; }
+.account-tools .cl { min-width: 0; }
+.account-tools .cl .nm { display: block; font-style: normal; font-size: 12px; color: var(--faint); }
+.account-more { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; padding-top: 2px; }
+.account-full-quota { min-width: 0; }
+.account-more > .ib { width: 48px; height: 30px; color: var(--soft); display: inline-flex; align-items: center; justify-content: center; gap: 3px; }
+.account-more > .ib:hover, .account-more > .ib:focus-visible { color: var(--ink); background: var(--hover); }
+.account-more .cut-label { display: inline; font-size: 11px; }
+.account-row[data-missing] .account-head { opacity: .7; }
+.missing-group { margin-top: 18px; }
+.missing-toggle { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 48px; padding: 0 3px 0 0; border-top: 1px solid var(--line); color: var(--soft); }
+.missing-toggle:hover { color: var(--ink); }
+.missing-toggle span { flex: 1; }
+.missing-toggle small { color: var(--faint); }
+.missing-list { display: none; }
+.missing-list.is-open { display: block; animation: settings-fade .16s ease-out both; }
+@keyframes settings-fade { from { opacity: 0; } }
+
+/* 第三方接口 */
+#settings .fold { margin: 0 0 14px; }
+#settings .fold.on { padding-bottom: 10px; }
+#settings .fold form[data-form="api"] { max-width: none; gap: 12px; }
+.api-connect-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto; gap: 12px; align-items: end; }
+.api-field { position: relative; display: grid; gap: 6px; min-width: 0; }
+#settings .api-field label { margin: 0; font-size: 13px; line-height: 1.4; color: var(--soft); }
+#settings .api-field input { width: 100%; height: 40px; padding: 0 13px; border: 0; border-radius: 11px; background: var(--hover); color: var(--ink); font: 14px/1.4 var(--sans); }
+#settings .api-field input::placeholder { color: var(--faint); }
+.api-getkey { position: absolute; right: 0; top: 0; font-size: 12px; line-height: 18px; color: var(--soft); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--rail); }
+.api-getkey:hover { color: var(--ink); }
+#settings .api-connect { height: 40px; min-width: 72px; margin: 0; padding-inline: 18px; border-radius: 11px; white-space: nowrap; }
+.api-notes { display: grid; gap: 3px; margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--faint); }
+.api-notes .field-warning, .api-notes .field-error { color: var(--amber); }
+.api-model { max-width: 360px; }
+.api-presets { display: flex; flex-wrap: wrap; gap: 4px; margin-inline: -9px; }
+.api-presets > button { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 0 9px; border-radius: 9px; color: var(--soft); font-size: 12px; }
+.api-presets > button:hover, .api-presets > button[aria-checked="true"] { background: var(--on); color: var(--ink); }
+#settings .mem.api { margin-top: 0; padding-block: 13px; }
+#settings .mem.api .ib { width: 30px; }
+#settings .api-meta { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 22px; }
+#settings .api-meta > small { flex: 0 1 auto; min-width: 0; }
+#settings .api-meta .picklist { flex: none; height: 22px; gap: 4px; font-size: 13px; color: var(--soft); }
+#settings .api-meta .picklist::before { content: "·"; color: var(--faint); margin-right: 6px; }
+#settings .api-meta .picklist:hover { color: var(--ink); }
+#settings .api-meta .picklist .ic { width: 12px; height: 12px; }
+/* 从别的应用导入：一句话加一个按钮，按钮只占自己的宽度 */
+#settings .mem.take { grid-template-columns: minmax(0, 1fr) auto; min-height: 56px; }
+#settings .mem.take .wide { grid-column: 1; }
+
+/* 通用设置行 */
+.settings-panels .srow { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 28px; align-items: center; padding: 14px 0; border-top: 1px solid var(--line); }
+.settings-panels .srow-l { min-width: 0; }
+.settings-panels .srow-name { display: block; font-size: 14px; font-weight: 500; color: var(--ink); line-height: 1.5; }
+.settings-panels .srow-desc { max-width: 80ch; margin-top: 2px; font-size: 13px; color: var(--faint); line-height: 1.55; text-wrap: pretty; }
+.settings-panels .srow-r { justify-self: end; min-width: 0; }
+.settings-panels .srow .seg { width: fit-content; height: 32px; padding: 3px; border-radius: 10px; grid-auto-columns: minmax(68px, 1fr); }
+.settings-panels .srow .seg button { height: 26px; min-width: 68px; padding: 0 10px; border-radius: 8px; font-size: 13px; white-space: nowrap; }
+.settings-panels .font-preview { display: grid; gap: 2px; margin-top: 10px; }
+.settings-panels .font-preview .fp-lbl { display: none; }
+.settings-panels .font-preview .fp-serif { font-family: "Shark Serif", Georgia, serif; font-size: 16px; }
+.settings-panels .font-preview .fp-sans { font-family: var(--sans); font-size: 13px; color: var(--soft); }
+.settings-panels .token-head { margin-top: 34px; padding-bottom: 12px; }
+.settings-panels .sfoot { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; margin-top: 32px; padding: 16px 0 0; border-top: 1px solid var(--line); color: var(--soft); }
+.settings-panels .sfoot-l { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; min-width: 0; }
+.settings-panels .sfoot b { font-size: 14px; font-weight: 400; }
+.settings-panels .sfoot small { font-size: 13px; color: var(--faint); }
+.settings-panels .sfoot-arr { font-size: 18px; line-height: 1; color: var(--faint); }
+.settings-panels .current-build { margin-top: 18px; font-size: 12px; line-height: 1.6; color: var(--faint); font-variant-numeric: tabular-nums; user-select: text; }
+.settings-panels .unhide { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 12px 0; border-top: 1px solid var(--line); }
+.settings-panels .unhide > span { display: inline-flex; gap: 8px; align-items: center; min-width: 0; }
+.settings-panels .unhide > span b { font-weight: 500; }
+.settings-panels .unhide > span small { color: var(--faint); }
+
+@media (max-width: 900px) {
+  #settings .sheet > .settings-shell { margin-top: 16px; }
+  .settings-shell { display: block; }
+  .settings-nav { position: sticky; top: 54px; z-index: 3; flex-direction: row; gap: 4px; overflow-x: auto; padding: 3px 0 9px; margin-bottom: 14px; background: var(--bg); scrollbar-width: none; }
+  .settings-nav button { flex: 0 0 auto; min-height: 32px; padding-inline: 11px; font-size: 13px; }
+  .settings-panels { max-width: none; }
+}
+@media (max-width: 1100px) and (min-width: 641px) {
+  .account-head { grid-template-columns: minmax(0, 1fr) 132px 150px 20px; gap: 14px; }
+  .account-status { white-space: normal; line-height: 1.3; }
+}
+@media (max-width: 640px) {
+  .api-connect-grid { grid-template-columns: minmax(0, 1fr); align-items: stretch; }
+  .api-connect { justify-self: start; }
+  .account-head { grid-template-columns: minmax(0, 1fr) auto 22px; gap: 8px; min-height: 58px; }
+  .account-status { display: none; }
+  .account-quota { justify-self: end; }
+  .account-row.is-open .account-details { padding-left: 0; }
+  .account-tools { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .settings-panels .srow { grid-template-columns: minmax(0, 1fr); row-gap: 10px; align-items: start; }
+  .settings-panels .srow-r { justify-self: stretch; display: flex; justify-content: flex-start; }
+  .settings-panels .srow .seg { width: 100%; grid-auto-columns: minmax(0, 1fr); }
+  .settings-panels .srow .seg button { min-width: 0; padding-inline: 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .account-details, .missing-list.is-open { transition: none; animation: none; }
+}
+
+/* 账号与表单的基础行，仅设置页使用。 */
+#settings .mem { display: grid; grid-template-columns: 24px minmax(0, 1.1fr) minmax(0, 1.4fr) minmax(110px, auto) minmax(30px, auto); align-items: center; gap: 14px; padding: 10px 0; border-top: 1px solid var(--line); line-height: 1.45; }
+#settings .mem b { font-weight: 400; font-size: 14px; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#settings .mem small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#settings .mem .mid b { font-size: 13px; color: var(--soft); }
+#settings .mem > i { min-width: 96px; text-align: right; }
+#settings .mem > span { min-width: 0; }
+#settings .toolcell { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; min-width: 0; font-size: 13px; color: var(--soft); overflow-wrap: anywhere; }
+#settings .toolcell { gap: 6px; }
+#settings .toolcell button { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px; color: var(--ink); border-radius: 7px; }
+#settings .toolcell button:hover:enabled, #settings .toolcell [aria-checked="true"] { background: var(--on); }
+#settings .toolcell button:disabled { opacity: .5; cursor: default; }
+#settings .toolcell code { font: 14px var(--mono); user-select: text; color: var(--ink); }
+#settings .fold { display: grid; grid-template-rows: 0fr; visibility: hidden; transition: grid-template-rows .16s var(--out), visibility .16s; }
+#settings .fold.on { grid-template-rows: 1fr; visibility: visible; }
+#settings .fold > * { overflow: hidden; min-height: 0; }
+#settings .fold form { display: grid; gap: 8px; max-width: 560px; }
+#settings .fold.on form { padding: 4px 4px 20px; }
+#settings .fold label { font-size: 13px; color: var(--soft); margin-top: 6px; }
+#settings .fold :is(input, textarea) { border: 0; border-radius: 10px; background: var(--hover); color: inherit; font: 14px/1.6 var(--sans); padding: 8px 13px; resize: none; }
+#settings .fold .btn { justify-self: start; margin-top: 8px; }
+#settings .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+#settings .chips button { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 13px 0 10px; border-radius: 11px; background: var(--hover); font-size: 13.5px; color: var(--soft); transition: background .16s, color .16s; }
+#settings .chips [aria-checked="true"] { color: var(--ink); background: var(--on); box-shadow: inset 0 0 0 1.5px var(--ink); }
+#settings .mem.api { grid-template-columns: 24px minmax(0, 1fr) minmax(0, 1.1fr) 30px; }
+#settings .quota { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; font-style: normal; font-size: 13px; }
+#settings .quota .qline { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 14px; }
+#settings .quota .qw { white-space: nowrap; color: var(--soft); }
+#settings .quota .qw em { font: 14px var(--mono); font-style: normal; font-variant-numeric: tabular-nums; color: var(--ink); }
+#settings .quota .qw em.amber { color: var(--amber); }
+#settings .quota small { display: block; max-width: 100%; text-align: right; }
+#settings .quota .lk { margin-right: -6px; }
+#settings .quota small .lk { padding: 0 4px; margin: 0; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--rail); }
+#settings .lk { color: var(--ink); font-size: 13px; padding: 3px 6px; border-radius: 7px; white-space: nowrap; }
+#settings .lk:hover { background: var(--on); }
+#settings .fold form[data-form="management"] { grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; max-width: none; }
+#settings .fold [data-form="management"] label { grid-column: 1 / -1; }
+#settings .fold [data-form="management"] input { min-width: 0; }
+#settings .fold [data-form="management"] .btn { margin-top: 0; }
+#settings .font-row .srow-r { align-self: start; }
+@media (max-width: 800px) { #settings .mem { grid-template-columns: 24px minmax(0, 1fr) auto auto; gap: 10px; } #settings .mem .mid { display: none; } }
+#settings .avpick { display: flex; align-items: center; gap: 10px; }
+#settings .avpick button { width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; background: var(--hover); overflow: hidden; transition: background .16s, box-shadow .16s; }
+#settings .avpick button:hover { background: var(--on); }
+#settings .avpick [aria-checked="true"] { background: var(--on); box-shadow: inset 0 0 0 1.5px var(--ink); }
+#settings .avpick .person { border-radius: 50%; object-fit: cover; }
+#settings .sub-who { display: flex; align-items: center; gap: 12px; min-width: 0; }
+#settings .sub-who > span { min-width: 0; }
+#settings .sub-who b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#settings .sub-who small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#settings .cl { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+#settings .toolcell .ver { overflow-wrap: anywhere; }
+#settings .tnote { display: flex; flex-wrap: wrap; gap: 2px 16px; color: var(--faint); }
+#settings .tnote small { display: inline; }
+#settings .syn { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+#settings .syn .seg { width: auto; padding: 2px; border-radius: 9px; }
+#settings .syn .seg button { height: 22px; padding: 0 10px; font-size: 12.5px; border-radius: 7px; }
+#settings .syn .ib { width: 28px; height: 28px; }
+#settings .c-syn .sync-st { color: var(--soft); font-size: 12.5px; }
+#settings .c-syn .sync-st.amber { color: var(--amber); }
+#settings .api-form { margin: 0 0 14px; }
+#settings .api-form form[data-form="api"] { max-width: none; display: grid; gap: 12px; }
+#settings .mem.api.flash { animation: settings-api-flash .16s ease-out both; }
+@keyframes settings-api-flash { from { background: var(--on); } to { background: transparent; } }

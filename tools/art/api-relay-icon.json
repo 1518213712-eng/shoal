@@ -1,0 +1,17 @@
+{
+  "stableId": "custom",
+  "label": "API",
+  "asset": "app/public/icons/api.svg",
+  "desktopBinding": "app/src/data.ts:custom.icon",
+  "viewBox": "0 0 24 24",
+  "preview": "tools/art/api-relay-icon-preview.html",
+  "previewScreenshot": "tools/art/api-relay-icon-preview.png",
+  "source": "hand-authored SVG",
+  "license": "project-owned",
+  "design": {
+    "meaning": "two endpoints handing a request through a local relay",
+    "darkTheme": "deep teal switchboard tile with mint route and amber input node",
+    "lightTheme": "same high-contrast tile remains legible against a light surface",
+    "smallSizes": [16, 24, 32]
+  }
+}

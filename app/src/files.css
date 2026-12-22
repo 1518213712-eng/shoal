@@ -1,0 +1,74 @@
+/* 对话里提到的文件：影音就地播放，其余一行一个，双击打开 */
+.got { display: grid; gap: 2px; margin-top: 12px; }
+.got video, .got img { display: block; max-width: 100%; max-height: min(420px, 56vh); border-radius: 14px; background: var(--sunk); }
+.got video { min-height: 120px; } .got audio { display: block; width: min(460px, 100%); height: 40px; }
+.got .file + .file:has(video, audio, img) { margin-top: 12px; }
+.got .fl { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 3px 10px; margin-inline: -10px; border-radius: 10px; font-size: 13px; cursor: default; }
+.got .fl:hover, .got .fl:focus-visible { background: var(--hover); }
+.got .fl b { font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; } .got .fl small { flex: none; color: var(--faint); }
+.got .fl span { margin-left: auto; display: flex; flex: none; } .got .fl .ic { flex: none; color: var(--faint); }
+.got .fl button, .got > button { min-height: 28px; padding: 0 8px; border-radius: 8px; font-size: 12.5px; color: var(--faint); white-space: nowrap; }
+.got .fl:is(:hover, :focus-within) button { color: var(--soft); } .got .fl button:hover, .got > button:hover { background: var(--on); color: var(--ink); }
+.got > button { justify-self: start; margin-left: -8px; }
+.att { flex-wrap: wrap; } .att button, .flist button { display: inline-flex; align-items: center; gap: 5px; font: inherit; color: inherit; overflow-wrap: anywhere; text-align: left; } .att button { font-size: 13px; color: var(--soft); }
+:is(.att, .flist) button:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+/* 输入框附件缩略图：保持比例，过宽或过高时裁切；移除按钮始终可见、可用键盘到达 */
+#files .fthumb { position: relative; display: inline-flex; flex: none; align-items: center; }
+#files .thumb-open { display: block; padding: 0; border-radius: 10px; overflow: hidden; background: var(--sunk); line-height: 0; }
+#files .thumb-open:focus-visible, .att-img:focus-visible, #files .thumb-x:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+#files .thumb-open img { display: block; height: 56px; width: auto; min-width: 40px; max-width: 112px; object-fit: cover; border-radius: 10px; }
+#files .thumb-x { position: absolute; top: 3px; right: 3px; width: 18px; height: 18px; padding: 0; border-radius: 50%; display: grid; place-items: center; background: var(--ink); color: var(--bg); opacity: 1; }
+#files .thumb-x .ic { width: 11px; height: 11px; }
+/* 用户消息里的图片附件：并排换行，保持原始比例 */
+.att-imgs { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; margin-bottom: 6px; }
+.att-img { display: block; width: fit-content; padding: 0; border-radius: 12px; overflow: hidden; line-height: 0; max-width: min(320px, 100%); }
+.att-img img { display: block; width: auto; height: auto; max-width: min(320px, 100%); max-height: 240px; object-fit: contain; border-radius: 12px; background: var(--sunk); }
+#queue .att-imgs { width: 100%; margin-bottom: 2px; }
+#queue .att-img { max-width: min(120px, 100%); }
+#queue .att-img img { max-width: min(120px, 100%); max-height: 72px; border-radius: 8px; }
+#queue .att { width: 100%; margin-bottom: 0; }
+
+/* 同一段回复中的连续作品一起排，文件信息始终留在各自的作品下方。 */
+.got :is(.artwork,.tracks,.paperwork,.file) { min-width:0; }
+.got .artwork { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,214px),1fr)); gap:12px; }
+.got .artwork .file { display:flex; flex-direction:column; justify-content:flex-start; margin:0; }
+.got .artwork .file+.file { margin-top:0; }
+.got .picture { display:grid; place-items:center; max-width:100%; cursor:zoom-in; border-radius:14px; padding:0; background:transparent; overflow:hidden; }
+.got .artwork .picture:focus-visible { outline:2px solid var(--lagoon); outline-offset:3px; }
+.got .artwork .picture img { width:auto; height:auto; max-width:100%; max-height:min(400px,50vh); object-fit:contain; border-radius:12px; }
+.got .artwork video { width:100%; background:#080b0e; }
+.got .artwork:has(.file+.file) :is(.picture,video) {
+  width:100%; height:clamp(195px,35cqw,300px); background:color-mix(in srgb,var(--desk-soft) 7%,transparent);
+  box-shadow:inset 0 0 0 1px var(--hair); object-fit:contain;
+}
+.got .artwork:has(.file+.file) .picture img { width:100%; height:100%; max-height:clamp(195px,35cqw,300px); }
+.got .artwork:has(.file+.file) video { background:#090b0e; }
+.got .artwork .file:only-child .picture { align-self:start; }
+.got :is(.artwork,.tracks) .fl { flex-wrap:wrap; gap:4px 7px; margin-inline:0; padding-inline:3px; }
+.got :is(.artwork,.tracks) .fl b { flex:1 1 70px; min-width:0; font-size:12px; }
+.got :is(.artwork,.tracks) .fl > span { margin-left:0; }
+.got .tracks .file:has(audio) { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; padding-block:4px; }
+.got .tracks audio { flex:1 1 250px; height:36px; width:auto; max-width:100%; }
+.got .tracks .file:has(audio) .fl { flex:1 1 175px; min-width:0; }
+.got .file:has(audio) .fl b { max-width:180px; }
+@container (max-width:385px) {
+  .got .artwork:has(.file+.file) :is(.picture,video),.got .artwork:has(.file+.file) .picture img { height:auto; max-height:310px; }
+  .got :is(.artwork,.tracks) .fl { row-gap:0; }
+  .got .file .fl button { padding-inline:6px; min-height:32px; }
+}
+dialog.reader.gallery { overflow:hidden; width:min(1200px,96vw); height: min(94vh,1100px); background:var(--desk); }
+.gallery .loupe {
+  overflow:auto; display:flex; min-height:0; min-width:0; overscroll-behavior:contain;
+  padding:12px; background-color:#101619; background-image:radial-gradient(#ffffff14 1px,transparent 1px); background-size:18px 18px;
+}
+.gallery .loupe:focus { outline:none; }
+.gallery .loupe:focus-visible { box-shadow:inset 0 0 0 2px #8ed5c642; }
+.gallery .loupe img { flex:none; margin:auto; max-width:100%; max-height:100%; object-fit:contain; cursor:zoom-in; }
+.gallery .loupe.full img { max-width:none; max-height:none; cursor:zoom-out; }
+.gallery [data-read="prev"], .gallery [data-read="next"] { font-size:18px; }
+.gallery [data-read] { min-height:34px; }
+@media (prefers-reduced-motion:no-preference) {
+  dialog.reader[open] { animation:document-in .18s cubic-bezier(.22,1,.36,1) both; }
+  @keyframes document-in { from { opacity:0; translate:0 6px; } to { opacity:1; translate:none; } }
+}
+

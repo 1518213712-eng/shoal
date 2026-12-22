@@ -1,0 +1,214 @@
+import { timingSafeEqual } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import WebSocket, { WebSocketServer } from "ws";
+import { FRAME, type MacMsg, type PhoneHello, type PhoneMsg } from "../../../shared/remote";
+import { b64, Channel, ephemeral, newSecret, openHello, sealHello, text, utf8 } from "../../../shared/secure";
+import { hello, object, parse, phone } from "./validate";
+
+const files = new Map([
+  ["/", ["index.html", "text/html"]],
+  ["/index.html", ["index.html", "text/html"]],
+  ["/phone.js", ["phone.js", "text/javascript"]],
+  ["/phone.css", ["phone.css", "text/css"]],
+  ["/manifest.webmanifest", ["manifest.webmanifest", "application/manifest+json"]],
+  ["/icon-180.png", ["icon-180.png", "image/png"]],
+  ["/icon-192.png", ["icon-192.png", "image/png"]],
+  ["/icon-512.png", ["icon-512.png", "image/png"]],
+]);
+const headers = {
+  "Content-Security-Policy":
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' wss: ws:; manifest-src 'self'; img-src 'self' blob: data:; media-src blob:",
+  "Referrer-Policy": "no-referrer",
+  // no-transform：走用户自己的域名时，Cloudflare 可能往网页里塞统计脚本。不让它动我们的网页
+  "Cache-Control": "no-store, no-transform",
+  "X-Frame-Options": "DENY",
+  "X-Content-Type-Options": "nosniff",
+};
+
+export interface Peer {
+  send(msg: MacMsg): void;
+  jpeg(data: Buffer): void;
+  end(): void;
+}
+
+export function gateway(
+  dir: string,
+  address: string,
+  hooks: {
+    /** dev：用记住的那把钥匙握的手，是哪台。 */
+    connect(peer: Peer, info: PhoneHello, dev?: string): void;
+    /** 记住的手机的钥匙。不认识返回 undefined。 */
+    device?(id: string): Uint8Array | undefined;
+    home?(id: string): boolean;
+    allowed(peer: Peer): boolean;
+    receive(msg: PhoneMsg): void;
+    disconnect(peer: Peer): void;
+    stop(): void;
+    now(): number;
+  },
+) {
+  /** 这张二维码的口令。没在配新手机时没有：这时只有记住的手机进得来。 */
+  let secret: Uint8Array | undefined;
+  /** 猜错太多次以后，先谁都不接一会儿。 */
+  let quiet = 0;
+  const server = createServer(async (req, res) => {
+    const file = req.method === "GET" && files.get(req.url ?? "");
+    if (file) {
+      try {
+        const body = await readFile(join(dir, file[0]));
+        res.writeHead(200, { ...headers, "Content-Type": file[1] === "image/png" ? file[1] : file[1] + "; charset=utf-8" }).end(body);
+        return;
+      } catch {
+        /* 统一返回 404 */
+      }
+    }
+    res.writeHead(404, headers).end();
+  });
+  const sockets = new WebSocketServer({ noServer: true, maxPayload: 8192, perMessageDeflate: false });
+  let origin = "";
+  server.on("upgrade", (req, socket, head) => {
+    const host = req.headers.host;
+    // 只连不说话的也占地方；一台手机用不了这么多
+    if (hooks.now() < quiet || sockets.clients.size >= 16 || req.url !== "/p" || !origin || req.headers.origin !== origin || host !== new URL(origin).host) {
+      socket.on("error", () => socket.destroy());
+      socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+      return;
+    }
+    sockets.handleUpgrade(req, socket, head, accept);
+  });
+  let misses: number[] = [];
+  const seen = new Set<string>();
+  function accept(ws: WebSocket) {
+    let channel: Channel | undefined;
+    /** 握过手、还没收到它第一帧密文的：这时还不算连上。别人把录下的 Hello 重放一遍，到不了下一步。 */
+    let pending: { info: PhoneHello; device?: { id: string; key: Uint8Array } } | undefined;
+    const deadline = hooks.now() + 10000;
+    const timer = setTimeout(() => ws.terminate(), 10000);
+    let alive = true;
+    const heartbeat = setInterval(() => {
+      if (!alive) return ws.terminate();
+      alive = false;
+      if (ws.readyState === WebSocket.OPEN) ws.ping();
+    }, 15000);
+    ws.on("pong", () => {
+      alive = true;
+    });
+    const peer: Peer = {
+      send(msg) {
+        if (channel && ws.readyState === WebSocket.OPEN) ws.send(channel.seal(FRAME.json, utf8(JSON.stringify(msg))));
+      },
+      jpeg(data) {
+        if (channel && ws.readyState === WebSocket.OPEN) ws.send(channel.seal(FRAME.jpeg, data));
+      },
+      end() {
+        ws.close();
+        const force = setTimeout(() => ws.terminate(), 500);
+        ws.once("close", () => clearTimeout(force));
+      },
+    };
+    ws.on("error", () => ws.terminate());
+    ws.on("close", () => {
+      clearTimeout(timer);
+      clearInterval(heartbeat);
+      hooks.disconnect(peer);
+    });
+    ws.on("message", (data: Buffer, binary) => {
+      if (!origin || ws.readyState !== WebSocket.OPEN) return;
+      if (!channel) {
+        const now = hooks.now();
+        if (now >= deadline || data.length > 8192) return ws.terminate();
+        const raw = binary ? undefined : parse(data.toString()), dev = object(raw) && raw.d !== undefined ? String(raw.d) : undefined;
+        let psk = secret;
+        if (dev !== undefined) {
+          psk = /^[A-Za-z0-9_-]{8,24}$/.test(dev) ? hooks.device?.(dev) : undefined;
+          // 不认识这台：明说，手机好把存着的钥匙丢掉，不然它会一直白连
+          if (!psk) { ws.send(JSON.stringify({ no: "forgotten" })); return peer.end(); }
+        }
+        const opened = psk && raw !== undefined && openHello(psk, "phone", raw);
+        if (!psk || !opened || !hello(opened.body)) {
+          // 主屏幕的旧配对码与新钥匙共用设备号。明说已作废，猜错仍照常计数。
+          if (dev && !opened && hooks.home?.(dev)) {
+            ws.send(JSON.stringify({ no: "forgotten" }));
+            peer.end();
+          } else ws.terminate();
+          misses = misses.filter((t) => now - t < 60000);
+          if (misses.push(now) > 20) { quiet = now + 60000; misses = []; hooks.stop(); }
+          return;
+        }
+        // ws 只在建连接时公开 maxPayload，握手后才放宽分片累计上限。
+        const receiver = (ws as WebSocket & { _receiver: { _maxPayload: number } })._receiver;
+        if (receiver?._maxPayload !== 8192) return ws.terminate();
+        receiver._maxPayload = 256 * 1024;
+        const mine = ephemeral();
+        channel = new Channel("mac", psk, mine, opened.key);
+        ws.send(JSON.stringify(sealHello(psk, "mac", mine, {})));
+        // Hello 本身没有时效，旧的重连包不能再换一次会话。
+        const key = b64(opened.key);
+        if (seen.has(key)) {
+          peer.send({ t: "no", why: "used" });
+          return peer.end();
+        }
+        if (seen.size > 4096) seen.clear();
+        seen.add(key);
+        pending = { info: opened.body, ...(dev !== undefined ? { device: { id: dev, key: psk } } : {}) };
+        return;
+      }
+      const frame = binary && data.length <= 256 * 1024 && channel.open(data);
+      if (!frame || frame.kind !== FRAME.json) return ws.terminate();
+      if (pending) {
+        const { info, device } = pending;
+        pending = undefined;
+        clearTimeout(timer);
+        // 两个 Hello 可能同时用同一个码握手，收到首帧时再确认钥匙没被换掉或过期。
+        if (device) {
+          const current = hooks.device?.(device.id);
+          if (!current || !timingSafeEqual(current, device.key)) return peer.end();
+        }
+        hooks.connect(peer, info, device?.id);
+      }
+      if (!hooks.allowed(peer)) return;
+      const msg = parse(text(frame.body));
+      if (phone(msg)) hooks.receive(msg);
+    });
+  }
+  let closed = false;
+  const port = new Promise<number | undefined>((resolve) => {
+    server.once("close", () => resolve(undefined));
+    server.on("error", () => resolve(undefined));
+    server.listen(0, address, () => {
+      if (closed) return server.close();
+      const addr = server.address();
+      resolve(addr && typeof addr !== "string" ? addr.port : undefined);
+    });
+  });
+  return {
+    port,
+    /** 从这个网址进来的才认。 */
+    listen(base: string) {
+      origin = base;
+    },
+    /** 出一张新的二维码；上一张作废。 */
+    offer() {
+      secret?.fill(0);
+      secret = newSecret();
+      return origin + "/#" + b64(secret);
+    },
+    /** 不配新手机了：二维码作废，记住的手机照样进得来。 */
+    revoke() {
+      secret?.fill(0);
+      secret = undefined;
+    },
+    close() {
+      closed = true;
+      origin = "";
+      secret?.fill(0);
+      secret = undefined;
+      for (const ws of sockets.clients) if (ws.readyState === WebSocket.OPEN) ws.terminate();
+      sockets.close();
+      server.close();
+      server.closeAllConnections();
+    },
+  };
+}

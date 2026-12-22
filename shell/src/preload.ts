@@ -1,0 +1,18 @@
+// 给界面的几样东西（app/src/live.ts 的 Shell）。只搬话，不做判断：能不能做由外壳看是谁在问。
+import { contextBridge, ipcRenderer, webUtils } from "electron";
+import type { Shell } from "../../app/src/live";
+
+const call = (name: string, ...a: unknown[]) => ipcRenderer.invoke(name, ...a);
+const api: Shell = {
+  key: ipcRenderer.sendSync("key") as string,
+  pickFolder: (o) => call("folder", o) as ReturnType<Shell["pickFolder"]>, pickFiles: (o) => call("files", o) as Promise<string[]>,
+  pathOf: (f) => webUtils.getPathForFile(f), keepImage: (b, type) => call("image", b, type) as Promise<string>,
+  open: (u) => void call("open", u), openBrowser: (u, root) => call("browser", u, root) as ReturnType<NonNullable<Shell["openBrowser"]>>, file: (p, how) => call("file", p, how) as ReturnType<NonNullable<Shell["file"]>>, theme: (d, auto) => void call("theme", d, auto), notify: (title, body, talk) => void call("notify", title, body, talk),
+  run: (cmd, cwd) => call("run", cmd, cwd) as ReturnType<NonNullable<Shell["run"]>>,
+  web: (site) => void call("web", site), webOut: (site) => void call("web:out", site),
+  onGo: (fn) => void ipcRenderer.on("go", (_e, id: string) => fn(id)),
+};
+contextBridge.exposeInMainWorld("shark", api);
+// 红绿灯压在侧栏上，页面要给它让出位置；全屏时没有红绿灯
+addEventListener("DOMContentLoaded", () => document.documentElement.classList.add("mac"));
+ipcRenderer.on("full", (_e, yes: boolean) => document.documentElement.classList.toggle("full", yes));

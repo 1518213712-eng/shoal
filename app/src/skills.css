@@ -1,0 +1,1179 @@
+/* 技能管理页：黑白双主题、像素格矩阵、无卡片无阴影无新色。所有选择器以 #skills 开头。 */
+#skills {
+  background: var(--bg);
+  color: var(--ink);
+  overflow: hidden;
+  font: 400 14px/1.5 var(--sans);
+}
+
+#skills .sk-shell {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 0 var(--pg-gut) 0;
+}
+
+#skills.sk-drop::after {
+  content: "";
+  position: absolute;
+  inset: 8px;
+  border: 1.5px dashed var(--ink);
+  border-radius: 14px;
+  pointer-events: none;
+  z-index: 10;
+}
+
+/* 页头走共用的 .pg-head（style.css），下面一行小字是 .sk-sum，排版也沿用 .pg-sub */
+#skills .sk-head {
+  flex: none;
+}
+
+#skills .sk-sum {
+  margin-top: 0;
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+#skills .sk-sum .amber {
+  color: var(--amber);
+}
+
+#skills .sk-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-top: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+
+#skills .sk-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 190px;
+  max-width: 280px;
+  min-width: 150px;
+  height: 32px;
+  border-radius: 10px;
+  background: var(--hover);
+  padding: 0 8px 0 10px;
+  gap: 6px;
+}
+
+#skills .sk-search .ic {
+  width: 14px;
+  height: 14px;
+  color: var(--faint);
+  flex: none;
+}
+
+#skills .sk-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--ink);
+  font: 13px/1.4 var(--sans);
+}
+
+#skills .sk-search input::placeholder {
+  color: var(--faint);
+}
+
+#skills .sk-search:focus-within {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+}
+
+#skills .sk-clear {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--faint);
+  flex: none;
+}
+
+#skills .sk-clear:hover {
+  background: var(--on);
+  color: var(--ink);
+}
+
+#skills .sk-clear .ic {
+  width: 12px;
+  height: 12px;
+}
+
+#skills .sk-tools .seg {
+  flex: none;
+  height: 32px;
+  padding: 3px;
+  border-radius: 11px;
+  grid-auto-columns: auto;
+}
+
+#skills .sk-tools .seg button {
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 8px;
+  font-size: 13px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+#skills .sk-tools .seg .th {
+  border-radius: 8px;
+  display: none;
+}
+
+#skills .sk-tools .seg button[aria-pressed="true"] {
+  background: var(--on);
+  color: var(--ink);
+}
+
+[data-theme="white"] #skills .sk-tools .seg button[aria-pressed="true"] {
+  background: var(--bg);
+}
+
+#skills .sk-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex: none;
+}
+
+#skills .sk-actions .btn {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 10px;
+  gap: 6px;
+  white-space: nowrap;
+  box-shadow: none;
+  font-variant-numeric: tabular-nums;
+}
+
+#skills .sk-actions .btn .ic {
+  width: 14px;
+  height: 14px;
+}
+
+/* 行内条：全部同步确认、浏览器路径输入、报错与挪走路径提示 */
+#skills .sk-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--soft);
+  flex: none;
+}
+
+#skills .sk-strip.err {
+  color: var(--amber);
+}
+
+#skills .sk-strip .sk-strip-msg {
+  flex: 1 1 220px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+#skills .sk-strip code {
+  font: 12px var(--mono);
+  color: var(--ink);
+  user-select: text;
+  cursor: auto;
+  overflow-wrap: anywhere;
+}
+
+#skills .sk-strip .btn {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  box-shadow: none;
+}
+
+#skills .sk-addform {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+}
+
+#skills .sk-addform input {
+  flex: 1 1 220px;
+  min-width: 0;
+  height: 30px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--hover);
+  color: var(--ink);
+  font: 13px var(--mono);
+  padding: 0 10px;
+}
+
+#skills .sk-addform input::placeholder {
+  font-family: var(--sans);
+  color: var(--faint);
+}
+
+/* 图例：单行说明四种像素形状，不单靠颜色传递含义 */
+#skills .sk-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  padding: 7px 0;
+  font-size: 12px;
+  color: var(--faint);
+  flex: none;
+  min-height: 30px;
+}
+
+#skills .sk-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+#skills .sk-col-peek {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+  font-size: 12px;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity .14s var(--silk);
+}
+
+#skills .sk-col-peek.on {
+  opacity: 1;
+}
+
+#skills .sk-col-peek i {
+  width: 6px;
+  height: 6px;
+  border-radius: 1.5px;
+  background: var(--col-who, var(--ink));
+  flex: none;
+}
+
+#skills .sk-col-peek code {
+  font: 11.5px var(--mono);
+  color: var(--faint);
+}
+
+/* 矩阵主滚动区：表头纵向吸顶、左列横向吸左 */
+#skills .sk-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  padding-bottom: 36px;
+}
+
+#skills .sk-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+}
+
+#skills .sk-table th,
+#skills .sk-table td {
+  padding: 0;
+  border-bottom: 1px solid var(--line);
+  vertical-align: middle;
+}
+
+#skills .sk-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--bg);
+  height: 40px;
+  border-bottom: 1px solid var(--line);
+  font-weight: 400;
+  transition: background .16s var(--silk);
+}
+
+#skills .sk-table .sk-col-name {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: var(--bg);
+  width: 248px;
+  min-width: 248px;
+  padding-right: 12px;
+  text-align: left;
+}
+
+#skills .sk-table thead th.sk-col-name {
+  z-index: 4;
+  font-size: 12px;
+  color: var(--faint);
+  vertical-align: middle;
+}
+
+#skills .sk-table .sk-col-agent {
+  width: 44px;
+  min-width: 36px;
+  text-align: center;
+}
+
+#skills .sk-table .sk-col-agent.sk-sep {
+  border-left: 1px solid var(--line);
+}
+
+#skills .sk-table .sk-col-agent.sk-dim {
+  opacity: .42;
+}
+
+#skills .sk-table thead th.sk-col-agent {
+  position: sticky;
+  top: 0;
+}
+
+#skills .sk-head-agent {
+  position: relative;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 2px;
+}
+
+#skills .sk-head-agent .logo,
+#skills .sk-head-agent .sk-cursor-ic,
+#skills .sk-head-agent .ic {
+  width: 20px;
+  height: 20px;
+  opacity: .86;
+  transition: opacity .16s var(--silk), transform .16s var(--silk);
+}
+
+#skills .sk-head-agent .sk-cursor-ic {
+  display: block;
+  flex: none;
+}
+
+#skills .sk-head-agent::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 0;
+  height: 2px;
+  background: var(--col-who, var(--ink));
+  opacity: 0;
+  transition: opacity .16s var(--silk);
+}
+
+/* 列悬停点亮整列及对应鲨鱼色 */
+#skills .sk-table th.col-hot,
+#skills .sk-table td.col-hot {
+  background: color-mix(in srgb, var(--col-who, var(--ink)) 9%, var(--bg));
+}
+
+[data-theme="white"] #skills .sk-table th.col-hot,
+[data-theme="white"] #skills .sk-table td.col-hot {
+  background: color-mix(in srgb, var(--col-who, var(--ink)) 7%, var(--bg));
+}
+
+#skills .sk-table th.col-hot .sk-head-agent .logo,
+#skills .sk-table th.col-hot .sk-head-agent .sk-cursor-ic,
+#skills .sk-table th.col-hot .sk-head-agent .ic {
+  opacity: 1;
+}
+
+#skills .sk-table th.col-hot .sk-head-agent::after {
+  opacity: 1;
+}
+
+/* 技能行与左列名称 */
+#skills .sk-row:hover > td:not(.col-hot) {
+  background: color-mix(in srgb, var(--ink) 3.5%, var(--bg));
+}
+
+#skills .sk-row.open > td.sk-col-name {
+  background: color-mix(in srgb, var(--ink) 5%, var(--bg));
+}
+
+#skills .sk-name-btn {
+  width: 100%;
+  min-height: 38px;
+  padding: 5px 8px 5px 2px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border-radius: 8px;
+  text-align: left;
+  transition: color .14s;
+}
+
+#skills .sk-name-btn:hover {
+  color: var(--ink);
+}
+
+#skills .sk-chev {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--faint);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform .18s var(--silk), color .14s;
+}
+
+#skills .sk-chev .ic {
+  width: 12px;
+  height: 12px;
+}
+
+#skills .sk-row.open .sk-chev {
+  transform: rotate(90deg);
+  color: var(--ink);
+}
+
+#skills .sk-name-txt {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+#skills .sk-ver {
+  flex: none;
+  font: 11.5px var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
+}
+
+#skills .sk-diff-flag {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  transform: rotate(45deg);
+  border-radius: 1px;
+  background: var(--amber);
+}
+
+/* 单元格按钮与像素格图形 */
+#skills .sk-cell {
+  width: 100%;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  transition: background .14s;
+}
+
+#skills .sk-cell:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -3px;
+  border-radius: 6px;
+}
+
+#skills .sk-cell[aria-disabled="true"] {
+  cursor: default;
+}
+
+#skills .sk-cell:not([aria-disabled="true"]):hover {
+  background: var(--hover);
+}
+
+/* 像素块：四种形状独立表达状态 */
+#skills .sk-px {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  transition: transform .16s var(--silk), opacity .16s, background .16s;
+}
+
+/* 已启用：实心像素方块 */
+#skills .sk-px.own {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  background: var(--who, var(--ink));
+}
+
+/* 经由其他目录读取：空心像素方框 */
+#skills .sk-px.via {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1.75px var(--who, var(--ink));
+}
+
+/* 内容不一致（自有副本）：旋转像素菱形 + 中心镂空点 */
+#skills .sk-px.diff-own {
+  width: 10px;
+  height: 10px;
+  border-radius: 1.5px;
+  transform: rotate(45deg);
+  background: var(--amber);
+}
+
+#skills .sk-px.diff-own::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: .5px;
+  background: var(--bg);
+}
+
+/* 内容不一致（经由其他目录）：空心像素菱形 */
+#skills .sk-px.diff-via {
+  width: 10px;
+  height: 10px;
+  border-radius: 1.5px;
+  transform: rotate(45deg);
+  background: transparent;
+  box-shadow: inset 0 0 0 1.75px var(--amber);
+}
+
+/* 未启用：中心小像素点 */
+#skills .sk-px.empty {
+  width: 4px;
+  height: 4px;
+  border-radius: 1px;
+  background: var(--rail);
+  opacity: .55;
+}
+
+#skills .sk-cell:not([aria-disabled="true"]):hover .sk-px.empty,
+#skills .sk-cell:not([aria-disabled="true"]):focus-visible .sk-px.empty {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--who, var(--soft));
+  opacity: .75;
+}
+
+/* 未安装的 agent：更轻的像素点 */
+#skills .sk-px.absent {
+  width: 3px;
+  height: 3px;
+  border-radius: 1px;
+  background: var(--rail);
+  opacity: .4;
+}
+
+/* 保存中的乐观态 */
+#skills .sk-cell.saving .sk-px {
+  animation: sk-pulse .75s steps(3) infinite;
+}
+
+@keyframes sk-pulse {
+  50% { opacity: .28; }
+}
+
+/* 行内展开详情：吸左并锁死在可视宽内，手机横滑矩阵时详情仍可顺畅阅读 */
+#skills .sk-detail-row > td {
+  padding: 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--sunk);
+}
+
+#skills .sk-detail {
+  position: sticky;
+  left: 0;
+  width: var(--sk-vw, 100%);
+  max-width: 100%;
+  padding: 16px 20px 20px;
+  display: grid;
+  gap: 14px;
+}
+
+#skills .sk-d-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+#skills .sk-d-info {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+#skills .sk-d-desc {
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--ink);
+  text-wrap: pretty;
+}
+
+#skills .sk-d-desc.muted {
+  color: var(--faint);
+}
+
+#skills .sk-d-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 8px;
+  font-size: 12.5px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+#skills .sk-d-meta code {
+  font: 12px var(--mono);
+  color: var(--soft);
+  user-select: text;
+  cursor: auto;
+  overflow-wrap: anywhere;
+}
+
+#skills .sk-d-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+#skills .sk-d-acts .btn {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  box-shadow: none;
+}
+
+/* 差异版本对照区 */
+#skills .sk-unify {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 8px;
+}
+
+#skills .sk-unify-head {
+  font-size: 13px;
+  color: var(--amber);
+}
+
+#skills .sk-unify-note {
+  font-size: 12.5px;
+  color: var(--faint);
+}
+
+#skills .sk-copies {
+  display: grid;
+}
+
+#skills .sk-copy {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+
+#skills .sk-copy-who {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 110px;
+  color: var(--ink);
+  font-weight: 500;
+}
+
+#skills .sk-copy-path {
+  flex: 1 1 180px;
+  min-width: 0;
+  font: 12px var(--mono);
+  color: var(--soft);
+  overflow-wrap: anywhere;
+  user-select: text;
+  cursor: auto;
+}
+
+#skills .sk-copy-tag {
+  font-size: 12px;
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+#skills .sk-copy-tag.amber {
+  color: var(--amber);
+}
+
+#skills .sk-copy .btn {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  margin-left: auto;
+  box-shadow: none;
+}
+
+/* 详情里的提示条（统一完成后显示挪走位置等） */
+#skills .sk-d-notice {
+  font-size: 12.5px;
+  color: var(--soft);
+  padding: 8px 0 0;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+#skills .sk-d-notice.err {
+  color: var(--amber);
+}
+
+#skills .sk-d-notice code {
+  font: 12px var(--mono);
+  color: var(--ink);
+  user-select: text;
+  cursor: auto;
+}
+
+/* SKILL.md 正文（沿用 .say Markdown 排版） */
+#skills .sk-doc {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+#skills .sk-doc-label {
+  font: 12px var(--mono);
+  color: var(--faint);
+  margin-bottom: 10px;
+}
+
+#skills .sk-md {
+  max-width: 72ch;
+  font-size: 13.5px;
+  line-height: 1.7;
+  max-height: 440px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding-right: 6px;
+}
+
+#skills .sk-md pre {
+  box-shadow: none;
+  border: 1px solid var(--line);
+}
+
+/* 空态、无结果、加载、加载失败 */
+#skills .sk-state {
+  padding: 48px 12px;
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  max-width: 480px;
+}
+
+#skills .sk-state h3 {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+#skills .sk-state p {
+  font-size: 13px;
+  color: var(--faint);
+  text-wrap: pretty;
+}
+
+#skills .sk-state .btn {
+  margin-top: 4px;
+  box-shadow: none;
+}
+
+#skills .sk-skeleton {
+  display: grid;
+  gap: 10px;
+  padding: 20px 0;
+}
+
+#skills .sk-skel-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 36px;
+  border-bottom: 1px solid var(--line);
+}
+
+#skills .sk-skel-row i {
+  display: block;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--hover);
+  animation: sk-pulse 1.2s steps(3) infinite;
+}
+
+/* 900px 中等屏：收紧边距和列宽，11+ 家直接一屏看完无需横滑 */
+@media (max-width: 1080px) {
+  #skills .sk-table .sk-col-name {
+    width: 192px;
+    min-width: 192px;
+  }
+
+  #skills .sk-table .sk-col-agent {
+    width: 34px;
+    min-width: 32px;
+  }
+
+  #skills .sk-head-agent .logo,
+  #skills .sk-head-agent .sk-cursor-ic,
+  #skills .sk-head-agent .ic {
+    width: 18px;
+    height: 18px;
+  }
+}
+
+/* 窄桌面收起侧栏后，保留标题行的两个操作，给列表留足高度。 */
+@media (min-width: 600px) and (max-width: 800px) {
+  #skills .sk-head { grid-template-columns: minmax(0, 1fr) auto auto; }
+  #skills .sk-head .pg-x { grid-area: 1 / 2; margin: 0; }
+  #skills .sk-head .pg-done { grid-area: 1 / 3; }
+}
+
+@media (max-width: 800px) {
+  #skills .sk-tools {
+    gap: 8px;
+    margin-top: 10px;
+    padding-bottom: 8px;
+  }
+
+  #skills .sk-search {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+
+  #skills .sk-actions {
+    margin-left: 0;
+  }
+
+  #skills .sk-col-peek {
+    display: none;
+  }
+
+  #skills .sk-table {
+    width: max-content;
+    min-width: 100%;
+  }
+
+  #skills .sk-table .sk-col-name {
+    width: 168px;
+    min-width: 168px;
+    max-width: 168px;
+    border-right: 1px solid var(--line);
+    padding-right: 8px;
+  }
+
+  #skills .sk-name-btn {
+    flex-wrap: wrap;
+    row-gap: 1px;
+    padding-block: 6px;
+  }
+
+  #skills .sk-name-btn .sk-ver {
+    flex-basis: 100%;
+    padding-left: 19px;
+    font-size: 11px;
+    line-height: 1.2;
+  }
+
+  #skills .sk-table .sk-col-agent {
+    width: 40px;
+    min-width: 40px;
+  }
+
+  #skills .sk-detail {
+    padding: 14px 12px 16px;
+  }
+
+  #skills .sk-md {
+    max-height: 340px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #skills .sk-table thead th,
+  #skills .sk-head-agent .logo,
+  #skills .sk-head-agent .sk-cursor-ic,
+  #skills .sk-head-agent .ic,
+  #skills .sk-head-agent::after,
+  #skills .sk-col-peek,
+  #skills .sk-chev,
+  #skills .sk-px,
+  #skills .sk-cell {
+    transition: none !important;
+  }
+
+  #skills .sk-cell.saving .sk-px,
+  #skills .sk-skel-row i {
+    animation: none !important;
+    opacity: .45;
+  }
+}
+
+#skills [hidden] { display: none !important; }
+#skills .sk-shell { container-type: inline-size; }
+#skills .sk-sum strong { color: var(--soft); font-weight: 500; margin-right: 12px; }
+#skills .sk-search input::-webkit-search-cancel-button { display: none; }
+#skills .sk-tools:has(.sk-actions[hidden]) .sk-search { flex: 1 1 170px; max-width: none; }
+#skills .sk-source { position: relative; flex: 0 1 154px; min-width: 112px; }
+#skills .sk-scope { position: relative; flex: 0 1 144px; min-width: 112px; }
+#skills .sk-choice .sk-select {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--hover);
+  color: var(--ink);
+  font: 13px var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+#skills .sk-choice .sk-select > span {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#skills .sk-choice .sk-select .ic {
+  position: absolute;
+  right: 10px;
+  top: 9px;
+  width: 14px;
+  height: 14px;
+  pointer-events: none;
+}
+#skills .sk-choice .sk-select[aria-expanded="true"],
+#skills .sk-choice .sk-select:hover,
+#skills .sk-choice .sk-select:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
+#skills .sk-choice:has([data-choice="scope"][aria-selected="true"][data-v="project"]) .sk-select,
+#skills .sk-choice:has([data-choice="source"][aria-selected="true"]:not([data-v=""])) .sk-select { box-shadow: inset 0 0 0 1px var(--soft); }
+#skills .sk-choice-menu {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+  box-shadow: 0 14px 30px color-mix(in srgb, var(--ink) 18%, transparent);
+}
+#skills .sk-choice-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  color: var(--ink);
+  font: 13px var(--sans);
+  text-align: left;
+}
+#skills .sk-choice-menu button:hover,
+#skills .sk-choice-menu button:focus-visible,
+#skills .sk-choice-menu button[aria-selected="true"] { background: var(--hover); outline: 0; }
+#skills .sk-choice-menu button .ic { width: 13px; height: 13px; margin-left: auto; }
+#skills .sk-local-tools { display: flex; align-items: center; gap: 12px; white-space: nowrap; }
+#skills .sk-local-tools .btn { padding: 0 10px; border-radius: 10px; background: var(--hover); box-shadow: none; }
+#skills .sk-local-tools .btn:hover { background: var(--on); }
+#skills .sk-local-tools [aria-pressed="true"].btn { background: var(--ink); color: var(--bg); }
+#skills .sk-reset { font-size: 13px; height: 32px; color: var(--soft); }
+#skills .sk-reset:disabled { color: var(--faint); cursor: default; }
+#skills .sk-reset:enabled:hover, #skills .sk-view:hover { text-decoration: underline; }
+#skills .sk-tools .seg button[aria-pressed="false"]:hover { color: var(--ink); }
+
+#skills .sk-option {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr) minmax(114px, 22%) 124px;
+  gap: 14px;
+  align-items: center;
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--line);
+}
+#skills .sk-option[draggable=true] { cursor: grab; }
+#skills .sk-option:is(:hover, :focus-within, :has([aria-expanded=true])) { background: var(--hover); }
+#skills .sk-option .btn { justify-self: end; white-space: nowrap; padding: 0 12px; box-shadow: none; }
+#skills .sk-option .sk-added {
+  display: inline-flex;
+  gap: 5px;
+  opacity: 1;
+  color: var(--soft);
+  background: none;
+}
+#skills .sk-option .sk-added .ic { width: 14px; height: 14px; }
+#skills [draggable=true] .sk-grip {
+  background: radial-gradient(circle, var(--faint) 1.15px, transparent 1.3px) 0 0/5px 6px;
+  width: 10px;
+  height: 18px;
+}
+#skills .sk-title, #skills .sk-origin, #skills .sk-caption, #skills .sk-change {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#skills :is(.sk-view, .sk-description, .sk-origin span, .sk-picked span, .sk-version) {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#skills .sk-view { text-align: left; font: 500 14px/22px var(--mono); }
+#skills .sk-different { font-size: 12px; color: var(--amber); white-space: nowrap; }
+#skills .sk-version { flex: none; max-width: 22%; color: var(--soft); font: 12px var(--mono); }
+#skills .sk-origin, #skills .sk-description, #skills .sk-caption span, #skills .sk-tray {
+  font-size: 13px;
+  color: var(--soft);
+}
+#skills .sk-origin > :first-child, #skills .sk-picked > :not(span) { flex: none; }
+#skills .sk-origin .ic { width: 17px; height: 17px; }
+#skills .sk-description { margin-top: 2px; }
+#skills .sk-document { padding: 12px 20px; background: var(--sunk); border-radius: 10px; overflow-wrap: anywhere; user-select: text; }
+#skills .sk-document small { color: var(--soft); }
+#skills .sk-document pre { max-height: 38vh; overflow: auto; white-space: pre-wrap; font: 13px/1.65 var(--mono); margin-top: 10px; }
+
+#skills .sk-change { flex-wrap: wrap; margin-bottom: 8px; }
+#skills .sk-change span { flex: 1 1 160px; overflow-wrap: anywhere; max-height: 12vh; overflow: auto; }
+#skills .sk-change .btn { flex: none; }
+#skills .sk-shelf { padding: 12px 0 18px; border-top: 1px solid var(--line); flex: none; }
+#skills .sk-caption { margin-bottom: 8px; min-height: 32px; }
+#skills .sk-caption strong { font-size: 16px; flex: none; }
+#skills .sk-caption button { margin-left: auto; flex: none; }
+#skills .sk-tray {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 70px;
+  max-height: 20vh;
+  overflow: auto;
+  border: 1px dashed var(--soft);
+  border-radius: 12px;
+  padding: 12px;
+}
+#skills .sk-tray:not(:has(button)) { justify-content: center; }
+#skills .sk-picked { max-width: 100%; gap: 7px; }
+#skills .sk-picked small { color: var(--amber); }
+#skills.sk-drag .sk-tray { border: 1px solid var(--ink); background: var(--hover); }
+
+/* 公共区没有技能时只留一条可投放的窄带，拖动时再展开，给清单至少留下六行。 */
+#skills .sk-shelf:not(:has(.sk-picked)) .sk-tray { min-height: 34px; max-height: 9vh; padding: 6px 10px; }
+#skills .sk-shelf:not(:has(.sk-picked)) .sk-invite { font-size: 12px; line-height: 1.3; }
+#skills.sk-drag .sk-shelf .sk-tray { min-height: 70px; max-height: 20vh; }
+
+/* 侧栏宽度会变，按技能页实际可用空间换行。 */
+@container (max-width: 810px) {
+  /* 1024px 窗口扣掉侧栏后仍把筛选器压在两行，避免列表被工具条吃掉高度。 */
+  #skills .sk-tools { display: grid; grid-template-columns: minmax(0, 1fr) minmax(112px, 144px) minmax(112px, 154px); gap: 8px; }
+  #skills .sk-search { grid-column: 1; min-width: 0; max-width: none; }
+  #skills .sk-scope { grid-column: 2; width: auto; min-width: 0; }
+  #skills .sk-source { grid-column: 3; width: auto; min-width: 0; }
+  #skills .sk-tools .seg { grid-column: 1; justify-self: start; }
+  #skills .sk-local-tools { grid-column: 2 / -1; justify-content: flex-end; }
+  #skills .sk-actions { grid-column: 2 / -1; justify-content: flex-end; }
+  #skills .sk-option { gap: 8px; padding-inline: 4px; grid-template-columns: 10px minmax(0, 1fr) 110px auto; }
+  #skills .sk-caption span { font-size: 12px; }
+}
+@container (max-width: 600px) {
+  #skills .sk-sum strong { display: block; }
+  #skills .sk-sum strong + span { display: none; }
+  #skills .sk-option { grid-template-columns: 10px minmax(0, 1fr) auto; row-gap: 4px; }
+  #skills .sk-grip { grid-row: 1 / 3; }
+  #skills .sk-origin { grid-area: 2 / 2; }
+  #skills .sk-option .btn { grid-area: 1 / 3 / 3; }
+  #skills .sk-caption { flex-wrap: wrap; gap: 4px; }
+  #skills .sk-caption span { order: 1; width: 100%; }
+  #skills .sk-tools .seg button { padding: 0 8px; }
+  #skills .sk-actions { margin-left: 0; flex-wrap: wrap; }
+}
+@container (max-width: 430px) {
+  #skills .sk-tools:has(.sk-actions[hidden]) { grid-template-columns: minmax(0, 1fr) minmax(110px, 40%); }
+  #skills .sk-tools .seg, #skills .sk-local-tools { grid-column: 1 / -1; justify-self: stretch; }
+  #skills .sk-title { flex-wrap: wrap; gap: 2px 6px; }
+  #skills .sk-tools .seg button { padding-inline: 4px; font-size: 12px; }
+}
+@media (max-height: 650px) {
+  #skills .sk-shelf { padding: 5px 0; }
+  #skills .sk-caption { margin-bottom: 5px; }
+  #skills .sk-tray { min-height: 52px; padding: 8px; max-height: 15vh; }
+  #skills .sk-shelf:not(:has(.sk-picked)) .sk-tray { min-height: 28px; max-height: 8vh; padding: 4px 8px; }
+  #skills .sk-state { padding-top: 16px; }
+}
+
+/* 本机来源留在上方，只有下方这一层决定群游可以读什么。 */
+#skills .sk-tray {
+  position:relative; align-content:flex-start; gap:7px;
+  padding:10px; border-radius:15px; background:color-mix(in srgb,var(--lagoon) 4%,var(--bg));
+  border-color:color-mix(in srgb,var(--lagoon) 38%,transparent);
+  transition:background .18s,border-color .18s; scrollbar-width:thin;
+}
+#skills .sk-tray:has(.sk-picked) {border-style:solid;}
+#skills .sk-caption strong {display:flex;align-items:center;gap:7px;font-weight:570;letter-spacing:-.01em;}
+#skills .sk-caption strong :is(svg,b) {color:var(--lagoon);}
+#skills .sk-caption strong b {font:550 12px/20px var(--mono);background:color-mix(in srgb,var(--lagoon) 10%,transparent);border-radius:7px;min-width:22px;text-align:center;padding-inline:5px;}
+#skills .sk-tray:has(.sk-invite) {align-content:center;}
+#skills .sk-invite {display:flex;align-items:center;gap:10px;color:var(--soft);font-size:13px;line-height:1.6;}
+#skills .sk-invite .ic {flex:none;color:var(--lagoon);width:18px;height:18px;}
+#skills .sk-picked {
+  background:var(--sheet); color:var(--ink); display:inline-flex; align-items:center;
+  gap:8px; border-radius:10px; box-shadow: inset 0 0 0 1px var(--hair);
+  padding:6px 3px 6px 10px; font:500 13px/1.35 var(--mono); max-width:min(100%,300px);
+}
+#skills .sk-picked small {display:block;color:var(--soft);font:400 11px/1.4 var(--sans);text-overflow:ellipsis;overflow:hidden;}
+#skills .sk-picked.expired small {color:var(--amber);}
+#skills .sk-picked button {display:grid;place-items:center;width:30px;height:31px;border-radius:8px;color:var(--soft);}
+#skills .sk-picked button[data-sk="refresh"] { color: var(--amber); }
+#skills .sk-picked button:hover {background:color-mix(in srgb,var(--coral) 11%,transparent);color:var(--coral);}
+#skills .sk-picked button .ic {width:13px;height:13px;}
+#skills .sk-audit { margin-top: 8px; color: var(--soft); font-size: 12px; }
+#skills .sk-audit summary { cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+#skills .sk-audit summary b { font: 500 11px var(--mono); }
+#skills .sk-audit-list { margin-top: 6px; border-top: 1px solid var(--line); }
+#skills .sk-audit-row { display: flex; justify-content: space-between; gap: 12px; padding: 6px 2px; border-bottom: 1px solid var(--line); }
+#skills .sk-audit-row span { min-width: 0; color: var(--ink); font-family: var(--mono); }
+#skills .sk-audit-row small { display: block; color: var(--soft); font: 400 11px/1.4 var(--sans); overflow-wrap: anywhere; }
+#skills .sk-added, #skills .sk-option:has(.sk-added) .sk-view {color:var(--lagoon);}
+#skills .sk-option:has(.sk-added) .sk-grip {width:5px;height:5px;background:var(--lagoon);border-radius:50%;justify-self:center;}
+#skills .sk-option:hover .btn:enabled {background:var(--ink);color:var(--bg);}
+#skills .sk-option .sk-stale { color: var(--amber); border-color: color-mix(in srgb,var(--amber) 35%,transparent); }
+#skills .sk-change {border-radius:10px;padding:8px 10px;margin-bottom:6px;gap:8px;flex-wrap:wrap;}
+#skills .sk-change span {min-width:0;overflow-wrap:anywhere;flex:1 1 160px;}
+#skills.sk-drag .sk-tray {border:1.5px dashed var(--lagoon); background:color-mix(in srgb,var(--lagoon) 7%,var(--bg));}
+#skills.sk-over .sk-tray {border-style:solid;background:color-mix(in srgb,var(--lagoon) 15%,var(--bg));}
+#skills[aria-busy=true] .sk-option [data-sk=choose] {cursor:progress;}
+@media(max-height:650px) {
+  #skills .sk-tray {padding:6px;}
+  #skills .sk-invite {font-size:12px;}
+}
+@media(prefers-reduced-motion:reduce) {#skills .sk-tray {transition:none;}}
+

@@ -1,0 +1,997 @@
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { get, Server } from "node:http";
+import { networkInterfaces, tmpdir } from "node:os";
+import { join } from "node:path";
+import { duplexPair } from "node:stream";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import WebSocket from "ws";
+import { FRAME, type MacMsg, type PhoneMsg, type PhoneDetail } from "../../../shared/remote";
+import { b64, Channel, ephemeral, newSecret, openHello, sealHello, text, unb64, utf8 } from "../../../shared/secure";
+import { Remote } from "./remote";
+import { input, phone as phoneMsg } from "./validate";
+
+vi.mock("node:os", async (load) => ({
+  ...(await load<typeof import("node:os")>()),
+  networkInterfaces: vi.fn(),
+}));
+
+const detail = vi.fn<(id: string) => PhoneDetail | undefined>();
+let memory = false;
+let server: Server;
+let dir: string, remote: Remote, secret: Uint8Array, base: string, origin: string;
+let now = 1000;
+const phoneFiles = ["index.html", "phone.js", "phone.css", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png"];
+const clients = new Set<WebSocket>();
+
+beforeAll(async () => {
+  const probe = new Server();
+  try {
+    probe.listen(0, "127.0.0.1");
+    await once(probe, "listening");
+    probe.close();
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EPERM") throw e;
+    memory = true;
+    console.warn("EPERM: HTTP/WS tests using duplexPair");
+  }
+});
+
+function transport() {
+  if (!vi.isMockFunction(Server.prototype.listen)) return {};
+  return {
+    createConnection() {
+      const [client, local] = duplexPair();
+      client.on("close", () => local.destroy());
+      local.on("close", () => client.destroy());
+      server.emit("connection", local);
+      return client;
+    },
+  };
+}
+function socket(path = "/p", from = origin) {
+  const ws = new WebSocket(base + path, { ...transport(), origin: from, headers: { Host: new URL(origin).host } });
+  clients.add(ws);
+  ws.on("error", () => {});
+  return ws;
+}
+function memoryListener() {
+  // 沙箱不允许 bind，保留 HTTP 解析、升级和 ws 的分片处理。
+  return vi.spyOn(Server.prototype, "listen").mockImplementation(function (this: Server, ...args: unknown[]) {
+    server = this;
+    vi.spyOn(this, "address").mockReturnValue({ address: String(args[1]), family: "IPv4", port: 55000 });
+    queueMicrotask(args.at(-1) as () => void);
+    return this;
+  });
+}
+beforeEach(async () => {
+  if (memory) memoryListener();
+  now = 1000;
+  detail.mockReset();
+  dir = mkdtempSync(join(tmpdir(), "remote-"));
+  vi.stubEnv("SHARK_HOME", dir);
+  vi.stubEnv("TUNNEL_TEST", "remove");
+  for (const name of phoneFiles) writeFileSync(join(dir, name), name);
+  const bin = join(dir, "fake");
+  writeFileSync(
+    bin,
+    `#!/bin/sh
+[ -z "$TUNNEL_TEST" ] || exit 1
+[ "$*" = "tunnel --config /dev/null --no-autoupdate --url $6" ] || exit 2
+echo "$6" > "${dir}/base"
+echo $$ > "${dir}/pid"
+echo https://test.trycloudflare.com >&2
+exec sleep 60
+`,
+    { mode: 0o700 },
+  );
+  const helper = join(dir, "helper");
+  writeFileSync(
+    helper,
+    // 问鼠标在哪：头三次答同一个位置，之后换一个（看手机是不是只在挪了的时候才收到）
+    `#!/bin/sh
+echo '{"k":"status","screen":true,"input":true}'
+: > "${dir}/events"
+n=0
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "${dir}/events"
+  case "$line" in *'"where"'*) n=$((n+1)); if [ $n -lt 4 ]; then echo '{"k":"at","x":0.25,"y":0.5}'; else echo '{"k":"at","x":0.75,"y":0.125}'; fi;; esac
+done
+`,
+    { mode: 0o700 },
+  );
+  remote = new Remote({
+    detail,
+    phoneDir: dir,
+    helper,
+    cloudflared: () => bin,
+    reach: async () => true,
+    lang: () => "zh",
+    now: () => now,
+    log: () => {},
+  });
+  await remote.start("tunnel");
+  expect(remote.state().stage).toBe("ready");
+  const url = new URL(remote.state().url!);
+  origin = url.origin;
+  secret = unb64(url.hash.slice(1))!;
+  base = readFileSync(join(dir, "base"), "utf8").trim();
+  expect(secret.length).toBe(16);
+  expect(origin).toBe("https://test.trycloudflare.com");
+});
+afterEach(() => {
+  remote?.shutdown();
+  for (const ws of clients) ws.terminate();
+  clients.clear();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+});
+
+/** dev：用记住的那把钥匙握手。 */
+async function connect(token?: string, hi = true, dev?: { id: string; key: string }) {
+  const ws = socket();
+  const mine = ephemeral();
+  const psk = dev ? unb64(dev.key)! : secret;
+  const plain: string[] = [];
+  let channel: Channel;
+  const messages: MacMsg[] = [];
+  let images = 0;
+  ws.on("message", (data: Buffer, binary) => {
+    if (!binary) {
+      const raw = JSON.parse(data.toString());
+      if (raw.no) return void plain.push(raw.no);
+      const opened = openHello(psk, "mac", raw)!;
+      channel = new Channel("phone", psk, mine, opened.key);
+      // 握手完马上发一帧：电脑收到它才算连上
+      if (hi) ws.send(channel.seal(FRAME.json, utf8(JSON.stringify({ t: "ping", at: 1 }))));
+      return;
+    }
+    const frame = channel.open(data)!;
+    if (frame.kind === FRAME.jpeg) images++;
+    else messages.push(JSON.parse(text(frame.body)));
+  });
+  await once(ws, "open");
+  const first = JSON.stringify({ ...sealHello(psk, "phone", mine, { name: "Phone", token }), ...(dev ? { d: dev.id } : {}) });
+  ws.send(first);
+  async function wait<T extends MacMsg["t"]>(t: T) {
+    await vi.waitFor(() => expect(messages.some((m) => m.t === t)).toBe(true), { interval: 5 });
+    return messages.find((m) => m.t === t) as Extract<MacMsg, { t: T }>;
+  }
+  function send(msg: PhoneMsg) {
+    const frame = channel.seal(FRAME.json, utf8(JSON.stringify(msg)));
+    ws.send(frame);
+    return frame;
+  }
+  if (hi) await vi.waitFor(() => expect(messages.length + plain.length).toBeGreaterThan(0), { interval: 5 });
+  return { ws, wait, send, first, messages, plain, images: () => images };
+}
+function events() {
+  return readFileSync(join(dir, "events"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+}
+/** 网关的 phone() 还不认 rest（见汇报）：这里直接喂给 receive，测的是收到以后怎么做。 */
+function deliver(msg: PhoneMsg) {
+  (remote as unknown as { receive(msg: PhoneMsg): void }).receive(msg);
+}
+async function expectNoHome(p: Awaited<ReturnType<typeof connect>>) {
+  expect((await p.wait("ok")).home).toBeUndefined();
+  p.send({ t: "home" });
+  p.send({ t: "ping", at: 77 });
+  await vi.waitFor(() => expect(p.messages).toContainEqual({ t: "pong", at: 77 }));
+  expect(p.messages.some(m => m.t === "home")).toBe(false);
+}
+async function live() {
+  const p = await connect();
+  await p.wait("wait");
+  remote.decide(true);
+  await p.wait("ok");
+  await p.wait("perms");
+  return p;
+}
+it("连着的时候把电脑上鼠标的真位置告诉手机，挪了才发；越界的不认", async () => {
+  const p = await live();
+  await vi.waitFor(() => expect(p.messages.filter((m) => m.t === "cursor").length).toBe(2), { timeout: 3000, interval: 20 });
+  const got = p.messages.filter((m) => m.t === "cursor");
+  expect(got).toEqual([{ t: "cursor", x: 0.25, y: 0.5 }, { t: "cursor", x: 0.75, y: 0.125 }]);
+  await new Promise((r) => setTimeout(r, 400));
+  expect(p.messages.filter((m) => m.t === "cursor").length).toBe(2);
+  p.send({ t: "bye" });
+  await vi.waitFor(() => expect(events().map((e) => e.k).at(-1)).toBe("release"));
+  const asked = events().filter((e) => e.k === "where").length;
+  await new Promise((r) => setTimeout(r, 300));
+  expect(events().filter((e) => e.k === "where").length).toBe(asked);
+});
+it("requires consent, validates input and pending answers, rejects replay", async () => {
+  const answer = vi.fn();
+  remote.onAnswer(answer);
+  remote.setAsks([{ id: "a", who: "test", title: "test" }]);
+  const p = await connect();
+  await p.wait("wait");
+  const key: PhoneMsg = { t: "input", e: { k: "key", key: "c", mods: ["cmd"] } };
+  p.send({ t: "answer", id: "a", ok: true });
+  p.send({ t: "input", e: { k: "down", b: "left" } });
+  const other = await connect();
+  expect((await other.wait("no")).why).toBe("used");
+  expect(answer).not.toHaveBeenCalled();
+  // 点允许之前，助手只被问过「有没有权限」，没收到过任何鼠标键盘
+  expect(existsSync(join(dir, "events")) ? events().map((e) => e.k) : []).not.toContain("key");
+  remote.decide(true);
+  await p.wait("ok");
+  await p.wait("perms");
+  p.send({ t: "input", e: { k: "to", x: -1, y: 0 } });
+  p.send({ t: "answer", id: "a", ok: false });
+  p.send({ t: "answer", id: "a", ok: true });
+  const frame = p.send(key);
+  const closed = once(p.ws, "close");
+  p.ws.send(frame);
+  await closed;
+  await vi.waitFor(() => expect(events().map((e) => e.k)).toEqual(["status", "wake", "key", "release"]));
+  expect(answer).toHaveBeenCalledTimes(1);
+  expect(answer).toHaveBeenCalledWith("a", false);
+});
+it("denial revokes the QR and kills tunnel", async () => {
+  const pid = Number(readFileSync(join(dir, "pid")));
+  const p = await connect();
+  remote.decide(false);
+  expect((await p.wait("no")).why).toBe("denied");
+  expect(remote.state().stage).toBe("off");
+  await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
+});
+it("resumes only with token, expires after ten minutes", async () => {
+  const p = await live();
+  const { token } = await p.wait("ok");
+  p.ws.close();
+  await vi.waitFor(() => expect(remote.state().stage).toBe("ready"));
+  expect((await (await connect("wrong")).wait("no")).why).toBe("used");
+  const again = await connect(token);
+  await again.wait("ok");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  again.ws.terminate();
+  await vi.waitFor(() => expect(remote.state().stage).toBe("ready"));
+  vi.advanceTimersByTime(600000);
+  expect(remote.state().stage).toBe("off");
+});
+it("denies after 60 seconds", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const p = await connect();
+  vi.advanceTimersByTime(60000);
+  expect((await p.wait("no")).why).toBe("denied");
+  expect(remote.state().stage).toBe("off");
+});
+it("expires an unused QR", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await remote.start("tunnel");
+  vi.advanceTimersByTime(300000);
+  expect(remote.state().stage).toBe("off");
+});
+it("silently cuts off bad secrets, stops on attempt 21", async () => {
+  for (let i = 0; i < 21; i++) {
+    expect(remote.state().stage).toBe("ready");
+    const ws = socket();
+    const reply = vi.fn();
+    ws.on("message", reply);
+    await once(ws, "open");
+    ws.send(JSON.stringify(sealHello(newSecret(), "phone", ephemeral(), { name: "x" })));
+    await once(ws, "close");
+    expect(reply).not.toHaveBeenCalled();
+  }
+  expect(remote.state().stage).toBe("off");
+});
+it("serves only phone files, checks Origin and path", async () => {
+  const paths = ["/", ...phoneFiles.map((file) => "/" + file)];
+  for (const path of [...paths, "/base", "/p", "/../helper", "/icon-512.png?query"]) {
+    const req = get(base + path, transport());
+    const [res] = await once(req, "response");
+    res.resume();
+    expect(res.statusCode).toBe(paths.includes(path) ? 200 : 404);
+    if (path.endsWith(".png")) expect(res.headers["content-type"]).toBe("image/png");
+    if (path.endsWith(".webmanifest")) expect(res.headers["content-type"]).toContain("application/manifest+json");
+    expect(res.headers["content-security-policy"]).toContain("manifest-src 'self'");
+    expect(res.headers["content-security-policy"]).toContain("img-src 'self'");
+    expect(res.headers["content-security-policy"]).toContain("default-src 'none'");
+    expect(res.headers["cache-control"]).toBe("no-store, no-transform");
+    expect(res.headers["referrer-policy"]).toBe("no-referrer");
+    expect(res.headers["x-frame-options"]).toBe("DENY");
+  }
+  for (const path of paths) {
+    const [res] = await once(get(base + path, { ...transport(), method: "POST" }), "response");
+    expect(res.statusCode).toBe(404);
+    res.resume();
+  }
+  for (const [path, from] of [
+    ["/p", "https://example.org"],
+    ["/other", origin],
+  ]) {
+    const ws = socket(path, from);
+    const [, res] = await once(ws, "unexpected-response");
+    expect(res.statusCode).toBe(404);
+    res.resume();
+  }
+});
+it("rejects invalid helper commands", () => {
+  for (const v of [
+    null,
+    { k: "ask", what: "input" },
+    { k: "text", s: "a".repeat(2001) },
+    { k: "key", key: "\n" },
+    { k: "key", key: "abc" },
+    { k: "key", key: "c", mods: ["bad"] },
+    { k: "move", dx: Infinity, dy: 0 },
+    { k: "click", b: "left", n: 4 },
+    { k: "to", x: 0, y: 2 },
+  ])
+    expect(input(v)).toBe(false);
+});
+
+it("limits pre-Hello and encrypted messages including fragments", async () => {
+  const ws = socket();
+  await once(ws, "open");
+  const closed = once(ws, "close");
+  ws.send(Buffer.alloc(8192), { fin: false });
+  ws.send(Buffer.alloc(1));
+  await closed;
+  const p = await live();
+  const done = once(p.ws, "close");
+  p.ws.send(Buffer.alloc(256 * 1024 + 1));
+  await done;
+});
+it("times out silent sockets after ten seconds", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const ws = socket();
+  await once(ws, "open");
+  const closed = once(ws, "close");
+  vi.advanceTimersByTime(10000);
+  await closed;
+  expect(remote.state().stage).toBe("ready");
+});
+it("handles tunnel startup timeout and missing binary", async () => {
+  remote.stop();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const bin = join(dir, "slow");
+  writeFileSync(bin, "#!/bin/sh\nexec sleep 60\n", { mode: 0o700 });
+  let path: string | undefined = bin;
+  remote = new Remote({ phoneDir: dir, helper: "", cloudflared: () => path, reach: async () => true, lang: () => "zh", log: () => {} });
+  const starting = remote.start("tunnel");
+  await new Promise((resolve) => setImmediate(resolve));
+  vi.advanceTimersByTime(30000);
+  await starting;
+  expect(remote.state().error).toBe("tunnel-failed");
+  path = undefined;
+  await remote.start("tunnel");
+  expect(remote.state().error).toBe("no-tunnel");
+});
+it("shares input validation and rate limit with capture, bounds relay and stops capture", async () => {
+  const capture = new WebSocket(null as unknown as string, undefined, {});
+  const sent: string[] = [];
+  Object.defineProperty(capture, "readyState", { value: WebSocket.OPEN });
+  capture.send = (data) => {
+    sent.push(JSON.parse(String(data)).t);
+  };
+  remote.attachHost(capture);
+  const send = (v: unknown) => capture.emit("message", Buffer.from(JSON.stringify(v)), false);
+  const move = { t: "input", e: { k: "move", dx: 1, dy: 1 } };
+  send({ t: "ready", displays: [{ id: "1", name: "screen", w: 1024, h: 768 }] });
+  send(move);
+  const p = await live();
+  expect((await p.wait("ok")).display).toBe("1");
+  expect(sent).toEqual(["start"]);
+  send({ t: "look", display: "1", w: 1024, h: 768, link: "direct" });
+  send({ t: "input", e: { k: "ask", what: "input" } });
+  for (let i = 0; i < 420; i++) send(move);
+  p.send({ t: "input", e: { k: "up", b: "left" } });
+  p.send({ t: "relay" });
+  await vi.waitFor(() => expect(sent.at(-1)).toBe("relay"));
+  const jpeg = () => capture.emit("message", Buffer.from([255, 216, 255, 217]), true);
+  jpeg();
+  jpeg();
+  jpeg();
+  await vi.waitFor(() => expect(p.images()).toBe(2));
+  p.send({ t: "ack", n: 1 });
+  await vi.waitFor(() => expect(sent.at(-1)).toBe("ack"));
+  jpeg();
+  await vi.waitFor(() => expect(p.images()).toBe(3));
+  p.send({ t: "bye" });
+  await vi.waitFor(() => expect(sent.at(-1)).toBe("stop"));
+  // 假助手是 cat 到文件，落盘比断开慢一点
+  const keys = await vi.waitFor(() => {
+    const l = events().map((e) => e.k).filter((k) => k !== "where");
+    expect(l.at(-1)).toBe("release");
+    return l;
+  });
+  expect(keys.slice(0, 3)).toEqual(["status", "wake", "display"]);
+  expect(keys.slice(-2)).toEqual(["up", "release"]);
+  expect(keys).not.toContain("ask");
+  expect(keys.length).toBeLessThanOrEqual(404);
+});
+
+it("电脑报屏幕变了但尺寸没变：不重来，画面不黑；真变了才重新采", async () => {
+  const capture = new WebSocket(null as unknown as string, undefined, {});
+  const sent: string[] = [];
+  Object.defineProperty(capture, "readyState", { value: WebSocket.OPEN });
+  capture.send = (data) => void sent.push(JSON.parse(String(data)).t);
+  remote.attachHost(capture);
+  const one = { id: "1", name: "screen", w: 1024, h: 768 }, two = { id: "2", name: "side", w: 800, h: 600 };
+  const ready = (...displays: object[]) => capture.emit("message", Buffer.from(JSON.stringify({ t: "ready", displays })), false);
+  ready(one);
+  const p = await live();
+  await p.wait("ok");
+  ready(one);
+  ready(one);
+  expect(sent).toEqual(["start"]);
+  // 多插一块：手机上多一个可选的，正看着的这块不动
+  ready(one, two);
+  await p.wait("displays");
+  expect(sent).toEqual(["start"]);
+  ready({ ...one, w: 1280 }, two);
+  expect(sent).toEqual(["start", "start"]);
+});
+
+it("手机不能绕过完整内容检查，桌面仍可处理原批准请求", async()=>{
+  const answer=vi.fn();
+  remote.onAnswer(answer);
+  remote.setAsks([{id:"x",who:"codex",title:"需要核对完整内容",desktopOnly:true}]);
+  const p=await live();await p.wait("ok");
+  p.send({t:"answer",id:"x",ok:true});
+  p.send({t:"answer",id:"x",ok:false});
+  await vi.waitFor(()=>expect(answer.mock.calls).toEqual([["x",false]]));
+});
+
+it("中转退后台后保留累计帧号，恢复和切屏时只向采集端确认新帧", async () => {
+  const capture = new WebSocket(null as unknown as string, undefined, {});
+  Object.defineProperty(capture, "readyState", { value: WebSocket.OPEN });
+  const messages: Array<{t:string;n?:number}> = [];
+  capture.send = data => { messages.push(JSON.parse(String(data))); };
+  remote.attachHost(capture);
+  const screen = {id:"1", name:"screen", w:1024,h:768};
+  const host = (v:object)=>capture.emit("message",Buffer.from(JSON.stringify(v)),false);
+  const jpeg = () => capture.emit("message", Buffer.from([255,216,255,217]),true);
+  host({t:"ready",displays:[screen]});
+  const p=await live(); await p.wait("ok");
+  const relay = () => host({t:"look",display:"1",w:1024,h:768,link:"relay"});
+  relay(); jpeg(); jpeg();
+  await vi.waitFor(()=>expect(p.images()).toBe(2));
+  p.send({t:"ack",n:1});
+  await vi.waitFor(()=>expect(messages.at(-1)).toEqual({t:"ack",n:1}));
+  for (const [i,rest] of [true,false,true].entries()) {
+    if (rest) {
+      p.send({t:"rest"});
+      await vi.waitFor(()=>expect(messages.at(-1)?.t).toBe("stop"));
+    }
+    const before = messages.length;
+    p.send({t:"look",display:"1"});
+    await vi.waitFor(()=>expect(messages[before]?.t).toBe("start"));
+    relay(); jpeg(); jpeg();
+    const total=4+i*2;
+    await vi.waitFor(()=>expect(p.images()).toBe(total));
+    // 上一轮的迟到回执不释放这一轮的帧。
+    p.send({t:"ack",n:total-2});
+    p.send({t:"ack",n:total-1});
+    p.send({t:"ack",n:total});
+    await vi.waitFor(()=>expect(messages.slice(before).filter(x=>x.t==="ack")).toEqual([{t:"ack",n:1},{t:"ack",n:2}]));
+  }
+});
+
+it("手机切到后台：停采集、放掉助手、输入不算数、详情照推；回来发 look 接着采", async () => {
+  const capture = new WebSocket(null as unknown as string, undefined, {});
+  const sent: string[] = [];
+  Object.defineProperty(capture, "readyState", { value: WebSocket.OPEN });
+  capture.send = (data) => {
+    sent.push(JSON.parse(String(data)).t);
+  };
+  remote.attachHost(capture);
+  capture.emit("message", Buffer.from(JSON.stringify({ t: "ready", displays: [{ id: "1", name: "screen", w: 1024, h: 768 }] })), false);
+  const talk = { id: "a", project: "p", title: "A", boss: "b", face: "f", state: "work" as const, since: 1, jobs: [] };
+  detail.mockImplementation((id) => (id === talk.id ? { ...talk, steps: [], all: [] } : undefined));
+  const p = await live();
+  p.send({ t: "watch", talk: "a" });
+  await p.wait("detail");
+  expect(sent).toEqual(["start"]);
+
+  deliver({ t: "rest" });
+  expect(remote.state().phone?.idle).toBe(true);
+  expect(sent.at(-1)).toBe("stop");
+  // 歇着的时候点的东西一概不理，也不占限流的额度
+  for (let i = 0; i < 420; i++) deliver({ t: "input", e: { k: "move", dx: 0.1, dy: 0.1 } });
+  await vi.waitFor(() => expect(events().map((e) => e.k).at(-1)).toBe("release"));
+  expect(events().map((e) => e.k)).not.toContain("move");
+  // 正看着的那段对话还在推
+  now += 600;
+  remote.changed();
+  await vi.waitFor(() => expect(p.messages.filter((m) => m.t === "detail")).toHaveLength(2));
+
+  deliver({ t: "look" });
+  expect(remote.state().phone?.idle).toBeUndefined();
+  expect(sent.at(-1)).toBe("start");
+  deliver({ t: "input", e: { k: "key", key: "c", mods: ["cmd"] } });
+  await vi.waitFor(() => expect(events().map((e) => e.k).at(-1)).toBe("key"));
+});
+
+it("replaces a half-open connection, rejects replayed token Hello", async () => {
+  const p = await live();
+  const { token } = await p.wait("ok");
+  const next = await connect(token);
+  await next.wait("ok");
+  const replay = socket();
+  await once(replay, "open");
+  replay.send(next.first);
+  await once(replay, "close");
+  next.send({ t: "ping", at: 7 });
+  await vi.waitFor(() => expect(next.messages).toContainEqual({ t: "pong", at: 7 }));
+});
+
+it("can stop while starting without publishing a new QR", async () => {
+  const starting = remote.start("tunnel");
+  remote.stop();
+  await starting;
+  expect(remote.state().stage).toBe("off");
+  expect(remote.state().url).toBeUndefined();
+});
+
+it("binds LAN only to a private interface and fails closed without one", async () => {
+  remote.stop();
+  const listen = memoryListener();
+  vi.mocked(networkInterfaces).mockReturnValue({});
+  await remote.start("lan");
+  expect(remote.state().error).toBe("no-lan");
+  vi.mocked(networkInterfaces).mockReturnValue({
+    en0: [{ address: "192.168.1.20", family: "IPv4", internal: false, netmask: "255.255.255.0", mac: "", cidr: null }],
+  });
+  await remote.start("lan");
+  expect(listen).toHaveBeenLastCalledWith(0, "192.168.1.20", expect.any(Function));
+  const url = new URL(remote.state().url!);
+  expect(url.origin).toBe("http://192.168.1.20:55000");
+  origin = base = url.origin;
+  secret = unb64(url.hash.slice(1))!;
+  await expectNoHome(await live());
+});
+it("uses the chosen LAN address only when this Mac really has it", async () => {
+  remote.stop();
+  const listen = memoryListener();
+  const at = (address: string) => [{ address, family: "IPv4" as const, internal: false, netmask: "255.255.255.0", mac: "", cidr: null }];
+  vi.mocked(networkInterfaces).mockReturnValue({ en0: at("192.168.1.20"), en7: at("10.0.0.7") });
+  await remote.start("lan", false, "10.0.0.7");
+  expect(listen).toHaveBeenLastCalledWith(0, "10.0.0.7", expect.any(Function));
+  expect(remote.state().lan).toEqual(["192.168.1.20", "10.0.0.7"]);
+  await remote.start("lan", false, "10.9.9.9");
+  expect(listen).toHaveBeenLastCalledWith(0, "192.168.1.20", expect.any(Function));
+});
+it("shows a code only for an address that opens from outside, trying a second tunnel before giving up", async () => {
+  remote.stop();
+  const seen: string[] = [];
+  let good = 2;
+  const bin = join(dir, "fake");
+  const make = () =>
+    new Remote({
+      phoneDir: dir,
+      helper: "",
+      cloudflared: () => bin,
+      reach: async (url) => (expect(remote.state().url).toBeUndefined(), seen.push(url) === good),
+      lang: () => "zh",
+      log: () => {},
+    });
+  remote = make();
+  await remote.start("tunnel");
+  expect([seen.length, remote.state().stage]).toEqual([2, "ready"]);
+  remote.stop();
+  seen.length = 0;
+  good = 9;
+  remote = make();
+  await remote.start("tunnel");
+  expect([seen.length, remote.state().stage, remote.state().error]).toEqual([2, "error", "tunnel-failed"]);
+});
+it("drops moves larger than the screen", () => {
+  expect(input({ k: "move", dx: 0.1, dy: -0.2 })).toBe(true);
+  expect(input({ k: "move", dx: 40, dy: 0 })).toBe(false);
+});
+it("askPermission 申请权限时同时通知外壳并打开对应的系统设置页，失败不抛，未点击时不触发", async () => {
+  remote.shutdown();
+  const askFile = join(dir, "ask-events");
+  const helper = join(dir, "ask-helper");
+  writeFileSync(helper, `#!/bin/sh\necho '{"k":"status","screen":true,"input":true}'\nexec cat >> "${askFile}"\n`, { mode: 0o700 });
+  const asked = () => existsSync(askFile)
+    ? readFileSync(askFile, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
+    : [];
+  const open = vi.fn();
+  const ask = vi.fn();
+  remote = new Remote({ phoneDir: dir, helper, cloudflared: () => undefined, lang: () => "zh", log: () => {}, open, ask });
+  remote.look();
+  expect(open).not.toHaveBeenCalled();
+  expect(ask).not.toHaveBeenCalled();
+
+  remote.askPermission("input");
+  expect(ask).toHaveBeenLastCalledWith("input");
+  expect(open).toHaveBeenLastCalledWith("/usr/bin/open", ["x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]);
+  await vi.waitFor(() => expect(asked().some((e) => e.k === "ask" && e.what === "input")).toBe(true));
+
+  remote.askPermission("screen");
+  expect(ask).toHaveBeenLastCalledWith("screen");
+  expect(open).toHaveBeenLastCalledWith("/usr/bin/open", ["x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"]);
+  await vi.waitFor(() => expect(asked().some((e) => e.k === "ask" && e.what === "screen")).toBe(true));
+
+  // 外壳回调或打开命令同步抛错、异步拒绝都不抛异常
+  ask.mockImplementationOnce(() => { throw new Error("ask-fail"); });
+  expect(() => remote.askPermission("input")).not.toThrow();
+  expect(open).toHaveBeenLastCalledWith("/usr/bin/open", ["x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]);
+  open.mockImplementationOnce(() => { throw new Error("fail-sync"); });
+  expect(() => remote.askPermission("input")).not.toThrow();
+  open.mockRejectedValueOnce(new Error("fail-async"));
+  expect(() => remote.askPermission("screen")).not.toThrow();
+  await new Promise((r) => setTimeout(r, 20));
+});
+
+describe("固定地址和记住的手机", () => {
+  let data: string, helper: string, cf: string;
+  const logs: string[] = [];
+  const log = () => (existsSync(join(dir, "cf.log")) ? readFileSync(join(dir, "cf.log"), "utf8") : "");
+  const make = () => new Remote({ phoneDir: dir, helper, cloudflared: () => cf, reach: async () => true, lang: () => "zh", now: () => now, log: (line) => logs.push(line), dir: data, home: dir });
+  const stage = (v: string) => vi.waitFor(() => expect(remote.state().stage).toBe(v), { interval: 5 });
+  async function asking() {
+    remote.fix("Shark");
+    await vi.waitFor(() => expect(remote.state().fixed).toEqual({ host: "shark.example.com", state: "ok" }));
+    await remote.start("fixed");
+    const url = new URL(remote.state().url!);
+    origin = url.origin; secret = unb64(url.hash.slice(1))!; base = readFileSync(join(dir, "base"), "utf8").trim();
+    const p = await connect();
+    await p.wait("wait");
+    return p;
+  }
+  async function paired() {
+    const p = await asking();
+    remote.decide(true, true);
+    return { p, keep: (await p.wait("ok")).keep! };
+  }
+  beforeEach(() => {
+    remote.shutdown();
+    data = join(dir, "data"); helper = join(dir, "helper"); cf = join(dir, "cf");
+    mkdirSync(join(dir, ".cloudflared"));
+    writeFileSync(join(dir, ".cloudflared", "cert.pem"), "x");
+    writeFileSync(cf, `#!/bin/sh
+echo "$*" >> "${dir}/cf.log"
+case "$1 $2" in
+  "tunnel create") echo '{}' > "$4"; echo "Created tunnel $5 with id 11111111-2222-3333-4444-555555555555";;
+  "tunnel route") shift 3; [ "$1" = "--overwrite-dns" ] && shift; h="$2"; case "$h" in *.*) ;; *) h="$h.example.com";; esac
+    [ -f "${dir}/taken" ] && { echo "Failed to add route: code: 1003, reason: An A, AAAA, or CNAME record with that host already exists." >&2; exit 1; }
+    echo "2026-12-18T00:00:00Z INF Added CNAME $h which will route to this tunnel tunnelID=1" >&2;;
+  "tunnel --config") [ "$5" = "--url" ] && { echo "$6" > "${dir}/base"; echo https://test.trycloudflare.com >&2; exec sleep 60; }
+    echo "$9" > "${dir}/base"; echo $$ > "${dir}/pid"; echo "INF Registered tunnel connection connIndex=0" >&2; exec sleep 60;;
+esac
+`, { mode: 0o700 });
+    remote = make();
+  });
+
+  async function requestHome(p: Awaited<ReturnType<typeof connect>>) {
+    p.send({ t: "home" });
+    const msg = await p.wait("home");
+    p.messages.splice(p.messages.indexOf(msg), 1);
+    const [id, key] = msg.code.split(".");
+    expect(/^[A-Za-z0-9_-]{11}\.[A-Za-z0-9_-]{43}$/.test(msg.code)).toBe(true);
+    expect(unb64(key)?.length).toBe(32);
+    expect([JSON.stringify(remote.state()), log(), ...logs].some(line => line.includes(key))).toBe(false);
+    return { id, key };
+  }
+
+  it("固定地址握手后还在等允许，不能提前拿主屏幕配对码", async () => {
+    const p = await asking();
+    p.send({ t: "home" });
+    // 收到 WebSocket pong，说明前面的请求已到达网关。
+    p.ws.ping();
+    await once(p.ws, "pong");
+    expect(p.messages.some(m => m.t === "home")).toBe(false);
+    expect(JSON.parse(readFileSync(join(data, "remote.json"), "utf8")).pending === undefined).toBe(true);
+  });
+
+  it("只允许这一次的手机领不到主屏幕配对码，不能自己变成记住的", async () => {
+    const p = await asking();
+    remote.decide(true);
+    const ok = await p.wait("ok");
+    expect(ok.home).toBeUndefined();
+    expect(ok.keep).toBeUndefined();
+    p.send({ t: "home" });
+    p.send({ t: "ping", at: 7 });
+    await vi.waitFor(() => expect(p.messages).toContainEqual({ t: "pong", at: 7 }));
+    expect(p.messages.some(m => m.t === "home")).toBe(false);
+    const saved = JSON.parse(readFileSync(join(data, "remote.json"), "utf8"));
+    expect(saved.pending).toBeUndefined();
+    expect(saved.devices).toEqual([]);
+  });
+
+  it("移除手机时，它还没领走的主屏幕码一起作废", async () => {
+    const { p, keep } = await paired();
+    await requestHome(p);
+    const saved = () => JSON.parse(readFileSync(join(data, "remote.json"), "utf8"));
+    expect(saved().pending).toBeDefined();
+    remote.forget(keep.id);
+    expect(saved().pending).toBeUndefined();
+    expect(saved().devices).toEqual([]);
+  });
+
+  it("只认空的 home 请求，固定地址从密文领码，主屏幕接替后台 Safari 并换钥匙，旧码作废", async () => {
+    expect(phoneMsg({ t: "home" })).toBe(true);
+    expect(phoneMsg({ t: "home", id: "extra" })).toBe(false);
+    const { p, keep } = await paired();
+    expect((await p.wait("ok")).home).toBe(true);
+    const code = await requestHome(p);
+    expect(make().state().devices.map(d => d.id)).toEqual([keep.id]);
+    p.send({ t: "rest" });
+    p.send({ t: "home" });
+    p.send({ t: "ping", at: 42 });
+    await vi.waitFor(() => expect(p.messages).toContainEqual({ t: "pong", at: 42 }));
+    expect(p.messages.some(m => m.t === "home")).toBe(false);
+    const home = await connect(undefined, true, code);
+    const fresh = (await home.wait("ok")).keep!;
+    expect(fresh.id).toBe(code.id);
+    expect(fresh.key !== code.key && unb64(fresh.key)?.length === 32).toBe(true);
+    expect(make().state().devices).toContainEqual(expect.objectContaining({ id: code.id, home: true, name: "Phone" }));
+    expect(readFileSync(join(data, "remote.json"), "utf8").includes(code.key)).toBe(false);
+    expect((await connect(undefined, true, code)).plain).toEqual(["forgotten"]);
+    expect((await (await connect(undefined, true, fresh)).wait("ok")).keep).toBeUndefined();
+  });
+
+  it("待领码在重启后仍可用，转正后旧码不能随重启恢复", async () => {
+    const { p } = await paired();
+    const code = await requestHome(p);
+    async function reboot() {
+      remote.shutdown();
+      remote = make();
+      remote.boot();
+      await stage("standby");
+      base = readFileSync(join(dir, "base"), "utf8").trim();
+    }
+    await reboot();
+    now += 599999;
+    const home = await connect(undefined, true, code);
+    const fresh = (await home.wait("ok")).keep!;
+    await reboot();
+    expect((await connect(undefined, true, code)).plain).toEqual(["forgotten"]);
+    expect((await (await connect(undefined, true, fresh)).wait("ok")).home).toBe(true);
+  });
+
+  it("再要一次作废前一个码，满十分钟未领也作废", async () => {
+    const { p } = await paired();
+    const first = await requestHome(p), second = await requestHome(p);
+    expect((await connect(undefined, true, first)).plain).toEqual(["forgotten"]);
+    now += 600000;
+    expect((await connect(undefined, true, second)).plain).toEqual(["forgotten"]);
+    remote.setAlways(false);
+    expect(readFileSync(join(data, "remote.json"), "utf8").includes(second.key)).toBe(false);
+  });
+
+  it("同一码并发握手，只有先交首帧密文的能接管", async () => {
+    const { p } = await paired();
+    const code = await requestHome(p);
+    const slow = await connect(undefined, false, code);
+    await once(slow.ws, "message");
+    const fast = await connect(undefined, true, code);
+    await fast.wait("ok");
+    slow.send({ t: "ping", at: 2 });
+    await once(slow.ws, "close");
+    expect(slow.messages.some(m => m.t === "ok")).toBe(false);
+    fast.send({ t: "ping", at: 3 });
+    await vi.waitFor(() => expect(fast.messages).toContainEqual({ t: "pong", at: 3 }));
+  });
+
+  it("猜待领钥匙也计入握手失败，21 次后限流一分钟", async () => {
+    const { p } = await paired();
+    const code = await requestHome(p);
+    for (let i = 0; i < 21; i++) {
+      const bad = await connect(undefined, false, { id: code.id, key: b64(newSecret()) });
+      await once(bad.ws, "close");
+    }
+    const [, res] = await once(socket(), "unexpected-response");
+    expect(res.statusCode).toBe(404);
+    res.resume();
+    now += 60000;
+    expect((await (await connect(undefined, true, code)).wait("ok")).home).toBe(true);
+  });
+
+  it("只写前一段也行，网址以真建出来的为准；记住的手机回来不用再点允许", async () => {
+    expect(remote.state()).toMatchObject({ stage: "off", login: true, devices: [], always: true });
+    const { p, keep } = await paired();
+    expect(origin).toBe("https://shark.example.com");
+    expect(unb64(keep.key)).toHaveLength(32);
+    expect(remote.state()).toMatchObject({ stage: "live", via: "fixed", phone: { device: keep.id }, devices: [{ id: keep.id, name: "Phone" }] });
+    expect(JSON.stringify(remote.state())).not.toContain(keep.key);
+    expect(readFileSync(join(data, "remote.json"), "utf8")).toContain(keep.key);
+    p.ws.close();
+    await stage("standby");
+    expect(remote.state().url).toBeUndefined();
+    // 没发第一帧的不算连上：别人把录下的 Hello 重放一遍，到不了这一步
+    const mute = await connect(undefined, false, keep);
+    await new Promise((r) => setTimeout(r, 60));
+    expect(remote.state().stage).toBe("standby");
+    mute.ws.terminate();
+    const back = await connect(undefined, true, keep);
+    expect((await back.wait("ok")).keep).toBeUndefined();
+    expect(remote.state()).toMatchObject({ stage: "live", phone: { device: keep.id } });
+    // 不认识的手机明说；钥匙不对的不理
+    const stranger = await connect(undefined, true, { id: "AAAAAAAAAAA", key: keep.key });
+    expect(stranger.plain).toEqual(["forgotten"]);
+    const thief = await connect(undefined, false, { id: keep.id, key: b64(newSecret()) + b64(newSecret()) });
+    await once(thief.ws, "close");
+    expect(thief.messages).toEqual([]);
+    expect(remote.state().stage).toBe("live");
+    // 手机上点断开：回去等着，不是全关
+    back.send({ t: "bye" });
+    await stage("standby");
+    // 同一台手机重新扫了一次：列表里还是一台
+    await remote.start("fixed");
+    secret = unb64(new URL(remote.state().url!).hash.slice(1))!;
+    const ws = socket(), mine = ephemeral();
+    await once(ws, "open");
+    ws.send(JSON.stringify(sealHello(secret, "phone", mine, { name: "Phone", was: keep.id })));
+    const [reply] = await once(ws, "message");
+    ws.send(new Channel("phone", secret, mine, openHello(secret, "mac", JSON.parse(String(reply)))!.key).seal(FRAME.json, utf8(JSON.stringify({ t: "ping", at: 1 }))));
+    await stage("asking");
+    remote.decide(true, true);
+    expect(remote.state().devices).toHaveLength(1);
+    expect(remote.state().devices[0]!.id).not.toBe(keep.id);
+  });
+
+  it("正在给别的手机配对时先等着；同一台换了网络顶掉旧连接；配新手机不重打隧道", async () => {
+    const { p, keep } = await paired();
+    p.ws.close();
+    await stage("standby");
+    const pid = readFileSync(join(dir, "pid"), "utf8");
+    await remote.start("fixed");
+    expect(remote.state()).toMatchObject({ stage: "ready", via: "fixed" });
+    expect(readFileSync(join(dir, "pid"), "utf8")).toBe(pid);
+    expect((await (await connect(undefined, true, keep)).wait("no")).why).toBe("busy");
+    remote.stop();
+    await stage("standby");
+    const one = await connect(undefined, true, keep);
+    await one.wait("ok");
+    const two = await connect(undefined, true, keep);
+    await two.wait("ok");
+    await vi.waitFor(() => expect(one.ws.readyState).toBe(WebSocket.CLOSED));
+    two.send({ t: "ping", at: 9 });
+    await vi.waitFor(() => expect(two.messages).toContainEqual({ t: "pong", at: 9 }));
+  });
+
+  it("手机切到后台十分钟没回来：这次连接结束，记住的手机进 standby；中途回来计时作废", async () => {
+    const { p, keep } = await paired();
+    expect(remote.state()).toMatchObject({ stage: "live", phone: { device: keep.id } });
+    deliver({ t: "rest" });
+    expect(remote.state().phone?.idle).toBe(true);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    deliver({ t: "look" });
+    vi.advanceTimersByTime(900000);
+    expect(remote.state().stage).toBe("live");
+    deliver({ t: "rest" });
+    vi.advanceTimersByTime(599999);
+    expect(remote.state().stage).toBe("live");
+    vi.advanceTimersByTime(1);
+    expect(remote.state()).toMatchObject({ stage: "standby", via: "fixed" });
+    expect(remote.state().phone).toBeUndefined();
+    vi.useRealTimers();
+    await once(p.ws, "close");
+  });
+
+  it("忘掉正连着的手机：马上断开，一台都不剩就全关；重开应用按存着的来", async () => {
+    const { p, keep } = await paired();
+    const pid = Number(readFileSync(join(dir, "pid"), "utf8"));
+    remote.forget(keep.id);
+    await once(p.ws, "close");
+    expect(remote.state()).toMatchObject({ stage: "off", devices: [] });
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
+    // 再记一台，关掉应用再开
+    const again = await paired();
+    remote.shutdown();
+    remote = make();
+    expect(remote.state()).toMatchObject({ stage: "off", via: "fixed", fixed: { host: "shark.example.com", state: "ok" }, devices: [{ id: again.keep.id }] });
+    remote.boot();
+    await stage("standby");
+    remote.setAlways(false);
+    expect(remote.state()).toMatchObject({ stage: "off", always: false });
+    remote.shutdown(); remote = make(); remote.boot();
+    await new Promise((r) => setTimeout(r, 40));
+    expect(remote.state().stage).toBe("off");
+    remote.setAlways(true);
+    await stage("standby");
+  });
+
+  it("名字被占了：不覆盖，建到一半的隧道删掉，说得出原因；自己建过的才覆盖", async () => {
+    writeFileSync(join(dir, "taken"), "");
+    remote.fix("www.example.com");
+    await vi.waitFor(() => expect(remote.state().fixed?.state).toBe("error"));
+    expect(remote.state().fixed).toMatchObject({ host: "www.example.com", why: "该域名已存在解析记录，请更换域名" });
+    expect(log()).toContain("tunnel delete -f 11111111-2222-3333-4444-555555555555");
+    expect(log()).not.toContain("--overwrite-dns");
+    expect(existsSync(join(data, "remote.json"))).toBe(false);
+    rmSync(join(dir, "taken"));
+    remote.fix("shark");
+    await vi.waitFor(() => expect(remote.state().fixed?.state).toBe("ok"));
+    await remote.unfix();
+    expect(remote.state()).toMatchObject({ via: "tunnel", devices: [] });
+    expect(remote.state().fixed).toBeUndefined();
+    remote.fix("shark.example.com");
+    await vi.waitFor(() => expect(remote.state().fixed?.state).toBe("ok"));
+    expect(log().trim().split("\n").at(-1)).toContain("route dns --overwrite-dns");
+    remote.fix("不是域名");
+    await vi.waitFor(() => expect(remote.state().fixed?.state).toBe("ok"));
+  });
+
+  it("等着的时候隧道进程没了：报没连成，过一会儿自己再等上", async () => {
+    const { p } = await paired();
+    p.ws.close();
+    await stage("standby");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    process.kill(Number(readFileSync(join(dir, "pid"), "utf8")), "SIGKILL");
+    await vi.waitFor(() => expect(remote.state()).toMatchObject({ stage: "error", error: "tunnel-failed" }));
+    vi.advanceTimersByTime(20000);
+    vi.useRealTimers();
+    await stage("standby");
+  });
+
+  it("没登录 Cloudflare 建不了；临时网址和同一个 Wi‑Fi 记不住手机", async () => {
+    rmSync(join(dir, ".cloudflared", "cert.pem"));
+    remote.shutdown(); remote = make();
+    expect(remote.state().login).toBe(false);
+    remote.fix("shark");
+    await vi.waitFor(() => expect(remote.state().fixed).toMatchObject({ state: "error", why: "请先登录 Cloudflare" }));
+    await remote.start("fixed");
+    expect(remote.state()).toMatchObject({ stage: "error", error: "no-fixed" });
+    await remote.start("tunnel");
+    const url = new URL(remote.state().url!);
+    origin = url.origin; secret = unb64(url.hash.slice(1))!; base = readFileSync(join(dir, "base"), "utf8").trim();
+    const p = await connect();
+    await p.wait("wait");
+    remote.decide(true, true);
+    const ok = await p.wait("ok");
+    expect(ok.keep).toBeUndefined();
+    await expectNoHome(p);
+    expect(remote.state().devices).toEqual([]);
+  });
+});
+
+it("sends one initial board, coalesces watched changes and clears the watch on reconnect", async () => {
+  const talk = { id: "a", project: "p", title: "A", boss: "b", face: "f", state: "work" as const, since: 1, jobs: [] };
+  let last = "first";
+  detail.mockImplementation(id => id === talk.id ? { ...talk, steps: [], all: [], last } : undefined);
+  remote.setBoard([talk]);
+  const p = await live();
+  expect((await p.wait("board")).talks).toEqual([talk]);
+  remote.setBoard([{ ...talk }]);
+  remote.setBoard([]);
+  p.send({ t: "watch", talk: "a" });
+  expect((await p.wait("detail")).talk.last).toBe("first");
+  expect(p.messages.filter(m => m.t === "board")).toEqual([{ t: "board", talks: [talk] }, { t: "board", talks: [] }]);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  remote.changed("b");
+  expect(vi.getTimerCount()).toBe(0);
+  remote.changed("a");
+  remote.changed();
+  vi.advanceTimersByTime(499);
+  expect(detail).toHaveBeenCalledTimes(1);
+  last = "final";
+  now += 500;
+  vi.advanceTimersByTime(1);
+  expect(detail).toHaveBeenCalledTimes(2);
+  vi.useRealTimers();
+  await vi.waitFor(() => expect(p.messages.filter(m => m.t === "detail").at(-1)?.talk.last).toBe("final"));
+  p.send({ t: "watch", talk: null });
+  p.send({ t: "ping", at: 9 });
+  await vi.waitFor(() => expect(p.messages).toContainEqual({ t: "pong", at: 9 }));
+  now += 600;
+  remote.changed();
+  expect(detail).toHaveBeenCalledTimes(2);
+  p.send({ t: "watch", talk: "a" });
+  await vi.waitFor(() => expect(detail).toHaveBeenCalledTimes(3));
+  remote.changed();
+  const token = (await p.wait("ok")).token;
+  p.ws.close();
+  await once(p.ws, "close");
+  const next = await connect(token);
+  expect((await next.wait("board")).talks).toEqual([]);
+  now += 600;
+  remote.changed();
+  expect(detail).toHaveBeenCalledTimes(3);
+});
+
+it("网关认得手机切到后台发的 rest：只有 t，多带字段不认", () => {
+  expect(phoneMsg({ t: "rest" })).toBe(true);
+  expect(phoneMsg({ t: "rest", x: 1 })).toBe(false);
+});

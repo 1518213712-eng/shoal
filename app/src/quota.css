@@ -1,0 +1,750 @@
+/* 额度看板：黑白双主题、无圆角卡片、像素格与细线排版。所有选择器均以 #quota 开头。 */
+#quota {
+  background: var(--bg);
+  color: var(--ink);
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  font: 400 14px/1.55 var(--sans);
+}
+
+#quota .q-wrap {
+  padding: 0 var(--pg-gut) 56px;
+}
+
+/* 页头走共用的 .pg-head；这里只补一条分隔线。右上角合计放在页头的 .pg-x 里 */
+#quota .pg-head {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+}
+
+#quota .q-total {
+  display: flex;
+  align-items: flex-end;
+  gap: 20px;
+  flex: none;
+}
+
+#quota .q-tot-meta {
+  text-align: right;
+  min-width: 112px;
+}
+
+#quota .q-tot-label {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--faint);
+  line-height: 1.3;
+}
+
+#quota .q-tot-val {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 5px;
+  margin-top: 2px;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+#quota .q-tot-num {
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 1.15;
+  color: var(--ink);
+}
+
+#quota .q-tot-unit {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--faint);
+}
+
+#quota .q-tot-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 36px;
+  padding-bottom: 2px;
+}
+
+#quota .q-tot-col {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  width: 7px;
+  height: 34px;
+  padding: 0;
+  cursor: pointer;
+}
+
+#quota .q-tot-col:focus-visible {
+  outline: 1px solid var(--ink);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+#quota .q-tot-bar {
+  display: block;
+  width: 5px;
+  height: var(--bh, 3px);
+  background: var(--ink);
+  opacity: 0.3;
+  -webkit-mask: repeating-linear-gradient(0deg, #000 0 3px, transparent 3px 5px);
+  mask: repeating-linear-gradient(0deg, #000 0 3px, transparent 3px 5px);
+  transition: opacity 0.16s var(--silk);
+}
+
+#quota .q-tot-col[data-empty="1"] .q-tot-bar {
+  opacity: 0.12;
+}
+
+#quota .q-tot-col.today .q-tot-bar,
+#quota .q-tot-col.active .q-tot-bar,
+#quota .q-tot-col:hover .q-tot-bar {
+  opacity: 1;
+}
+
+#quota .q-tot-col.active::after,
+#quota .q-tot-col:hover::after {
+  content: "";
+  position: absolute;
+  left: 1px;
+  right: 1px;
+  bottom: -4px;
+  height: 2px;
+  background: var(--ink);
+}
+
+/* 顶部舞台：左字右大鲨鱼 */
+#quota .q-stage {
+  display: grid;
+  grid-template-columns: minmax(248px, 324px) minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+  min-height: 232px;
+  padding: 8px 0 6px;
+}
+
+#quota .q-info {
+  min-width: 0;
+  padding: 8px 0;
+}
+
+#quota .q-hero-top {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+#quota .q-hero-name {
+  font-size: 36px;
+  font-weight: 500;
+  line-height: 1.12;
+  letter-spacing: -0.025em;
+  color: var(--ink);
+}
+
+#quota .q-hero-pct {
+  font-family: var(--mono);
+  font-size: 36px;
+  font-weight: 500;
+  line-height: 1.12;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--who);
+}
+
+#quota .q-hero-pct.low {
+  color: var(--amber);
+}
+
+#quota .q-hero-state {
+  margin-top: 10px;
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--soft);
+  line-height: 1.5;
+}
+
+#quota .q-hero-state.low {
+  color: var(--amber);
+}
+
+#quota .q-hero-sub {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--faint);
+}
+
+#quota .q-hero-sub b {
+  font-family: var(--mono);
+  font-weight: 400;
+  color: var(--soft);
+  font-variant-numeric: tabular-nums;
+}
+
+#quota .q-tank {
+  position: relative;
+  width: 100%;
+  height: 224px;
+  min-width: 0;
+  overflow: hidden;
+  -webkit-mask-image:
+    linear-gradient(90deg, transparent 0, #000 32px, #000 calc(100% - 20px), transparent 100%),
+    linear-gradient(180deg, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(90deg, transparent 0, #000 32px, #000 calc(100% - 20px), transparent 100%),
+    linear-gradient(180deg, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
+  mask-composite: intersect;
+}
+
+#quota .q-tank canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* 舞台下方的订阅切换栏 */
+#quota .q-rail {
+  position: relative;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  padding: 6px 0 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+#quota .q-rail::-webkit-scrollbar {
+  display: none;
+}
+
+#quota .q-rail-in {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 100%;
+}
+
+#quota .q-glide {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: 12px;
+  background: var(--on);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    top 0.32s var(--silk),
+    left 0.32s var(--silk),
+    width 0.32s var(--silk),
+    height 0.32s var(--silk),
+    opacity 0.16s;
+}
+
+#quota.q-light .q-glide {
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: 0 1px 5px rgba(30, 60, 90, 0.14), inset 0 0 0 1px rgba(13, 30, 50, 0.06);
+}
+
+#quota .q-tab {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 9px;
+  border-radius: 11px;
+  white-space: nowrap;
+  flex: none;
+  color: var(--soft);
+  transition: color 0.2s var(--silk);
+}
+
+#quota .q-tab:hover,
+#quota .q-tab.on {
+  color: var(--ink);
+}
+
+#quota .q-tab.on .q-sw-name {
+  font-weight: 500;
+}
+
+#quota .q-sw-name {
+  font-size: 13px;
+  font-weight: 400;
+}
+
+#quota .q-sw-pct {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+#quota .q-tab.on .q-sw-pct {
+  color: var(--ink);
+}
+
+#quota .q-tab .q-sw-pct.low {
+  color: var(--amber);
+}
+
+/* 明细分区 */
+#quota .q-sec {
+  margin-top: 22px;
+}
+
+#quota .q-none { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; }
+#quota .q-none p { margin: 0; }
+
+#quota .q-sec-head {
+  display: grid;
+  align-items: baseline;
+  gap: 16px;
+  padding: 0 8px 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--faint);
+}
+
+#quota .q-sec-head h2 {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+#quota .q-sec-head h2 span {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--faint);
+}
+
+#quota .q-sec-sub .q-sec-head,
+#quota .q-sub-row {
+  grid-template-columns: 204px minmax(0, 1fr) 108px;
+}
+
+#quota .q-sec-api .q-sec-head,
+#quota .q-api-row {
+  grid-template-columns: 204px minmax(0, 1fr) 120px 108px;
+}
+
+#quota .q-col-r {
+  text-align: right;
+}
+
+/* 订阅明细行 */
+#quota .q-sub-row {
+  position: relative;
+  display: grid;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  padding: 13px 8px;
+  border-bottom: 1px solid var(--line);
+  transition: background 0.18s var(--silk);
+}
+
+#quota .q-sub-row:hover {
+  background: var(--hover);
+}
+
+#quota .q-sub-row.on::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 12px;
+  bottom: 12px;
+  width: 2px;
+  background: var(--who);
+}
+
+#quota .q-who {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+#quota .q-who-text {
+  min-width: 0;
+}
+
+#quota .q-who-name {
+  display: block;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#quota .q-who-plan {
+  display: block;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.35;
+  color: var(--faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#quota .q-wins {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+#quota .q-win {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) 44px 116px;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+#quota .q-win-name {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+#quota .q-meter {
+  height: 8px;
+  background: var(--line);
+  overflow: hidden;
+  -webkit-mask: repeating-linear-gradient(90deg, #000 0 5px, transparent 5px 7px);
+  mask: repeating-linear-gradient(90deg, #000 0 5px, transparent 5px 7px);
+}
+
+#quota .q-meter i {
+  display: block;
+  height: 100%;
+  background: var(--who);
+}
+
+#quota .q-meter.low i {
+  background: var(--amber);
+}
+
+#quota .q-win-pct {
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 400;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+#quota .q-win-pct.low {
+  font-weight: 500;
+  color: var(--amber);
+}
+
+#quota .q-win-reset {
+  font-size: 13px;
+  font-weight: 400;
+  text-align: right;
+  color: var(--faint);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+#quota .q-win-reset.low {
+  color: var(--amber);
+}
+
+/* 14 天像素柱图（行内共用） */
+#quota .q-spark {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 2px;
+  height: 24px;
+}
+
+#quota .q-spark b {
+  display: block;
+  width: 5px;
+  height: var(--h, 3px);
+  background: var(--who);
+  -webkit-mask: repeating-linear-gradient(0deg, #000 0 3px, transparent 3px 5px);
+  mask: repeating-linear-gradient(0deg, #000 0 3px, transparent 3px 5px);
+}
+
+#quota .q-spark b.z {
+  height: 3px;
+  background: var(--line);
+}
+
+/* API 明细行 */
+#quota .q-api-row {
+  display: grid;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+#quota .q-api-bal {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 10px;
+  min-width: 0;
+}
+
+#quota .q-api-warn {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--amber);
+  white-space: nowrap;
+}
+
+#quota .q-api-num {
+  font-family: var(--mono);
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 1.2;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  min-width: 82px;
+}
+
+#quota .q-api-num.low {
+  color: var(--amber);
+}
+
+#quota .q-api-month {
+  font-family: var(--mono);
+  font-size: 14px;
+  font-weight: 400;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--soft);
+}
+
+#quota .q-api-mlabel {
+  display: none;
+  font-family: var(--sans);
+  font-size: 12px;
+  color: var(--faint);
+  margin-right: 6px;
+}
+
+/* 1100px 中等桌面宽度 */
+@media (max-width: 1180px) {
+  #quota .q-stage {
+    grid-template-columns: minmax(220px, 272px) minmax(0, 1fr);
+    min-height: 224px;
+  }
+
+  #quota .q-hero-name,
+  #quota .q-hero-pct {
+    font-size: 32px;
+  }
+
+  #quota .q-tank {
+    height: 216px;
+  }
+
+  #quota .q-sec-sub .q-sec-head,
+  #quota .q-sub-row {
+    grid-template-columns: 176px minmax(0, 1fr) 98px;
+    gap: 12px;
+  }
+
+  #quota .q-sec-api .q-sec-head,
+  #quota .q-api-row {
+    grid-template-columns: 176px minmax(0, 1fr) 104px 98px;
+    gap: 12px;
+  }
+
+  #quota .q-win {
+    grid-template-columns: 48px minmax(0, 1fr) 40px 104px;
+    gap: 10px;
+  }
+}
+
+/* 手机端 390px 竖排适配 */
+@media (max-width: 720px) {
+  #quota .q-wrap {
+    padding-bottom: 40px;
+  }
+
+  #quota .q-total {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  #quota .q-tot-meta {
+    text-align: left;
+    min-width: 0;
+  }
+
+  #quota .q-tot-val {
+    justify-content: flex-start;
+  }
+
+  #quota .q-stage {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    min-height: 0;
+    padding: 16px 0 8px;
+  }
+
+  #quota .q-hero-name,
+  #quota .q-hero-pct {
+    font-size: 30px;
+  }
+
+  #quota .q-tank {
+    height: 184px;
+    -webkit-mask-image:
+      linear-gradient(90deg, transparent 0, #000 18px, #000 calc(100% - 14px), transparent 100%),
+      linear-gradient(180deg, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%);
+    -webkit-mask-composite: source-in;
+    mask-image:
+      linear-gradient(90deg, transparent 0, #000 18px, #000 calc(100% - 14px), transparent 100%),
+      linear-gradient(180deg, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%);
+    mask-composite: intersect;
+  }
+
+  #quota .q-sec {
+    margin-top: 24px;
+  }
+
+  #quota .q-sec-sub .q-sec-head,
+  #quota .q-sec-api .q-sec-head {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 0 2px 8px;
+  }
+
+  #quota .q-sec-head > span {
+    display: none;
+  }
+
+  #quota .q-sub-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 10px;
+    column-gap: 12px;
+    padding: 13px 2px 13px 10px;
+  }
+
+  #quota .q-sub-row.on::before {
+    left: 0;
+  }
+
+  #quota .q-sub-row .q-who {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  #quota .q-sub-row .q-spark {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  #quota .q-sub-row .q-wins {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  #quota .q-win {
+    grid-template-columns: 40px minmax(0, 1fr) 36px 106px;
+    gap: 6px;
+  }
+
+  #quota .q-api-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 8px;
+    column-gap: 12px;
+    padding: 13px 2px;
+  }
+
+  #quota .q-api-row .q-who {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  #quota .q-api-row .q-api-bal {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  #quota .q-api-row .q-api-month {
+    grid-column: 1;
+    grid-row: 2;
+    text-align: left;
+  }
+
+  #quota .q-api-row .q-api-mlabel {
+    display: inline;
+  }
+
+  #quota .q-api-row .q-spark {
+    grid-column: 2;
+    grid-row: 2;
+  }
+}
+
+/* 减少动效：不做位移 */
+@media (prefers-reduced-motion: reduce) {
+  #quota .q-glide {
+    transition: opacity 0.16s;
+  }
+
+  #quota .q-tot-bar,
+  #quota .q-tab,
+  #quota .q-sub-row {
+    transition: none;
+  }
+}
+
+/* 选中态用整行底色和滑块表达，避免左侧竖线割裂版面。 */
+#quota .q-sub-row.on { background: var(--on); }
+#quota .q-sub-row.on::before { display: none; }
+#quota .q-api-month { white-space: nowrap; }
+
+/* 矮桌面窗口优先保留额度读数和首屏选择，鲨鱼舞台不再占掉整块首屏。 */
+@media (min-width: 801px) and (max-height: 700px) {
+  #quota .q-wrap { padding-bottom: 40px; }
+  #quota .q-stage { min-height: 188px; padding-block: 4px; }
+  #quota .q-tank { height: 180px; }
+  #quota .q-hero-name, #quota .q-hero-pct { font-size: 34px; }
+  #quota .q-hero-state { margin-top: 7px; }
+  #quota .q-rail { padding-bottom: 12px; }
+  #quota .q-sec { margin-top: 18px; }
+}
+
+/* 关键读数略放大，辅助说明仍维持较轻的层级。 */
+#quota .q-win-pct, #quota .q-api-num { font-variant-numeric: tabular-nums; }
+#quota .q-win-pct { font-size: 14px; }

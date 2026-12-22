@@ -1,0 +1,47 @@
+/* 普惠体只从本机加载。内置字体和许可见 app/fonts/README.md。 */
+@font-face { font-family: "Shark Sans"; font-weight: 400; font-display: swap; src: local("AlibabaPuHuiTi_3_55_Regular"), local("Alibaba PuHuiTi 3 55 Regular"); }
+@font-face { font-family: "Shark Sans"; font-weight: 500; font-display: swap; src: local("AlibabaPuHuiTi_3_65_Medium"), local("Alibaba PuHuiTi 3 65 Medium"); }
+@font-face { font-family: "Shark Sans"; font-weight: 600 700; font-display: swap; src: local("AlibabaPuHuiTi_3_75_SemiBold"), local("Alibaba PuHuiTi 3 75 SemiBold"); }
+@font-face { font-family: "Shark Serif"; font-weight: 400 500; font-display: swap; src: url("../fonts/shoalserif-400.woff2") format("woff2"); }
+@font-face { font-family: "Shark Serif"; font-weight: 600 700; font-display: swap; src: url("../fonts/shoalserif-600.woff2") format("woff2"); }
+@font-face { font-family: "Shark Mono"; font-weight: 100 800; font-display: swap; src: url("../fonts/jetbrainsmono.woff2") format("woff2"); }
+
+:root { --read: var(--sans); }
+html[data-font="serif"], html[data-font="sans"] { --sans: "Shark Sans", "PingFang SC", system-ui, sans-serif; --mono: "Shark Mono", "SF Mono", ui-monospace, Menlo, monospace; }
+html[data-font="serif"] { --read: "Shark Serif", "Songti SC", "Shark Sans", "PingFang SC", serif; }
+/* 对话正文：AI 说的话。你自己说的那句留在界面字体里，和 Claude 一样。 */
+.say { font-family: var(--read); }
+html[data-font="serif"] .say { font-size: 15.5px; line-height: 1.8; letter-spacing: .01em; }
+html[data-font="serif"] .me .say { font-size: 14.5px; line-height: 1.75; }
+html[data-font="serif"] .say :is(h3, h4, h5) { font-family: var(--sans); }
+
+/* ---------- 界面上的字选不中、图拖不走 ----------
+   用户 2026-12-18：随手一拖能选中一大片字，连头像都能拖出来复制，显得廉价。
+   只有对话正文、代码、输入框，和明确要给人复制的几处（命令、地址、设备码）选得中。 */
+html, body { -webkit-user-select: none; user-select: none; cursor: default; }
+img, svg, canvas, a { -webkit-user-drag: none; }
+input, textarea, [contenteditable="true"] { -webkit-user-select: text; user-select: text; }
+.say, .me > p, .me .say, pre, .log, .q code, .handoffBox code, .toolcell code, .pair-mono { -webkit-user-select: text; user-select: text; cursor: auto; }
+.say a, .say button { cursor: pointer; }
+
+#talk h2 #name, #talk h2#name { font-family: var(--read); }
+.font-row [data-id="serif"] { font-family: "Shark Serif", serif; }
+.font-row [data-id="sans"] { font-family: "Shark Sans", "PingFang SC", sans-serif; }
+.font-row [data-id="system"] { font-family: system-ui, "PingFang SC", sans-serif; }
+.font-preview { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin-top: 8px; }
+.font-preview .fp-lbl { font-size: 13px; color: var(--faint); flex: none; }
+.font-preview .fp-txt { font-family: var(--read); font-size: 15px; line-height: 1.6; color: var(--soft); min-width: 0; }
+.pairs label, .picklist { min-width: 0; }
+.picklist { display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 13px; font-size: 14px; color: var(--ink); background: var(--hover); border-radius: 13px; }
+.picklist span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.mem .picklist { max-width: 100%; padding: 0; height: 26px; background: transparent; font-size: 13px; }
+#pop [role=option]:disabled { opacity: .45; }
+.unhide, .unhide span { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.unhide { margin-top: 12px; font-size: 13px; color: var(--faint); gap: 16px; }
+.unhide button { color: var(--soft); }
+.unhide button:hover { color: var(--ink); }
+.trow { position: relative; }
+.trow .qc, .thead > :last-child { padding-right: 48px; }
+.trow > .ib { position: absolute; right: 0; top: calc(50% - 15px); }
+.mem .wide small, .mem.api small { white-space: normal; overflow-wrap: anywhere; }
+@container (max-width: 739px) { .trow > .ib { top: 13px; } }

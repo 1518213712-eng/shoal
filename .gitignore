@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.dev/
+*.log
+.DS_Store
+shots/
+!site/media/shots/
+backup-*.tgz

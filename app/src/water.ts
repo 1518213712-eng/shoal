@@ -1,0 +1,699 @@
+// 一个项目一个池子。水面 = 等你拿主意；中间一家一块，块里一行是它用过的一种模型和推理强度（在做的在自己那行游，做完了停在右岸）；池底 = 这回没参与。
+import { AsciiRenderer, type SharkLook } from "./ascii-sharks/renderer";
+import { hash3 } from "./ascii-sharks/math";
+import { SHARK_NODES, type World } from "./ascii-sharks/world";
+import * as scroll from "./water-scroll";
+import { Pool, enterLane, type Rect, type Swimmer } from "./pool";
+import { CODEX_EFFORTS as EFFORTS } from "../../product/contract";
+import { t } from "../../shared/i18n";
+import { ai, baseOf, here, left, members, trayMembers, modelsOf, MOST, poolOf, provOf, saveLanes, slot, TABLE, useKey, uses, type Lane, type Use } from "./data";
+import { board, liveHere, project, runs, S, sub, talk, type Run } from "./state";
+
+const rand = (a: number, b: number) => a + Math.random() * (b - a);
+const $ = <T extends HTMLElement>(q: string) => document.querySelector<T>(q)!;
+export const pool = new Pool();
+
+const canvas = $<HTMLCanvasElement>("#sea");
+const box = $("#water");
+export const paint = new AsciiRenderer(canvas);
+paint.setFontFamily('"SF Mono", ui-monospace, Menlo, monospace');
+export const pulses = new Map<string, number>();
+paint.deep = true;
+/** X0 是侧栏右边，PL 是池子（此刻）左边；水本身铺满整个窗口。 */
+export const geo = { W: 0, H: 0, X0: 0, PL: 0, LEFT: 0, TOP: 0, SKY: 64, finX: [] as number[], /** 问你的那条停在哪儿：输入框上沿、问题的右边。没在问就是空的。 */ ask: null as { who: string; x: number; y: number; L: number } | null };
+
+const rgb = (hex: string): [number, number, number] => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as [number, number, number];
+/** 白底上太淡的两家换一个深一点的同色。 */
+const DAY: Record<string, string> = { grok: "#4c505c", opencode: "#857a63", workbuddy: "#1aa67a", codex: "#0f8f70", kimi: "#128fd6" };
+export const colorOf = (id: string, night = S.night) => (night ? ai(id).color : DAY[baseOf(id)] ?? ai(id).color);
+const ink = () => (S.night ? "#f0f3f6" : "#0d1014");
+const bg = () => (S.night ? "#08090b" : "#f8fafc");
+const rope = () => (S.night ? "240,243,246" : "13,16,20");
+const AMBER = () => (S.night ? "#ffc24b" : "#a05f00");
+
+/** 池子上的一行字。宽屏上一行是一种配置（哪个模型、推理强度几档），run 是这会儿正用着它的那一条；窄屏上一行就是一条鲨鱼。 */
+export let rows: { id: string; rect: Rect; slim?: boolean; use?: Use; run?: Run; many?: boolean }[] = [];
+/** 池子里分的几块水域：水面是等你的，往下一家一块（who 是哪一家，lead 是总控在的那一块），池底是没参与的。 */
+export let zones: { key: string; name: string; n: number; rect: Rect; who?: string; lead?: boolean; /** 总控是这一家的。 */ boss?: boolean }[] = [];
+/** 这回参与了的：没活的时候也不压暗。 */
+let joined = new Set<string>();
+/** 还在做的（没交回、没断）。 */
+export const hot = (r?: Run) => !!r && r.status !== "done" && r.status !== "fail";
+export interface Spot { key: string; lane: string; zone: "team" | "spare" | "tray"; i: number; id: string; model: string; x: number; y: number; L: number }
+export let slots: Spot[] = [];
+/** 每格的模型名不被截的最小窗口宽（英文在 1240 以下就开始截）。再窄就不画鲨鱼，一人一行，见 table.ts。 */
+export const narrow = (W = geo.W) => W < 1280;
+export const grid = { h: 100, left: 0, team: 0, spare: 0, col: 0, tray: 0, cell: 0, rows: 1, trayX: 0, trayW: 0 };
+let drag: { key: string; id: string; model: string; lane: string; zone: Spot["zone"]; x: number; y: number; moved: boolean; px: number; py: number } | null = null;
+const groups: scroll.Group[] = [];
+const moving = new Set<string>(), hidden = new Set<string>();
+let tucked = false;
+/** 分工表里每条鲨鱼自己的那一格：只在里面游，不碰名字、开关和旁边那一格。 */
+let cells: NonNullable<typeof paint.area> = [];
+/** 对话里字、计时和按钮所在的位置（池子坐标）。鲨鱼从下面游过时按它压淡，见 paint.veil。 */
+let veil: NonNullable<typeof paint.veil> = [];
+let veilAt = 0;
+let lastOffset = 0;
+scroll.listenScroll(box, () => geo.PL, layout);
+let lastW = 0;
+let onRows = () => {};
+let onPick = (_id: string) => {};
+export const listen = (r: () => void, p: (id: string) => void) => { onRows = r; onPick = p; };
+
+/** 池子里谁在管：正在跑的那段是谁的就是谁，没在跑就是这个项目的总控。 */
+export const driver = () => runs().find((r) => !r.by)?.id ?? project().boss;
+/** 不在九家里的（API、自建 agent、总控派出去的小模型）用到了才放进池子。 */
+export function ensure(id: string) {
+  if (pool.get(id)) return;
+  const from = pool.get(poolOf(id));
+  // 一起进来的别叠在一处：按名字散开，各在各的位置下水
+  const at = [...id].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 997, 7) / 997;
+  const f = pool.add(id, ai(id).kind, 60, from?.nodes[0] ?? geo.W * (0.1 + 0.8 * at), from?.nodes[1] ?? geo.H - 60);
+  if (from) f.nodes.set(from.nodes);
+}
+const idOf = (key: string) => key.split(/[|#]/)[0];
+
+/** 池子这会儿多宽、要变到多宽。没活在跑时收窄，把地方让给对话；有活了再撑开。变的时候滑过去，不跳。 */
+let poolNow = -1, poolWant = 0, poolKey = "";
+export const calmly = matchMedia("(prefers-reduced-motion: reduce)");
+export function layout(hard = false) {
+  const W = (geo.W = box.clientWidth), H = (geo.H = box.clientHeight);
+  const wide = W > 800, home = !S.talk, page = !!S.page && !S.table;
+  const key = [S.project, S.talk, S.page, S.table, S.pool, wide].join("/");
+  if (key !== poolKey) { pool.finishTransitions(); pulses.clear(); rings.length = 0; }
+  geo.X0 = wide ? (!S.side ? (document.documentElement.classList.contains("mac") && !document.documentElement.classList.contains("full") ? 84 : 12) : W > 1240 ? 288 : 244) : 0;
+  const slim = Math.min(236, W * 0.17);
+  const liveCount = S.talk ? runs().length : 0;
+  const livePool = liveCount > 1 ? Math.max(270, Math.min(420, W * 0.28)) : Math.max(220, Math.min(320, W * 0.24));
+  poolWant = page || S.table || !wide ? 0 : !S.pool ? 52 : home ? slim : liveHere() ? livePool : slim;
+  // 换页面、开合侧栏、拉窗口时直接到位；只有活开始和做完时才滑
+  if (hard || key !== poolKey || poolNow < 0 || !poolNow || !poolWant || calmly.matches) poolNow = poolWant;
+  const poolW = Math.round(poolNow);
+  const PL = (geo.PL = W - poolW);
+  document.documentElement.style.setProperty("--pool", `${poolW}px`);
+  const TOP = (geo.TOP = S.table ? 102 : geo.SKY);
+  geo.finX = []; rows = []; slots = []; zones = [];
+  groups.length = 0; moving.clear(); hidden.clear();
+  const openPool = S.pool && poolW >= 140 ? poolW : 0;
+  // 用户把池子收成窄边：鲨鱼不再到对话上面游，各家在不在做看窄边上的图标和小点
+  tucked = wide && !page && !S.table && !S.pool;
+  if (!wide || !openPool) { scroll.viewport(0, 0, 0); lastOffset = 0; }
+  // 分工表窄到堆叠清单时仍保留格内鲨鱼动画。DOM 清单负责文字和拖拽，画布只负责每格里的游动和尾迹。
+  // 窄版分工表由清单里的厂商图标承载成员，画布不再创建或绘制同一批鲨鱼。
+  if (S.table) table(W, H, TOP, wide && !narrow(W)); else if (wide) { swim(W, H, TOP, PL, openPool); if (!openPool) { rows = []; zones = []; groups.length = 0; } } else wade(W, H, TOP, PL, poolW, wide, page);
+  pool.sort();
+  // 移除对话或换项目后，渲染器不再保留已离场的成员。
+  if (paint.looks.size) {
+    const current = new Set(pool.sharks.map(s=>s.id));
+    for (const id of paint.looks.keys()) if (!current.has(id)) paint.looks.delete(id);
+  }
+  // 左右开合侧栏时，停着的直接站到新位置
+  if (W !== lastW) { if (!lastW) for (const s of pool.sharks) { const x = rand(0, W), y = H - 60; for (let k = 0; k < SHARK_NODES; k++) { s.nodes[k * 2] = x - k * 6; s.nodes[k * 2 + 1] = y; } } for (const s of pool.sharks) if (s.duty.do === "hold") { const dx = s.duty.x - s.nodes[0], dy = s.duty.y - s.nodes[1]; for (let k = 0; k < SHARK_NODES; k++) { s.nodes[k * 2] += dx; s.nodes[k * 2 + 1] += dy; } } lastW = W; }
+
+  if (wide && !page && !S.table && openPool && (key !== poolKey || calmly.matches)) {
+    // 直接进入已有的泳道。同一段对话中有新任务时，保留原本的游入和交接动作。
+    for (const s of pool.sharks) if (s.key !== drag?.key) enterLane(s, calmly.matches);
+  }
+  poolKey = key;
+
+  onRows();
+  if (groups.length) scroll.decorate(groups, poolW, layout);
+}
+
+/** 分工表：一行一类活。左边一起接的，最多三个；右边额度用完再换的；最下面是备选池，固定不动。 */
+function table(W: number, H: number, TOP: number, wide: boolean) {
+  // 左右和页头对齐：标题的左边就是行名的左边（行名缩进 12px），「完成」的右边就是最右一格的右边。算法同 style.css 的 --pg-gut
+  const side = (typeof getComputedStyle === "function" && parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--x0"))) || geo.X0, gut = Math.max(wide ? 36 : 16, (W - side - 1120) / 2);
+  const all = trayMembers(), x0 = side + gut - 12, name = W > 1240 ? 196 : 184, pad = gut;
+  const cell = (W - x0 - pad) / all.length;
+  grid.rows = cell < 78 ? 2 : 1; grid.cell = (W - x0 - pad) / Math.ceil(all.length / grid.rows); grid.trayX = x0; grid.trayW = W - x0 - pad;
+  grid.tray = H - 138; grid.h = (grid.tray - TOP - 8) / TABLE.length;
+  grid.left = x0; grid.team = x0 + name; grid.col = (W - grid.team - pad - 48) / (MOST * 2); grid.spare = grid.team + grid.col * MOST + 48;
+  const keep = new Set<string>();
+  cells = [];
+  if (wide) {
+    TABLE.forEach((l, k) => (["team", "spare"] as const).forEach((zone) => l[zone].forEach((s, i) => {
+      // 身子加尾巴要整个落在自己这一格里，所以比格子窄不少
+      const L = Math.min(grid.h * (zone === "team" ? 1.05 : 0.86), grid.col * (zone === "team" ? 0.6 : 0.5));
+      const y = TOP + grid.h * k + Math.max(20, grid.h * 0.33), x = grid[zone] + grid.col * i;
+      slots.push({ key: `${s.who}|${s.model}#${l.id}`, lane: l.id, zone, i, id: s.who, model: s.model, x: x + grid.col * 0.5 + L * 0.5, y, L });
+      // 下沿是名字那行字的上沿；上沿是这一行的顶
+      cells.push({ x0: x + 3, x1: x + grid.col - 3, y0: TOP + grid.h * k + 4, y1: y + Math.max(13, grid.h * 0.15) - 6 });
+    })));
+    const per = Math.ceil(all.length / grid.rows), rh = (H - grid.tray - 34 - (grid.rows === 2 ? 10 : 0)) / grid.rows;
+    all.forEach((id, i) => {
+      const L = Math.min(grid.cell * 0.62, 84), Lr = grid.rows === 2 ? Math.min(L, 56) : L, x = grid.trayX + grid.cell * (i % per), y = grid.tray + 34 + rh * Math.floor(i / per) + (grid.rows === 2 ? 12 : 30);
+      slots.push({ key: id, lane: "", zone: "tray", i, id, model: "", x: x + grid.cell * 0.5 + Lr * 0.5, y, L: Lr });
+      cells.push({ x0: x + 2, x1: x + grid.cell - 2, y0: Math.max(grid.tray + 30, y - (grid.rows === 2 ? 16 : 22)), y1: y + (grid.rows === 2 ? 13 : 18) - 6 });
+    });
+  }
+  for (const s of slots) {
+    keep.add(s.key);
+    let f = pool.get(s.key);
+    // 格子之外的鲨鱼会被裁掉，所以离自己的格子远的不游过来，直接在格子里靠左一点出现，再游到位；不然路上整条看不见，像是没有
+    if (!f || (drag?.key !== s.key && Math.hypot(f.nodes[0] - s.x, f.nodes[1] - s.y) > 60)) { if (f) pool.remove(s.key); f = pool.add(s.key, ai(s.id).kind, s.L, s.x - 24, s.y); }
+    f.want = s.L;
+    if (drag?.key !== s.key) f.duty = { do: "hold", x: s.x, y: s.y };
+  }
+  for (const s of [...pool.sharks]) if (!keep.has(s.key) && s.key !== drag?.key) pool.remove(s.key);
+}
+
+/**
+ * 池子（宽屏）：水面是等你拿主意的；往下一家一块，只认提供方——同一家用了几个模型、几档推理强度，在它那一块里一行一种；池底是没参与的。
+ * 在总览里看的是整个项目用过的，进了一段对话看的是这一段的。正在做的那几行留出水道给鲨鱼游，没活的停在自己那一家名字的右边。
+ * 原来按状态分块（总控、正在做、已交回），同一家的大小模型各算一条、散在几块里，看不出这一家到底用了哪些。
+ */
+function swim(W: number, H: number, TOP: number, PL: number, poolW: number) {
+  // 进了一段对话，列的就是这一段用的；在总览里列的是整个项目的。各家的先后：这一段（或这个项目）的总控那一家在最上面，不跟着哪段在跑变
+  const p = project(), b = board(), k = S.talk ? talk() : undefined, live = runs().filter((r) => r.status !== "idle"), lead = k ? k.boss : p.boss;
+  const us = uses(k ? [k] : p.talks.filter((x) => !x.gone)), keyOf = (r: Run) => { const u = r.sub ? b?.subs.find((x) => x.id === r.sub) : undefined; return u ? useKey(u.job.who, u.model, u.effort) : b ? useKey(b.boss, b.model, b.effort) : ""; };
+  // 正在跑的认领自己那一种配置的那一行；同一种同时跑着两个，就再加一行
+  const by = new Map<string, Run[]>(); for (const r of live) by.set(keyOf(r), [...(by.get(keyOf(r)) ?? []), r]);
+  const lines = us.flatMap((u): { use: Use; run?: Run; many?: boolean }[] => { const rs = [...(by.get(u.key) ?? [])].sort((x, y) => Number(hot(y)) - Number(hot(x))).filter((r, i) => !i || hot(r)); return rs.length ? rs.map((r) => ({ use: u, run: r, many: rs.length > 1 })) : [{ use: u }]; })
+    .sort((x, y) => Number(!!y.run && !y.run.by) - Number(!!x.run && !x.run.by) || y.use.lead - x.use.lead || (x.use.model === y.use.model ? EFFORTS.indexOf(y.use.effort ?? "low") - EFFORTS.indexOf(x.use.effort ?? "low") : x.use.model < y.use.model ? -1 : 1));
+  // 各家的先后是定死的：总控那一家在最上面，其余按固定的顺序，不跟着谁先做完上下跳
+  const first = provOf(lead), order = [...here(), ...members()], rank = (id: string) => (order.indexOf(id) + 1 || 99), provs = [...new Set(lines.map((l) => l.use.prov))].sort((x, y) => Number(y === first) - Number(x === first) || rank(x) - rank(y));
+  const claimed = new Set(lines.flatMap((l) => (l.run ? [l.run.id] : []))), keep = new Set([...here(), p.boss, ...provs]);
+  for (const s of [...pool.sharks]) if (s.key.includes("#") || (!keep.has(s.key) && !claimed.has(s.key))) pool.remove(s.key);
+  for (const id of keep) ensure(id);
+  for (const id of claimed) ensure(id);
+  joined = new Set([...provs, ...claimed]);
+  const near = (r: Run) => geo.ask?.who === r.id, up = poolW || geo.ask ? live.filter((r) => claimed.has(r.id) && r.status === "wait" && (poolW || near(r))) : [], top = up.filter((r) => !near(r));
+  const drift = (id: string, i: number) => { const f = pool.get(id)!; f.want = 88; f.duty = { do: "drift", y: H - 46 + ((i % 3) - 1) * 12, pace: 13, span: W }; };
+  if (!poolW && !geo.ask) return void [...pool.sharks].forEach((s, i) => drift(s.key, i));
+  const idle = pool.sharks.map((s) => s.key).filter((id) => !joined.has(id));
+  idle.forEach(drift);
+  const small = poolW < 260, x0 = PL + 4, x1 = W - 10, gap = 8, head = 34, floor = H - 96, mx = (PL + W) / 2;
+  let y = TOP + 8;
+  if (top.length) { zones.push({ key: "wait", name: t("待确认"), n: top.length, rect: { x0, x1, y0: y, y1: y + 84 } }); y += 84 + gap; }
+  const rise = (r: Run) => { const f = pool.get(r.id)!; if (geo.ask && near(r)) { f.want = geo.ask.L; f.duty = { do: "hold", x: geo.ask.x, y: geo.ask.y, face: Math.PI }; return; } const x = W - (small ? 26 : 34) - top.indexOf(r) * (small ? 100 : 120); f.want = small ? 88 : 124; geo.finX.push(x); f.duty = { do: "hold", x, y: TOP + 52 }; };
+  scroll.selectPool(p.id, S.talk ?? "");
+  const open = lines.filter((l) => !scroll.closed(l.use.prov));
+  const nHot = open.filter((l) => hot(l.run)).length, nCold = open.length - nHot;
+  const room = floor - y - provs.length * (head + gap);
+  const low = 38, tall = !nHot || small ? 58 : Math.max(58, Math.min(150, (room - nCold * low) / nHot));
+  const offset = scroll.viewport(y, floor, provs.length * (head + gap) + nHot * tall + nCold * low);
+  y -= offset;
+  const body = (a: number, b2: number) => ({ x0: PL + 168, x1: W - 18, y0: a + 12, y1: b2 - 14 });
+  const at = new Map<Run, Rect>();
+  for (const id of provs) {
+    const mine = lines.filter((l) => l.use.prov === id), y0 = y;
+    const folded = scroll.closed(id);
+    groups.push({ id, name: ai(id).name, count: mine.length, busy: mine.filter((l) => hot(l.run) || (!l.run && (l.use.busy || l.use.wait))).length, y });
+    // 折叠时只留一条代表这家，等确认的仍浮在水面。
+    const parked = claimed.has(id) ? [] : [id];
+    if (folded) for (const { run } of mine) if (run) {
+      if (up.includes(run)) rise(run); else parked.push(run.id);
+    }
+    parked.forEach((key, i) => {
+      const f = pool.get(key)!;
+      f.want = folded && small ? 30 : 50;
+      f.duty = { do: "hold", x: x1 - (small ? 10 : 18), y: y + head / 2 };
+      moving.add(key);
+      if (i) hidden.add(key);
+    });
+    y += head;
+    if (!folded) for (const l of mine) { const h = hot(l.run) ? tall : low, rect = { x0, x1, y0: y, y1: y + h }; rows.push({ id: l.run?.id ?? `u:${l.use.key}`, rect, use: l.use, ...(l.run ? { run: l.run } : {}), ...(l.many ? { many: true } : {}) }); if (l.run) at.set(l.run, rect); y += h; }
+    zones.push({ key: `p:${id}`, name: ai(id).name, n: 0, who: id, lead: id === first && live.length > 0, ...(id === first && p.id ? { boss: true } : {}), rect: { x0, x1, y0, y1: y } });
+    y += gap;
+  }
+  const boss = live.find((r) => !r.by && at.has(r)), bossY = boss ? at.get(boss)!.y1 - 16 : TOP + 60;
+  for (const [r, rect] of at) {
+    const f = pool.get(r.id)!, wet = body(rect.y0, rect.y1), mid = hot(r) && !small ? (wet.y0 + wet.y1) / 2 : (rect.y0 + rect.y1) / 2, h = wet.y1 - wet.y0;
+    if (up.includes(r)) { rise(r); continue; }
+    moving.add(r.id);
+    if (small) { f.want = 60; f.duty = { do: "hold", x: W - 20, y: rect.y1 - rect.y0 < 34 ? mid : rect.y0 + 27 /* 停在第二行那一截，上面那行模型名不用给它让地方 */, ...(r.status === "fail" ? { face: 1.15 } : {}), ...(hot(r) ? {} : { still: true }) }; continue; }
+    if (r.called) { f.want = 84; f.duty = { do: "hold", x: W - 28, y: mid, face: -0.4 }; }
+    else if (r.status === "visit") f.duty = { do: "hold", x: mx, y: bossY, face: -0.5 }; // 带着结果游到总控跟前
+    else if (r.status === "fail") { f.want = hot(r) ? 110 : 52; f.duty = { do: "hold", x: small ? W - 60 : mx, y: mid + 4, face: 1.15, still: true }; } // 停下了：头朝下
+    else if (r.status === "done") { f.want = 52; f.duty = { do: "hold", x: W - 26, y: mid, still: true }; } // 交回了：停在自己那一行的右岸
+    else if (!r.by) {
+      // 总控：只有它一个在忙、地方又够，就整块随便游；不然在自己那一行来回
+      const alone = nHot === 1 && h >= 120 && !small, pace = r.status === "work" ? 70 : 34;
+      f.want = alone ? Math.min(poolW * 0.46, h * 0.7, 260) : Math.min(h * 1.6, small ? 110 : 190);
+      f.duty = alone ? { do: "roam", rect: { ...wet, x0: wet.x0 + 10, x1: wet.x1 - 10 }, pace } : { do: "lap", rect: wet, pace };
+    } else { f.want = Math.max(54, Math.min(h * (small ? 1.3 : 1.45), small ? 84 : 138)); f.duty = { do: "lap", rect: wet, pace: r.status === "work" ? 80 : 40 }; }
+  }
+  // 滚动时整条鱼跟着水道平移，避免鱼头追着目标、尾巴留在原地。
+  const dy = lastOffset - offset;
+  if (dy) for (const key of moving) {
+    const f = pool.get(key)!;
+    for (let i = 1; i < f.nodes.length; i += 2) f.nodes[i] += dy;
+    if (f.bait) f.bait.y += dy;
+  }
+  lastOffset = offset;
+  zones.push({ key: "idle", name: t("没参与"), n: idle.length, rect: { x0, x1, y0: H - 88, y1: H - 10 } });
+}
+
+/** 池子（窄屏）：地方小，只排总控和在做的，一条鲨鱼一行；其余的在池底。 */
+function wade(W: number, H: number, TOP: number, PL: number, poolW: number, wide: boolean, page: boolean) {
+  const AIS = here(), used = new Set(runs().map((r) => r.id)), main = new Set([...AIS, project().boss]);
+  for (const s of [...pool.sharks]) if (s.key.includes("#") || (!main.has(s.key) && !used.has(s.key))) pool.remove(s.key);
+  const on = runs().filter((r) => r.status !== "idle"), lead = driver();
+  const boss = on.find((r) => r.id === lead && !r.by), crew = on.filter((r) => r !== boss), shallow = !wide;
+  joined = new Set([lead, ...on.map((r) => r.id)]);
+  for (const id of main) ensure(id); // 手机上的分工表不画鲨鱼，回来时要把它们请回来
+  for (const r of on) ensure(r.id);
+  const near = (r: Run) => geo.ask?.who === r.id, up = poolW || geo.ask ? on.filter((r) => r.status === "wait" && (poolW || near(r))) : [], top = up.filter((r) => !near(r));
+  const drift = (id: string, i: number) => {
+    const f = pool.get(id)!;
+    if (shallow && Math.abs(f.nodes[1] - H) > 120) for (let k = 0; k < SHARK_NODES; k++) { f.nodes[k * 2] = -20 - i * 110 - k * 6; f.nodes[k * 2 + 1] = H - 26; } // 窄屏上不从字上穿过去，直接从池底左边游进来
+    f.want = 88; f.duty = { do: "drift", y: H - (shallow ? 26 : 46) + ((i % 3) - 1) * 12, pace: 13, span: W };
+  };
+  if (!poolW && !geo.ask && !(shallow && !page && S.talk)) return void [...pool.sharks].forEach((s, i) => drift(s.key, i));
+  const idle = AIS.filter((id) => id !== lead && !crew.some((r) => r.id === id));
+  idle.forEach((id, i) => drift(id, i));
+  const small = poolW < 260, x0 = shallow ? W * 0.56 : PL + 4, x1 = W - 10, gap = 8, head = 24;
+  const floor = shallow ? TOP + 170 : H - 96;
+  let y = TOP + 8;
+  if (!shallow && top.length) { zones.push({ key: "wait", name: t("待确认"), n: top.length, rect: { x0, x1, y0: y, y1: y + 84 } }); y += 84 + gap; }
+  const rise = (r: Run) => { const f = pool.get(r.id)!; if (geo.ask && near(r)) { f.want = geo.ask.L; f.duty = { do: "hold", x: geo.ask.x, y: geo.ask.y, face: Math.PI }; return; } const x = W - 34 - top.indexOf(r) * 120; f.want = small ? 104 : 124; geo.finX.push(x); f.duty = { do: "hold", x, y: TOP + 52 }; };
+  const done = shallow ? [] : crew.filter((r) => r.status === "done"), work = shallow ? crew : crew.filter((r) => r.status !== "done");
+  const doneH = done.length ? head + done.length * 34 + 6 : 0;
+  const deep = floor - y - (doneH ? doneH + gap : 0) - (work.length ? gap : 0);
+  const bossH = work.length ? Math.max(shallow ? 40 : 96, Math.min(170, deep * 0.28)) : boss?.status === "wait" && !board()?.subs.length ? 72 : Math.min(deep, 330);
+  // 宽的时候字在左、鱼在右，各占一半；窄的时候字在上、鱼在下
+  const body = (a: number, b: number) => ({ x0: shallow ? 20 : PL + (small ? 30 : 152), x1: shallow ? W * 0.5 : W - 18, y0: a + (shallow ? 6 : small ? 44 : 12), y1: b - (shallow ? 6 : 14) });
+  // 总控
+  if (!shallow) zones.push({ key: "boss", name: board()?.mode === "solo" && boss ? t("单独") : t("总控"), n: 0, rect: { x0, x1, y0: y, y1: y + bossH } });
+  rows.push({ id: lead, rect: { x0, x1, y0: y + (shallow ? 0 : head - 4), y1: y + bossH } });
+  const b = pool.get(lead)!, bw = body(y + (shallow ? 0 : head - 4), y + bossH), mx = (PL + W) / 2, bossY = y + bossH - 16;
+  if (boss?.status === "wait" && up.includes(boss)) rise(boss);
+  else if (boss?.status === "fail") { b.want = 150; b.duty = { do: "hold", x: mx, y: (bw.y0 + bw.y1) / 2, face: 1.15, still: true }; }
+  else {
+    b.want = crew.length ? Math.min((bw.y1 - bw.y0) * 1.6, small ? 110 : 190) : Math.min(poolW * 0.46, (bw.y1 - bw.y0) * 0.7, 260);
+    const pace = !boss ? 24 : boss.status === "work" ? 70 : 34;
+    b.duty = crew.length || small ? { do: "lap", rect: bw, pace } : { do: "roam", rect: { ...bw, x0: bw.x0 + 10, x1: bw.x1 - 10 }, pace };
+  }
+  y += bossH + gap;
+  // 在做的，一人一层
+  if (work.length) {
+    const all = floor - y - (doneH ? doneH + gap : 0), h = Math.min(shallow ? 60 : 150, (all - (shallow ? 0 : head)) / work.length), top = y;
+    if (!shallow) zones.push({ key: "work", name: t("正在做"), n: work.length, rect: { x0, x1, y0: y, y1: y + head + h * work.length } });
+    work.forEach((r, i) => {
+      const a = top + (shallow ? 0 : head - 4) + h * i, rect = { x0, x1, y0: a, y1: a + h }, f = pool.get(r.id)!, wet = body(a, a + h), mid = (wet.y0 + wet.y1) / 2;
+      rows.push({ id: r.id, rect });
+      f.want = Math.max(54, Math.min((wet.y1 - wet.y0) * (small ? 1.3 : 1.45), small ? 84 : 138));
+      if (r.called) { f.want = 84; f.duty = { do: "hold", x: PL + (poolW / (work.length + 1)) * (i + 1) + 40, y: H - 76, face: -0.4 }; } // 活还在路上：在池底抬头等
+      else if (r.status === "wait" && up.includes(r)) rise(r);
+      else if (r.status === "visit") f.duty = { do: "hold", x: mx, y: bossY, face: -0.5 }; // 带着结果游到总控跟前
+      else if (r.status === "fail") f.duty = { do: "hold", x: mx, y: mid + 6, face: 1.15, still: true }; // 停下了：头朝下
+      else if (r.status === "done") f.duty = { do: "hold", x: W - 28, y: mid, still: true };
+      else f.duty = { do: "lap", rect: wet, pace: r.status === "work" ? 80 : 40 };
+    });
+    y = top + (shallow ? 0 : head) + h * work.length + gap;
+  }
+  // 交回来的，收在一起
+  if (done.length) {
+    zones.push({ key: "done", name: t("已交回"), n: done.length, rect: { x0, x1, y0: y, y1: y + doneH } });
+    done.forEach((r, i) => { const a = y + head - 2 + i * 34, f = pool.get(r.id)!; rows.push({ id: r.id, slim: true, rect: { x0, x1, y0: a, y1: a + 32 } }); f.want = 52; f.duty = { do: "hold", x: W - 22, y: a + 15, still: true }; });
+  }
+  if (!shallow) zones.push({ key: "idle", name: t("没参与"), n: idle.length, rect: { x0, x1, y0: H - 88, y1: H - 10 } });
+}
+
+export function resize() {
+  const w = box.clientWidth, h = box.clientHeight;
+  if (!w || !h) return;
+  paint.resize(w, h, Math.min(w * h > 950000 ? 1.5 : 2, devicePixelRatio), w < 700 ? 3 : 4);
+  canvas.style.height = `${h}px`;
+  layout(true);
+}
+
+/** 水面：一格一格的浪。上面是纸，下面是水。 */
+const wave = (x: number) => Math.round((6 + 3 * Math.sin(x * 0.018 + pool.time * 1.1) + 2 * Math.sin(x * 0.043 - pool.time * 0.8)) / 2) * 2;
+
+interface Ring { x: number; y: number; t: number; color: string; reach: number }
+const rings: Ring[] = [];
+/** 在水里点一下：一圈波从这里散开。发消息、接到活、浮上来都用它。 */
+export const splash = (x: number, y: number, color = ink(), reach = 420) => { rings.push({ x, y, t: 0, color, reach }); if (rings.length > 6) rings.shift(); };
+const mouse = { x: -999, y: -999, k: 0 };
+addEventListener("pointermove", (e) => { mouse.x = e.clientX; mouse.y = e.clientY; mouse.k = 1; }, { passive: true });
+
+/** 水的质感：一层很淡的点阵，水流从左往右带着它亮一下；鼠标和波纹经过的地方会亮。 */
+function drawDots(g: CanvasRenderingContext2D) {
+  const { W, H, SKY } = geo, now = pool.time, gap = 20, base = ink(), dim = S.night ? 1 : 0.85;
+  for (let y = SKY + 14; y < H; y += gap) for (let x = 10; x < W; x += gap) {
+    const flow = Math.sin(x * 0.011 - now * 0.5 + Math.sin(y * 0.013 + now * 0.16) * 1.7) * 0.5 + 0.5;
+    let a = 0.035 + flow * flow * flow * 0.1, c = base, dx = 0, dy = 0;
+    const mx = x - mouse.x, my = y - mouse.y, md = mx * mx + my * my;
+    if (md < 19600) { const k = 1 - md / 19600; a += k * k * 0.34; }
+    for (const r of rings) {
+      const rx = x - r.x, ry = y - r.y, d = Math.sqrt(rx * rx + ry * ry) || 1, off = d - r.t * 520, k = 1 - Math.abs(off) / 46;
+      if (k > 0) { const f = k * Math.max(0, 1 - d / r.reach); a += f * 0.9; if (f > 0.12) c = r.color; dx += (rx / d) * f * 7; dy += (ry / d) * f * 7; }
+    }
+    if (a < 0.04) continue;
+    g.globalAlpha = Math.min(0.95, a * dim); g.fillStyle = c;
+    g.fillRect(x + dx, y + dy, 2, 2);
+  }
+  g.globalAlpha = 1;
+}
+
+/** 从一处流到另一处的一串小格子：不是线，是水流带着光点走。 */
+export function stream(g: CanvasRenderingContext2D, pts: (s: number) => [number, number], len: number, from: string, to: string, t: number, strength = 1, wide = 2, tip = 0) {
+  const n = Math.max(2, Math.floor(len / 4)), rest = S.night ? 0.24 : 0.4;
+  for (let i = 0; i <= n; i++) {
+    const s = i / n, [x, y] = pts(s), head = Math.pow(Math.max(0, Math.sin(s * len * 0.045 - t * 4.2)), 6);
+    g.fillStyle = from === to ? from : blend(from, to, s);
+    for (let k = -wide; k <= wide; k++) {
+      const h = hash3(Math.round(x / 4) + k * 7, Math.round(y / 4), 11);
+      const a = (rest * (0.5 + 0.9 * s) + (1 - rest) * head) * (1 - Math.abs(k) / (wide + 1)) * (k && h < 0.45 ? 0 : 1) * strength;
+      if (a < 0.05) continue;
+      g.globalAlpha = Math.min(1, a);
+      g.fillRect(Math.round((x + k * 4) / 4) * 4, Math.round(y / 4) * 4, 2.6, 2.6);
+    }
+  }
+  // 到站的地方一个小箭头：看得出是派出去还是交回来
+  if (tip) {
+    const [x, y] = pts(1); g.fillStyle = to; g.globalAlpha = Math.min(1, strength * 1.2);
+    for (let r = 0; r < 3; r++) for (let c = -r; c <= r; c++) g.fillRect(Math.round(x) + c * 3 - 1, y - tip * r * 3 - 1, 2.2, 2.2);
+  }
+  g.globalAlpha = 1;
+}
+
+paint.under = (g) => {
+  drawDots(g);
+  // 水域：越深的地方压得越暗一点；等你的那块用琥珀色
+  for (const z of zones) {
+    const { x0, x1, y0, y1 } = z.rect, amber = z.key === "wait";
+    if (z.who) { g.save(); scroll.clip(g); }
+    g.fillStyle = amber ? AMBER() : `rgb(${rope()})`; g.globalAlpha = amber ? 0.07 : z.lead || z.key === "boss" ? 0.05 : z.who || z.key === "work" ? 0.032 : 0.018;
+    g.beginPath(); g.roundRect(x0, y0, x1 - x0, y1 - y0, 16); g.fill();
+    g.globalAlpha = amber ? 0.7 : 0.26;
+    for (let x = x0 + 14; x < x1 - 14; x += 8) g.fillRect(x, y0, 4, 2);
+    g.globalAlpha = 1;
+    if (z.who) g.restore();
+  }
+};
+
+function corners(g: CanvasRenderingContext2D, s: Swimmer, color: string, text: string) {
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (let k = 0; k < SHARK_NODES; k++) {
+    x0 = Math.min(x0, s.nodes[k * 2]); x1 = Math.max(x1, s.nodes[k * 2]);
+    y0 = Math.min(y0, s.nodes[k * 2 + 1]); y1 = Math.max(y1, s.nodes[k * 2 + 1]);
+  }
+  const m = s.length * 0.15 + 6, a = 11;
+  x0 = Math.max(geo.X0 + 4, x0 - m); x1 = Math.min(geo.W - 4, x1 + m); y0 = Math.max(16, y0 - m); y1 = Math.min(geo.H - 4, y1 + m);
+  g.strokeStyle = color; g.lineWidth = 1.5; g.beginPath();
+  for (const [x, y, dx, dy] of [[x0, y0, 1, 1], [x1, y0, -1, 1], [x0, y1, 1, -1], [x1, y1, -1, -1]]) { g.moveTo(x + dx * a, y); g.lineTo(x, y); g.lineTo(x, y + dy * a); }
+  g.stroke();
+  if (text) chip(g, text, Math.min(x0, geo.W - 170), y1 + 24 < geo.H ? y1 + 13 : y0 - 13, color, bg());
+}
+const CHIP = '600 11.5px system-ui, "PingFang SC", sans-serif';
+function chip(g: CanvasRenderingContext2D, text: string, x: number, y: number, fill: string, fg: string, width = geo.W) {
+  g.font = CHIP;
+  g.textAlign = "left"; g.textBaseline = "middle";
+  const w = g.measureText(text).width + 14;
+  x = Math.max((width === geo.W ? geo.PL : 0) + 6, Math.min(width - w - 14, x));
+  g.fillStyle = fill; g.beginPath(); g.roundRect(x, y - 10, w, 20, 10); g.fill();
+  g.fillStyle = fg; g.fillText(text, x + 7, y + 0.5);
+}
+const blend = (a: string, b: string, k: number) => { const p = rgb(a), q = rgb(b); return `rgb(${p.map((v, i) => Math.round(v + (q[i] - v) * k)).join(",")})`; };
+
+/** 小鱼用几何形状画，头、眼睛和尾巴在浅色背景上也能认出来。 */
+export function drawFishGlyph(g: CanvasRenderingContext2D, x: number, y: number, dir: 1 | -1, color: string, size = 1, alpha = 1) {
+  g.save();
+  g.translate(x, y);
+  g.scale(dir * size, size);
+  g.globalAlpha = alpha;
+  g.fillStyle = color;
+  g.beginPath();
+  g.moveTo(-6, 0);
+  g.lineTo(-2, -3.5);
+  g.lineTo(3, -3);
+  g.quadraticCurveTo(6, 0, 3, 3);
+  g.lineTo(-2, 3.5);
+  g.closePath();
+  g.fill();
+  g.beginPath();
+  g.moveTo(-2, 0);
+  g.lineTo(-8, -4.5);
+  g.lineTo(-7, 0);
+  g.lineTo(-8, 4.5);
+  g.closePath();
+  g.fill();
+  g.fillStyle = bg();
+  g.fillRect(2.2, -1, 1.5, 1.5);
+  g.restore();
+  g.globalAlpha = 1;
+}
+
+/** 一群小鱼：从派活那家的颜色，慢慢变成接活那家的颜色。 */
+export function drawFish(g: CanvasRenderingContext2D, p: Pool, width: number) {
+  for (const b of p.bait) drawFishGlyph(g, b.x, b.y, b.vx >= 0 ? 1 : -1, b.color, 0.9);
+  const put: Rect[] = [];
+  for (const s of p.schools) {
+    const a = colorOf(s.from.split("#")[0]), b = colorOf(s.to.split("#")[0]), k = Math.min(1, Math.max(0, s.t));
+    s.seeds.forEach((v, i) => {
+      const th = (i / s.seeds.length) * Math.PI * 2 + p.time * 2.2, r = 12 + v * 20;
+      const color = blend(a, b, Math.max(0, Math.min(1, k * 1.5 - v * 0.5)));
+      drawFishGlyph(g, s.at.x + Math.cos(th) * r * 1.5, s.at.y + Math.sin(th) * r * 0.7, Math.cos(th) >= 0 ? 1 : -1, color, 0.72);
+    });
+    if (s.label) tag(g, s.label, s.at.x + 40, s.at.y, width, put);
+  }
+}
+/** 小鱼带的活的名字：只放在一层里文字下面空着的那段，叠到别的名牌就不写。成员名和它正在做什么更要紧。 */
+function tag(g: CanvasRenderingContext2D, text: string, x: number, y: number, width: number, put: Rect[]) {
+  const row = rows.find((r) => !r.slim && y >= r.rect.y0 && y <= r.rect.y1); if (!row || row.rect.y1 - row.rect.y0 < 78) return;
+  g.font = CHIP; const w = g.measureText(text).width + 14, at = Math.max(row.rect.y0 + 56, Math.min(row.rect.y1 - 20, y)), left = Math.max(row.rect.x0 + 14, Math.min(width - w - 14, x));
+  const box = { x0: left - 4, x1: left + w + 4, y0: at - 13, y1: at + 13 };
+  if (put.some((b) => b.x0 < box.x1 && b.x1 > box.x0 && b.y0 < box.y1 && b.y1 > box.y0)) return;
+  put.push(box); chip(g, text, left, at, ink(), bg(), width);
+}
+
+paint.over = (g) => {
+  g.save(); scroll.clip(g);
+  if (liveHere() && !S.page) drawFish(g, pool, geo.W);
+  if (!S.table) for (const r of rows) {
+    // 吃掉的小鱼排在自己那层的底边：一条就是一步
+    const run = runs().find((x) => x.id === r.id);
+    if (!run?.n || r.slim || r.rect.y1 - r.rect.y0 < 84) continue;
+    g.fillStyle = colorOf(r.id); g.globalAlpha = 0.75;
+    const most = Math.floor((geo.W - geo.PL - 70) / 22);
+    for (let i = 0; i < Math.min(most, run.n); i++) drawFishGlyph(g, geo.PL + 42 + i * 22, r.rect.y1 - 8, 1, colorOf(r.id), 0.58, 0.75);
+    g.globalAlpha = 1;
+  }
+  const s = S.hover && pool.get(drag?.key ?? S.hover), seen = !S.table && !s && sub();
+  if (seen && pool.get(seen.who) && runs().some((r) => r.sub === seen.id)) corners(g, pool.get(seen.who)!, ink(), ""); // 中间正在看谁，池子里就圈着谁
+  // 旁边列着字的时候只圈出来：再贴一条名字会盖在那几行上，两层字谁也看不清
+  if (s) { const id = idOf(s.key), name = id.includes("~") ? ai(id).model : `${ai(id).name} · ${ai(id).model}`; corners(g, s, ink(), S.table || rows.some((r) => !r.slim) ? "" : name); }
+  // 总控到每个接活的：一股往下流的光点
+  const chief = rows.find((r) => r.run && !r.run.by), hands = chief ? rows.filter((r) => r.run?.by && hot(r.run) && r.rect.y0 > chief.rect.y0) : [];
+  if (!S.table && chief && hands.length && geo.W > 800) {
+    const x = geo.PL + 22, boss = colorOf(chief.id);
+    let from = chief.rect.y0 + 26;
+    for (const r of hands) { const y = r.rect.y0 + 4, a = from; stream(g, (q) => [x, a + (y - a) * q], y - a, boss, colorOf(r.id), pool.time, 0.8, 0); from = r.rect.y0 + 28; }
+  }
+  g.restore();
+  scroll.fade(g, geo.PL, bg());
+  // 水面：上面是空气，下面是水
+  if (S.table) return;
+  const cw = paint.cellWidth, { SKY, W } = geo;
+  g.fillStyle = S.night ? "#0d1014" : "#ffffff";
+  for (let x = 0; x < W; x += cw * 2) g.fillRect(x, 0, cw * 2, SKY - 8 + wave(x));
+  for (let x = 0; x < W; x += cw * 2) {
+    const glint = Math.pow(Math.max(0, Math.sin(x * 0.006 - pool.time * 0.45)), 10);
+    g.fillStyle = `rgba(${rope()},${(S.night ? 0.2 : 0.22) + glint * 0.6})`;
+    g.fillRect(x, SKY - 8 + wave(x), cw * 2 - 1, 2);
+  }
+};
+
+function looks() {
+  const active = S.table ? [] : runs();
+  for (const s of pool.sharks) {
+    const id = idOf(s.key);
+    const r = active.find(x => x.id === id);
+    const st = r?.status ?? "idle";
+    const out = !S.table && !r && !joined.has(id);
+    const skin = rgb(colorOf(id));
+    const look: SharkLook = paint.looks.get(s.id) ?? { alpha: 1, glow: skin, amount: 0, pulse: -1 };
+    look.skin = skin;
+    look.glow = S.night ? (skin.map((c) => Math.round(c + (255 - c) * 0.72)) as [number, number, number]) : skin;
+    look.amount += ({ idle: 0, think: 0.1, work: 0.3, wait: 0.35, visit: 0.4, done: 0.05, fail: 0 }[st] - look.amount) * 0.06;
+    // 没参与的压暗；这段对话里不让参加的更暗
+    const want = !out || S.hover === id ? (r?.called ? 0.8 : st === "fail" ? 0.42 : 1) : S.page ? (S.night ? 0.2 : 0.16) : S.night ? 0.42 : 0.34;
+    look.alpha += (want - look.alpha) * 0.08;
+    // 分工表里，亮多少就是额度剩多少
+    const full = S.table ? (left(id) ?? 100) / 100 : undefined;
+    look.fill = full === undefined ? undefined : (look.fill ?? 0) + (full - (look.fill ?? 0)) * 0.1;
+    look.pulse = pulses.get(s.key) ?? -1;
+    paint.looks.set(s.id, look);
+  }
+}
+
+/** 露出水面的背鳍，和水里的鲨鱼用同一种小格子画。 */
+export function drawFin(c: HTMLCanvasElement, color: string) {
+  const cw = 4, ch = 6, cols = 15, rowsN = 8;
+  c.width = cols * cw * 2; c.height = rowsN * ch * 2; c.style.width = `${cols * cw}px`; c.style.height = `${rowsN * ch}px`;
+  const g = c.getContext("2d")!;
+  g.scale(2, 2); g.font = "700 5px ui-monospace, Menlo"; g.textAlign = "center"; g.textBaseline = "middle";
+  for (let r = 0; r < rowsN; r++) {
+    const k = (rowsN - r) / rowsN;
+    const lead = 2.5 + 12.5 * Math.pow(1 - k, 0.62), trail = 1.2 + 2.6 * Math.sin(k * Math.PI * 0.8);
+    for (let x = 0; x < cols; x++) if (x >= trail && x <= lead) {
+      const edge = x > lead - 1.4 ? 1 : 0;
+      g.fillStyle = edge ? blend(color, "#ffffff", 0.35) : blend(color, "#08090b", 0.12 + 0.3 * hash3(x, r, 5));
+      g.fillRect(x * cw + 0.5, r * ch + 0.5, cw - 0.5, ch - 0.5);
+      g.fillStyle = "rgba(8,9,11,.55)"; g.fillText("%#8;"[(x * 7 + r * 3) % 4], x * cw + 2, r * ch + 3.4);
+    }
+  }
+}
+
+export function stepWater(dt: number) {
+  if (calmly.matches) {
+    if (poolNow !== poolWant) layout(true);
+    pool.finishTransitions(); pulses.clear(); rings.length = 0;
+    calmFish();
+  }
+  if (poolNow !== poolWant) { poolNow += (poolWant - poolNow) * Math.min(1, dt * 11); if (Math.abs(poolWant - poolNow) < 1) poolNow = poolWant; layout(); }
+  const n = Math.max(1, Math.ceil(dt * 90));
+  for (let i = 0; i < n; i++) pool.step(dt / n);
+  for (const r of rings) r.t += dt;
+  while (rings[0] && rings[0].t * 520 > rings[0].reach + 60) rings.shift();
+  for (const [k, v] of pulses) v > 1.15 ? pulses.delete(k) : pulses.set(k, v + dt * 1.5);
+  looks();
+}
+// 渲染器把所有鲨鱼一次栅格化；固定区的鱼照画，越界的整条略去。
+function visible(s: Swimmer) {
+  if (!moving.has(s.key)) return true;
+  if (hidden.has(s.key)) return false;
+  for (let i = 1; i < s.nodes.length; i += 2) if (!scroll.inside(s.nodes[i], s.length * 0.17)) return false;
+  return true;
+}
+/**
+ * 量一遍对话里哪儿有字：字压到 0.3 倍，计时和按钮周围留空（0）。只量能看到的，在布局、消息或滚动位置变化后重算。
+ * 鲨鱼的动作不改，只是游过字的时候淡下去，字不用和它抢对比度。
+ */
+function readVeil() {
+  veilAt = performance.now();
+  const out: typeof veil = [], at = box.getBoundingClientRect();
+  const push = (r: DOMRect, k: number, pad: number, clip: DOMRect) => {
+    if (r.width < 1 || r.bottom < clip.top || r.top > clip.bottom || r.right < clip.left || r.left > clip.right) return;
+    out.push({ x0: r.left - pad - at.left, y0: Math.max(r.top, clip.top) - pad - at.top, x1: r.right + pad - at.left, y1: Math.min(r.bottom, clip.bottom) + pad - at.top, k });
+  };
+  const text = (root: Element, clip: DOMRect) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), range = document.createRange();
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const p = n.parentElement;
+      if (!n.nodeValue?.trim() || !p || (!p.offsetParent && getComputedStyle(p).position !== "fixed")) continue;
+      range.selectNodeContents(n);
+      for (const r of range.getClientRects()) push(r, 0.3, 3, clip);
+    }
+  };
+  const chat = document.querySelector<HTMLElement>("#chat"), work = document.querySelector<HTMLElement>("#work");
+  if (chat && work && chat.offsetParent) {
+    const view = chat.getBoundingClientRect();
+    // 对话一条一条看，不在屏幕里的整条跳过
+    for (const row of document.querySelector("#talk")?.children ?? []) { const r = row.getBoundingClientRect(); if (r.bottom >= view.top && r.top <= view.bottom) text(row, view); }
+    for (const id of ["#crew", "#head"]) { const e = document.querySelector(id); if (e) text(e, e.getBoundingClientRect()); }
+    const all = work.getBoundingClientRect();
+    for (const e of work.querySelectorAll("time, button, a, input, textarea, select, [role=button]")) {
+      const r = e.getBoundingClientRect(), inChat = chat.contains(e);
+      if (r.width && (e as HTMLElement).offsetParent) push(r, 0, 6, inChat ? view : all);
+    }
+  }
+  veil = out;
+}
+// 读布局比合成点阵更贵。静止时不测量，流式回复时合并到每秒五次。
+let veilDirty = true;
+const invalidateVeil = () => { veilDirty = true; veilAt = 0; };
+const work = document.querySelector("#work")!;
+new MutationObserver(() => { veilDirty = true; }).observe(work,{childList:true,subtree:true,characterData:true});
+const resized = new ResizeObserver(invalidateVeil);
+for (const el of work.querySelectorAll("#talk,#chat,#dock,#head,#crew")) resized.observe(el);
+work.addEventListener("scroll", invalidateVeil, { passive:true, capture:true });
+document.fonts?.addEventListener("loadingdone",invalidateVeil);
+const calmFish = () => {
+  // 开了「减弱动态效果」：不让鲨鱼满屏横穿，直接站到各自要去的位置
+  for (const s of pool.sharks) {
+    if (s.duty.do !== "hold" || drag?.key === s.key) continue;
+    const dx = s.duty.x - s.nodes[0], dy = s.duty.y - s.nodes[1];
+    if (Math.hypot(dx, dy) < 40) continue;
+    for (let k = 0; k < SHARK_NODES; k++) { s.nodes[k * 2] += dx; s.nodes[k * 2 + 1] += dy; }
+  }
+};
+export const render = (dt: number) => {
+  // 拖着一条鲨鱼走的时候放开：它要能游到别的格子上去
+  paint.area = S.table && !drag ? cells : null;
+  if (!S.table && !S.page && !tucked) {
+    if (veilDirty && (!veilAt || performance.now() - veilAt > 200)) { veilDirty = false; readVeil(); }
+    paint.veil = veil;
+  } else paint.veil = null;
+  if (geo.W) paint.render((tucked ? { ...pool, sharks: [] } : moving.size ? { ...pool, sharks: pool.sharks.filter(visible) } : pool) as unknown as World, dt || 0.016);
+};
+
+// ---------- 鼠标 ----------
+const at = (e: PointerEvent) => { const b = box.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top }; };
+function hit(x: number, y: number) {
+  let best = "", d = Infinity;
+  for (const s of pool.sharks) if (visible(s)) for (let k = 0; k < SHARK_NODES; k += 2) {
+    const q = Math.hypot(s.nodes[k * 2] - x, s.nodes[k * 2 + 1] - y) / (s.length * 0.15 + 6);
+    if (q < 1 && q < d) { d = q; best = s.key; }
+  }
+  return best;
+}
+canvas.addEventListener("pointermove", (e) => {
+  const p = at(e);
+  if (drag) {
+    drag.px = p.x; drag.py = p.y;
+    if (!drag.moved && Math.hypot(p.x - drag.x, p.y - drag.y) > 5) {
+      drag.moved = true;
+      // 备选池里的鲨鱼不动，拖走的是它的分身，所以同一条能一直往上拖
+      if (drag.zone === "tray") { const from = pool.get(drag.key)!, key = `${drag.id}|drag#`; pool.remove(key); const f = pool.add(key, from.kind, from.length, p.x, p.y); f.nodes.set(from.nodes); drag.key = key; }
+    }
+    if (!drag.moved) return;
+    const f = pool.get(drag.key)!; f.want = 112;
+    f.duty = { do: "hold", x: p.x + f.length * 0.4, y: p.y }; f.settled = 1;
+    onDrag(over(p.x, p.y));
+    return;
+  }
+  S.hover = S.page && !S.table ? "" : hit(p.x, p.y);
+  canvas.style.cursor = S.hover ? (S.table ? "grab" : "pointer") : "";
+});
+canvas.addEventListener("pointerleave", () => { if (!drag) S.hover = ""; });
+canvas.addEventListener("pointerdown", (e) => {
+  if (!S.table) return;
+  const p = at(e), s = slots.find((x) => x.key === hit(p.x, p.y));
+  if (!s) return;
+  drag = { key: s.key, id: s.id, model: s.model, lane: s.lane, zone: s.zone, ...p, px: p.x, py: p.y, moved: false };
+  canvas.setPointerCapture(e.pointerId);
+  canvas.style.cursor = "grabbing";
+});
+let onDrag = (_: { lane: Lane; zone: "team" | "spare" } | null) => {}, onTap = (_: Spot) => {}, onFull = (_: string) => {};
+export const listenTable = (d: typeof onDrag, t: typeof onTap, f: typeof onFull) => { onDrag = d; onTap = t; onFull = f; };
+/** 指着哪一类的哪个区。 */
+function over(x: number, y: number) {
+  const i = Math.floor((y - geo.TOP) / grid.h);
+  if (i < 0 || i >= TABLE.length || y > grid.tray || x < geo.X0) return null;
+  return { lane: TABLE[i], zone: x < grid.spare - 28 ? ("team" as const) : ("spare" as const) };
+}
+const drop = (e: PointerEvent) => {
+  const p = at(e);
+  if (!S.table) { if (e.type === "pointerup") { const id = hit(p.x, p.y); if (id) onPick(idOf(id)); } return; }
+  if (!drag) return;
+  const d = drag, to = e.type === "pointerup" && d.moved ? over(p.x, p.y) : null;
+  drag = null; canvas.style.cursor = ""; onDrag(null);
+  if (!d.moved) return void onTap(slots.find((s) => s.key === d.key)!);
+  move(d, to, to ? slots.filter((s) => s.lane === to.lane.id && s.zone === to.zone && s.key !== d.key && s.x - s.L * 0.5 < p.x).length : 0);
+  if (d.zone === "tray") { const g = pool.get(d.key); pool.remove(d.key); const put = to && [...to.lane[to.zone]].find((s) => s.who === d.id); if (g && put) { const key = `${put.who}|${put.model}#${to.lane.id}`; if (!pool.get(key)) { g.key = key; pool.sharks.push(g); } } }
+  layout(); saveLanes();
+};
+canvas.addEventListener("pointerup", drop); canvas.addEventListener("pointercancel", drop);
+/** 拿起一个成员放到别处：从原来的区拿掉，放不进去就放回原位。to 为空是放回无处，等于从分工里去掉。鲨鱼拖和窄窗口里拖条目共用。 */
+export function move(d: { lane: string; zone: Spot["zone"]; id: string; model: string }, to: { lane: Lane; zone: "team" | "spare" } | null, i: number) {
+  const from = TABLE.find((l) => l.id === d.lane);
+  const kept = from && d.zone !== "tray" ? from[d.zone].find((s) => s.who === d.id && s.model === d.model) : undefined;
+  if (from && d.zone !== "tray") from[d.zone] = from[d.zone].filter((s) => !(s.who === d.id && s.model === d.model));
+  if (to) {
+    if (!add(to.lane, to.zone, d.id, d.zone === "tray" ? undefined : d.model, i)) { if (from && kept) from[d.zone as "team" | "spare"].push(kept); }
+    else if (kept?.effort) { const s = to.lane[to.zone].find((x) => x.who === kept.who && x.model === kept.model); if (s) s.effort = kept.effort; }
+  }
+}
+/** 放进某一类。同一家再放一次就换它的另一个模型；满三个就放不进去。 */
+export function add(l: Lane, zone: "team" | "spare", who: string, model?: string, i = l[zone].length): boolean {
+  const used = [...l.team, ...l.spare].filter((s) => s.who === who).map((s) => s.model), all = modelsOf(who), m = model !== undefined && !used.includes(model) ? model : all.length ? all.find((x) => !used.includes(x)) : used.length ? undefined : "";
+  if (m === undefined) { onFull(t("{name} 的全部模型均已在「{lane}」中", { name: ai(who).name, lane: l.name })); return false; }
+  if (l[zone].length >= MOST) { onFull(zone === "team" ? t("「{lane}」最多配置 {n} 项，请先移除一项", { lane: l.name, n: MOST }) : t("备选最多配置 {n} 项，请先移除一项", { n: MOST })); return false; }
+  l[zone].splice(i, 0, slot(who, m || undefined));
+  return true;
+}
+export const amber = AMBER;

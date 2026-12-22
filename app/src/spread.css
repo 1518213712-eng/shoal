@@ -1,0 +1,90 @@
+/* 宽屏：和标题、「完成」在同一行 */
+.spread { display: flex; align-items: center; gap: 12px; font-size: 13px; line-height: 17px; color: var(--soft); }
+.spread small { display: block; max-width: 48ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--faint); }
+.spread small.amber { color: var(--amber); }
+.spread .call { flex: none; pointer-events: auto; }
+#tbar-spread .spread { text-align: right; }
+#tags.list .spread { justify-content: space-between; padding: 10px 0 14px; }
+#tags.list .spread small { max-width: none; white-space: normal; }
+.backto { color: var(--soft); }
+.backto .ic:first-child { rotate: 180deg; }
+#text.more { mask: linear-gradient(#000 calc(100% - 22px), transparent); scrollbar-width: thin; }
+#text.more:focus { mask: none; }
+#text.shut { overflow: hidden; cursor: pointer; }
+
+/* 窄窗口（放不下鲨鱼）：一人一行，每类活的首选在上、备选在下；整页自己滚 */
+#tags.stack { position: fixed; left: var(--x0); right: 0; top: 102px; bottom: 0; height: calc(100vh - 102px); box-sizing: border-box; overflow-y: auto; overflow-x: hidden; padding: 0 var(--pg-gut) 36px; scrollbar-width: thin; overscroll-behavior: contain; }
+#tags.stack > *, #tags.stack .zone, #tags.stack .tier { position: static; pointer-events: auto; }
+#tags.stack .lane { padding: 12px 0 14px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
+#tags.stack .lane h3 { justify-content: flex-start; align-items: baseline; gap: 10px; white-space: nowrap; }
+#tags.stack .lane h3 small { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 400; color: var(--faint); font-size: 12px; }
+#tags.stack .lane h3 .how { flex: none; }
+#tags.stack .tier { display: grid; grid-template-columns: 7.5em minmax(0, 1fr); align-items: start; gap: 10px; margin-top: 8px; }
+#tags.stack .tier > span { padding-top: 11px; font-size: 12px; color: var(--faint); line-height: 14px; }
+#tags.stack .zone { display: flex; flex-wrap: wrap; align-items: center; align-content: flex-start; gap: 6px; min-height: 56px; padding: 6px; background: none; overflow: visible; }
+#tags.stack .zone.z-team { background: var(--hover); }
+#tags.stack .slot, #tags.stack .mate { display: flex; flex-wrap: nowrap; align-items: center; justify-content: flex-start; gap: 6px; max-width: 100%; border-radius: 12px; padding: 6px 6px 6px 10px; background: var(--hover); text-shadow: none; text-align: left; cursor: grab; user-select: none; touch-action: none; }
+#tags.stack .z-team .slot { background: var(--on); }
+#tags.stack .slot::after { display: none; }
+#tags.stack .slot b { display: flex; align-items: center; gap: 7px; margin: 0; max-width: none; overflow: visible; font-size: 13px; }
+#tags.stack .slot .md { order: 0; margin: 0; min-height: 26px; max-width: none; }
+#tags.stack .slot small { order: 1; flex-basis: auto; }
+#tags.stack .slot.out small { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
+#tags.stack .mate { padding: 7px 11px; pointer-events: auto; }
+#tags.stack .mate b { display: flex; align-items: center; gap: 7px; overflow: visible; }
+#tags.stack .mate { line-height: 16px; }
+#tags.stack .lift { opacity: .35; }
+#tags.stack .ghost { box-shadow: inset 0 0 0 1px var(--ink); }
+#tags.stack .tray { position: static; width: 100%; min-height: 112px; margin-top: 16px; padding: 10px 12px 18px; box-sizing: border-box; display: flex; flex-wrap: wrap; align-content: flex-start; gap: 6px; overflow: visible; }
+#tags.stack .tray header { width: 100%; min-height: 28px; padding: 0 0 6px; flex-wrap: wrap; white-space: normal; }
+#tags.stack .tray .mate { flex: 0 1 auto; min-width: 0; }
+
+/* 移除是破坏性动作，给足点击面积并与名字留出间隔，避免窄屏误触。 */
+#tags .rm { width: 24px; height: 24px; min-width: 24px; margin-left: 4px; flex: none; }
+
+/* 876×560 等矮窗口：堆叠清单本身是唯一滚动容器，错误说明和备选池都不能被固定底边裁掉。 */
+#tags.stack {
+  z-index: 2;
+  /* 固定页头下明确给清单一个视口高度，内容超出时由清单本身滚动。auto 高度在矮窗口中会把滚动区域压成内容高度，底部的第二行因此不可达。 */
+  height: calc(100vh - 102px);
+  max-height: none;
+  bottom: auto;
+  min-height: 0;
+  padding-bottom: 64px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-gutter: stable;
+  pointer-events: auto !important;
+}
+#tags.stack > *,
+#tags.stack .lane,
+#tags.stack .tier,
+#tags.stack .zone,
+#tags.stack .tray {
+  pointer-events: auto !important;
+}
+#tags.stack .lane .now {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  padding-bottom: 2px;
+}
+#tags.stack .tray {
+  min-height: 128px;
+  padding-bottom: 24px;
+}
+
+/* 矮桌面页头也要读得到失败原因，放不下时换行而不是只留悬停提示。 */
+@media (min-width: 801px) and (max-height: 700px) {
+  #tbar-spread .spread small {
+    max-width: min(48ch, 42vw);
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
+}

@@ -1,0 +1,145 @@
+#side .unread { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--amber); }
+#side .pending { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 10px; color: var(--soft); }
+#side .pending:hover { color: var(--ink); }
+#side .pending span, #side .more { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 英文长一些、窗口窄的时候，右边那句小字放不下就省略，不顶出边框 */
+#side .chief { min-width: 0; } #side .chief small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 左边分两块：上面项目，下面是选中那个项目的对话。各滚各的，中间一条线分开；项目里面不再套一个框 */
+#side .zone { display: flex; flex-direction: column; min-height: 0; }
+#side .zone.projs { flex: 0 1 auto; max-height: 40%; }
+#side .zone.talks { flex: 1 1 0; margin: 6px -10px 0; padding: 10px 10px 0; border-top: 1px solid var(--line); }
+#side .grow { flex: 1; }
+#side .pscroll, #side .scroll { min-height: 0; overflow-y: auto; scrollbar-width: none; margin: 0 -10px; padding: 0 10px; }
+#side .pscroll { padding-bottom: 12px; mask: linear-gradient(#000 calc(100% - 12px), transparent); /* 项目多到要滚的时候，底下淡出去，看得出还有 */ }
+#side .scroll { flex: 1; padding-bottom: 14px; mask: linear-gradient(#000 calc(100% - 20px), transparent); }
+#side h2 { min-height: 28px; } #side h2 small { margin: 0 auto 0 8px; font-size: 12px; }
+#side .pending { flex: none; }
+/* 项目：名字前面是总控的图标；选中的只加重，不变大 */
+#side .pname { min-height: 34px; padding-left: 8px; gap: 9px; } #side .pname .logo { flex: none; }
+#side .ps .on > .pname { font-size: inherit; }
+/* 对话：顶层不画连线；追问缩进一级，拐一个小弯 */
+#side .talks .ts { margin-left: 0; } #side .talks .ts > li { padding-left: 0; }
+#side .talks .ts > li::before, #side .talks .ts > li::after { display: none; }
+#side .talks .ts > li.bend { padding-left: 22px; }
+#side .talks .ts > li.bend > .talk::before { left: -12px; top: -2px; height: 16px; }
+#side .talks .ts > li.bend > .talk::after { content: ""; position: absolute; left: -12px; top: 14px; width: 9px; height: 3px; background: linear-gradient(90deg, var(--rail) 3px, transparent 0) 0 0/6px 3px repeat-x; }
+#side .talks .chief.mem-in { color: var(--soft); min-height: 32px; } #side .talks .chief.mem-in:hover, #side .talks .chief.mem-in.on { color: var(--ink); }
+#side .talks .more { display: block; width: 100%; text-align: left; min-height: 30px; padding: 6px 8px; }
+/* 开着对话时，上面那块里是哪个项目仍然看得出：淡淡一层底，比选中的那块玻璃轻 */
+#side .ps .on > .pname { background: var(--hover); }
+/* 第二行从标题起笔，状态记号只占第一行的宽度。 */
+#side .talk > .logo, #side .kid > .logo, #side .talk u { flex: none; }
+#side .talk:has(> small), #side .kid { flex-wrap: wrap; row-gap: 1px; padding-block: 5px; line-height: 18px; }
+#side .talk > small, #side .kid > small { flex: 0 0 100%; min-width: 0; padding-left: 21px; line-height: 16px; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#side .talk + .quickarc + ol { margin: 0 0 4px 14px; padding-left: 7px; background: linear-gradient(var(--rail) 3px, transparent 0) 0 0/3px 6px repeat-y; }
+#side .rename { width: 100%; height: 32px; }
+
+#side li:has(> .quickarc) { position: relative; }
+#side .quickarc { position: absolute; top: 3px; right: 3px; width: auto; min-width: 58px; height: 28px; padding: 0 7px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; border-radius: 8px; color: var(--soft); background: var(--hover); opacity: .78; pointer-events: auto; font-size: 11px; white-space: nowrap; }
+#side .quickarc .ic { width: 13px; height: 13px; flex: none; }
+#side .quickarc:hover, #side .quickarc:focus-visible { color: var(--ink); background: var(--on); opacity: 1; }
+#side .archive-toggle { min-width: 0; margin-left: auto; padding: 4px 7px; border-radius: 8px; color: var(--soft); background: var(--hover); font-size: 11px; white-space: nowrap; }
+#side .archive-toggle:hover, #side .archive-toggle:focus-visible { color: var(--ink); background: var(--on); }
+
+/* 常用入口始终居中，紧凑侧栏也保留文字说明。 */
+#side header h1 {margin-right:auto;gap:9px;}
+#side header h1 span {color:var(--desk-ink);font-size:15px;font-weight:600;letter-spacing:.03em;}
+#side header [data-act=theme] {margin-inline-end:3px;}
+#side header [data-act=theme] .ic {width:15px;height:15px;}
+#side footer .utilities {
+  display:grid;gap:1px;margin:6px -4px -2px;
+}
+#side footer .utilities button.pk {
+  position:relative;display:flex;flex-direction:column;justify-content:center;align-items:center;
+  width:100%;min-width:0;height:48px;gap:4px;padding:0;
+  line-height:1.2;font-size:12px;letter-spacing:0;border-radius:11px;
+}
+#side:lang(en) footer .utilities button.pk {font-size:11px;letter-spacing:-.02em;}
+#side footer > div.utilities button.pk svg.ic {display:block;width:16px;height:16px;}
+#side footer .utilities button.pk.on {color:var(--lagoon);background:color-mix(in srgb,var(--lagoon) 11%,transparent);}
+#side footer .utilities .lit:after {content:"";position:absolute;background:var(--lagoon);width:5px;height:5px;border-radius:50%;top:6px;left:calc(50% + 7px);}
+#side footer .fuel:is(:hover,:focus-visible) {background:var(--hover);}
+@media(max-height:590px){
+  #side footer .utilities button.pk {height:40px;font-size:11.5px;gap:2px;}
+  #side footer > div.utilities button.pk svg.ic {width:14px;height:14px;}
+  #side footer .utilities {margin-top:2px;}
+  #side footer {padding-top:5px;}
+}
+#side footer .utilities { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+/* 归档入口始终可见，图标按钮叠在行尾，不让一串文字标签抢走标题空间。 */
+#side .quickarc {
+  top: 5px;
+  right: 3px;
+  min-width: 24px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  gap: 4px;
+  border: 0;
+  border-radius: 4px;
+  color: var(--faint);
+  background: transparent;
+  box-shadow: none;
+  opacity: .72;
+  pointer-events: auto;
+  font-size: 0;
+  transition: opacity .14s ease, color .14s ease, background .14s ease;
+}
+#side .quickarc:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 7%, transparent); }
+#side .quickarc:focus-visible { opacity: 1; color: var(--ink); outline: 1px solid var(--line-strong, var(--line)); outline-offset: 2px; background: color-mix(in srgb, var(--ink) 7%, transparent); }
+#side .quickarc .ic { width: 12px; height: 12px; }
+#side .archive-toggle {
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--soft);
+  background: transparent;
+  text-decoration: none;
+  box-shadow: inset 0 0 0 1px var(--line);
+  line-height: 1.3;
+}
+#side .archive-toggle:hover, #side .archive-toggle:focus-visible { color: var(--ink); background: var(--hover); box-shadow: inset 0 0 0 1px var(--line-strong, var(--line)); }
+
+/* 归档动作只在当前行有意悬停或聚焦时出现，保留足够的键盘可达性；隐藏时不抢点击。 */
+#side .quickarc:focus-visible { opacity: 1; pointer-events: auto; }
+
+/* 行尾信息跟标题共用一条 flex 行，避免徽标、状态和归档按钮互相覆盖。 */
+#side li:has(> .quickarc) > :is(.talk, .pname) { padding-right: 32px; }
+#side :is(.talk, .pname) { min-width: 0; }
+#side :is(.talk-title, .proj-title) {
+  flex: 1 1 auto;
+  min-width: 80px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 选中的那一行下面还有小字、允许换行：标题按剩下的宽度分，不然它自己先掉到第二行。 */
+#side .talk:has(> small) > .talk-title { flex-basis: 0; }
+#side .talk-badges {
+  position: static;
+  flex: 0 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  white-space: nowrap;
+}
+#side .talk-status {
+  position: static;
+  flex: 0 0 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+}
+#side .talk-status > :is(.wait, .work, .brk, .unread) { position: static; }
+
+/* 1024px 左右侧栏宽度固定为 208px，先收成一个厂商图标和数量，再收掉附加信息。 */
+@media (max-width: 1240px) {
+  #side .talk-badges > .logo:nth-of-type(n + 2) { display: none; }
+}
+@media (max-width: 1080px) {
+  #side .talk-badges { display: none; }
+}

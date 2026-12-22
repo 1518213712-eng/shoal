@@ -1,0 +1,144 @@
+/* 对话里的字：各家回的 Markdown、一步一步、派活、改动对照 */
+.say { overflow-wrap: anywhere; } .say > * + * { margin-top: 10px; } .say > :is(h3, h4, h5) { margin-top: 20px; font-weight: 600; line-height: 1.4; } .say > :first-child { margin-top: 0; } .say h3 { font-size: 18px; } .say h4 { font-size: 16px; } .say h5 { font-size: 15px; }
+.say b { font-weight: 600; } .say s { color: var(--faint); } .say a { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--rail); cursor: pointer; } .say a:hover { text-decoration-color: currentColor; }
+.say :is(ul, ol) { padding-left: 22px; } .say li { position: relative; } .say li + li { margin-top: 4px; } .say li > :is(ul, ol) { margin-top: 4px; } .say ol { list-style: decimal; } .say ol > li::marker { font: 13px var(--mono); color: var(--faint); }
+.say ul > li::before { content: ""; position: absolute; left: -15px; top: .78em; width: 4px; height: 4px; border-radius: 1px; background: var(--faint); } .say ul > li:has(> .tick)::before { display: none; } .say ul > li > .tick { position: absolute; left: -20px; top: .38em; }
+.tick { display: inline-block; width: 14px; height: 14px; flex: none; border-radius: 4px; box-shadow: inset 0 0 0 1.5px var(--faint); } .tick.y { background: linear-gradient(var(--bg), var(--bg)) center/6px 6px no-repeat var(--ink); box-shadow: none; }
+.say :not(pre) > code { font: .88em var(--mono); padding: 2px 5px; border-radius: 6px; background: var(--hover); overflow-wrap: anywhere; }
+.say pre { position: relative; padding: 12px 16px; border-radius: 14px; background: var(--sunk); box-shadow: inset 0 0 0 1px var(--line); font: 12.5px/1.7 var(--mono); overflow-x: auto; scrollbar-width: none; tab-size: 2; } .say pre[data-lang]::after { content: attr(data-lang); position: absolute; right: 12px; top: 8px; font-size: 12px; color: var(--faint); }
+.say pre code { font: inherit; } .say blockquote { padding-left: 14px; color: var(--soft); background: linear-gradient(var(--rail) 3px, transparent 0) 0 4px/3px 6px repeat-y; } .say hr { border: 0; height: 3px; margin: 18px 0; background: linear-gradient(90deg, var(--rail) 3px, transparent 0) 0 0/8px 3px repeat-x; }
+.tbl { overflow-x: auto; scrollbar-width: none; } .tbl table { border-collapse: collapse; min-width: 60%; font-size: 13.5px; line-height: 1.5; } .tbl :is(th, td) { text-align: left; vertical-align: top; padding: 7px 20px 7px 0; border-bottom: 1px solid var(--line); } .tbl th { font-size: 12px; font-weight: 400; color: var(--faint); white-space: nowrap; }
+.midx { display: block; width: fit-content; margin: 0 0 4px auto; font-size: 12px; color: var(--faint); }
+.me .say { font-size: 14px; line-height: 1.65; } .me > p { white-space: pre-wrap; overflow-wrap: anywhere; } .unfold { display: block; margin-top: 8px; font-size: 13px; color: var(--soft); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--rail); }
+
+/* 过程步骤：概括行、展开后的步骤与思考引文 */
+.now1 { color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; } .steps { min-width: 0; } .steps > button { max-width: 100%; } .steps > button .ic { width: 12px; height: 12px; } .steps > button small { white-space: nowrap; }
+.steps > button.sum-btn { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--faint); transition: color .16s; }
+.steps > button.sum-btn:hover { color: var(--soft); }
+.steps > button.sum-btn .sum-ic { display: inline-flex; align-items: center; flex: none; }
+.steps > button.sum-btn .sum-ic .ic { width: 14px; height: 14px; }
+.steps > button.sum-btn .sum-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.steps > button.sum-btn small.amber { color: var(--amber); flex: none; }
+.steps > button.sum-btn .chev { display: inline-flex; align-items: center; flex: none; transition: transform .18s var(--silk); }
+.steps > button.sum-btn .chev .ic { width: 12px; height: 12px; }
+.steps > button.sum-btn[aria-expanded="true"] .chev { transform: rotate(90deg); }
+@starting-style { .steps > button.sum-btn[aria-expanded="true"] .chev { transform: rotate(0deg); } }
+.steps.settled > button.sum-btn { animation: stepfade .18s var(--silk); }
+
+.steps li { min-width: 0; } .steps li > :is(button, p) { display: flex; align-items: center; gap: 9px; max-width: 100%; min-height: 26px; } .steps li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; } .steps li .step-fail { margin-left: 8px; color: var(--amber); font-size: 12px; font-weight: 400; white-space: nowrap; } .steps li button:hover { color: var(--ink); } .steps li button::after { content: "+"; color: var(--faint); } .steps li button[aria-expanded="true"]::after { content: "−"; }
+.steps li pre { margin: 2px 0 8px 14px; padding: 8px 12px; max-height: 260px; overflow: auto; scrollbar-width: none; border-radius: 10px; background: var(--sunk); font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.steps li.think-li { padding: 4px 0 6px; }
+.think-q { margin: 0; padding: 1px 0 1px 11px; border-left: 2px solid var(--line); font: 13px/1.7 var(--sans); color: var(--faint); white-space: pre-line; overflow-wrap: anywhere; }
+.think-q.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
+.steps li.think-li .think-more { display: inline-flex; align-items: center; min-height: 22px; margin: 2px 0 0 13px; font: 12.5px/1.5 var(--sans); color: var(--faint); transition: color .16s; }
+.steps li.think-li .think-more:hover { color: var(--soft); }
+.steps li.think-li .think-more::after { content: none; }
+
+.ok1, .no1 { width: 5px; height: 5px; border-radius: 1px; flex: none; background: var(--faint); } .no1 { background: var(--amber); } .steps .bad { color: var(--ink); } .steps li .spin { width: 8px; height: 8px; margin: 0 -1.5px; }
+.flist { align-items: flex-start !important; } .flist .ic { margin-top: 4px; } .flist span { font: 12.5px/1.8 var(--mono); overflow-wrap: anywhere; } .from time { margin-left: 2px; } .picked p { flex-wrap: wrap; } .picked :is(span, b) { overflow-wrap: anywhere; min-width: 0; }
+
+/* 派活一组：总控抬头 + 每件活一行 */
+.team-h { display: flex; align-items: center; gap: 6px; padding: 0 14px 4px; font-size: 12.5px; color: var(--faint); }
+.team-h i { display: inline-flex; flex: none; }
+.team button.jrow { display: flex; flex-direction: column; align-items: stretch; gap: 3px; padding: 8px 14px; border-radius: 14px; text-align: left; transition: background .16s; }
+/* 停单独一件：平时是计时，指上去或者用键盘走到，计时的位置换成停止；按得到的地方够大 */
+.jline { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); } .jline:hover > .jrow { background: var(--hover); }
+.jstop { position: absolute; right: 8px; top: 4px; width: 32px; height: 30px; display: grid; place-items: center; border-radius: 10px; opacity: 0; transition: opacity .12s; } .jstop .sq { width: 10px; height: 10px; border-radius: 2.5px; background: var(--soft); }
+.jstop:hover { background: var(--hover); } .jstop:hover .sq { background: var(--ink); } .jline:hover .jstop, .jstop:focus-visible { opacity: 1; }
+.jline .jm-st { transition: opacity .12s, transform .12s; } .jline:hover .jm-st, .jline:focus-within .jm-st { transform: translateX(-28px); }
+@media (hover: none) { .jstop { opacity: 1; } .jline .jm-st { transform: translateX(-28px); } }
+.jm-top { display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%; }
+.jm-top > i { display: inline-flex; flex: none; }
+.jm-top .logo { width: 20px; height: 20px; flex: none; }
+.jm-who { flex: none; font-size: 14px; font-weight: 500; color: var(--ink); white-space: nowrap; }
+.jm-sep { flex: none; font-size: 13px; color: var(--faint); margin: 0 -3px; }
+.jm-mod { flex: 0 1 auto; min-width: 0; font-size: 13px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.jm-title { flex: 1 1 80px; min-width: 0; font-size: 14px; color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-left: 4px; }
+.jm-st { margin-left: auto; flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--faint); white-space: nowrap; }
+.jm-st .ic { width: 14px; height: 14px; }
+.jm-st time { font: 12px var(--mono); font-variant-numeric: tabular-nums; color: var(--faint); }
+.jm-work .spin { width: 10px; height: 10px; }
+.jm-cut.amber { color: var(--amber); }
+.jm-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--amber); }
+.jm-hold { display: flex; align-items: center; gap: 10px; margin: -4px 0 6px; padding-left: 36px; font-size: 13px; color: var(--faint); } .jm-hold.own { margin: 12px 0 0; padding: 0; }
+.jm-hold button { min-height: 28px; padding: 0 8px; border-radius: 8px; font: 13px var(--sans); color: var(--soft); } .jm-hold button:hover { background: var(--hover); color: var(--ink); }
+.jm-res { display: block; padding-left: 28px; font-size: 13px; line-height: 1.5; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 压缩、更早历史、中间中断、只读提示 */
+.rule-note { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--faint); margin: 4px 0; }
+.rule-note::before, .rule-note::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.rule-note span { white-space: nowrap; }
+.cut-mid { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--faint); }
+.cut-mid .ic { width: 13px; height: 13px; flex: none; }
+.ext-note { margin-top: 8px !important; }
+
+/* 问你的时候，要动的东西原样摊开 */
+.full1 { margin: 0 12px 10px; padding: 12px 14px; max-height: min(280px, 32vh); overflow: auto; scrollbar-width: thin; border-radius: 14px; background: var(--sunk); box-shadow: inset 0 0 0 1px var(--line); font: 12.5px/1.65 var(--mono); color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; } .full1 :is(ins, del) { text-decoration: none; color: var(--ink); } .full1 ins { background: color-mix(in srgb, var(--ink) 13%, transparent); } .full1 del { color: var(--faint); text-decoration: line-through; text-decoration-color: var(--rail); }
+.rows .tick { align-self: center; } .free { padding: 12px 22px; font-size: 13.5px; color: var(--soft); border-top: 1px solid var(--line); } .by em { margin-left: auto; color: var(--faint); font-size: 12px; }
+#queue p small { white-space: nowrap; } #queue p span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 420px; } #dock.take { box-shadow: var(--rim), inset 0 0 0 2px var(--ink), var(--drop); } .pk.lit { color: var(--ink); } .pk.lit .ic { opacity: 1; } .off1 { display: inline-flex; align-items: center; gap: 6px; color: var(--amber); white-space: nowrap; padding-right: 6px; } .off1::before { content: ""; width: 6px; height: 6px; border-radius: 1px; background: currentColor; animation: beat 1.4s steps(3) infinite; }
+.kv.dim1 { color: var(--faint); margin-top: 4px; } .kv.dim1 b { color: var(--soft); } .q-none { padding: 18px 0; font-size: 13.5px; color: var(--faint); }
+.desc { font-size: 14px; color: var(--soft); text-align: left; text-wrap: pretty; } .desc:hover { color: var(--ink); } .rename.long { font-weight: 400; width: 340px; }
+
+/* 设置 */
+.mem > .mid + .end, .mem > i:last-child { grid-column: 4 / -1; }
+.mem .end { display: flex; align-items: center; justify-content: flex-end; gap: 6px; } .mem .wide { grid-column: 2 / 4; font-size: 14px; white-space: normal; } .mem.sure { background: var(--hover); border-radius: 14px; border-color: transparent; margin: 0 -12px; padding: 10px 12px; } .wide2 { min-width: 0; } .wide2:hover b { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--rail); }
+.pairs { display: flex; gap: 12px; } .pairs label { display: grid; gap: 6px; flex: 1; }
+.jump { justify-content: flex-start; } .jump small { flex: 1; text-wrap: pretty; } .jump .sw { align-self: center; }
+
+/* 运行行：总控图标呼吸 + 可选 6 点虚线与在做的几家图标 */
+.runline { display: flex; align-items: center; gap: 8px; height: 30px; flex: none; min-width: 0; color: var(--soft); font-size: 13px; }
+.run-vis { display: inline-flex; align-items: center; gap: 7px; flex: none; }
+.run-boss { display: inline-flex; flex: none; }
+.run-dots { display: inline-flex; align-items: center; gap: 3px; flex: none; }
+.run-dots b { width: 3px; height: 3px; border-radius: 50%; background: var(--faint); opacity: .22; animation: dotmarch 1.2s var(--silk) infinite; }
+.run-dots b:nth-child(2) { animation-delay: .15s; }
+.run-dots b:nth-child(3) { animation-delay: .3s; }
+.run-dots b:nth-child(4) { animation-delay: .45s; }
+.run-dots b:nth-child(5) { animation-delay: .6s; }
+.run-dots b:nth-child(6) { animation-delay: .75s; }
+.run-crew { display: inline-flex; align-items: center; flex: none; }
+.run-crew .logo { width: 14px; height: 14px; border-radius: 4px; }
+.run-crew .logo + .logo { margin-left: -4px; }
+.runline span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: linear-gradient(100deg,var(--soft) 40%,var(--ink),var(--soft) 60%) 100% 0/300% 100% text; color: transparent; animation: runshine 4s linear infinite; }
+.runline time { margin-left: auto; font: 12px var(--mono); font-variant-numeric: tabular-nums; color: var(--faint); }
+
+.steps.stepflow ol { background: none; padding: 0; margin: 0; font: 13px/1.6 var(--sans); }
+.stepflow li p > i { display: flex; margin-left: auto; color: var(--faint); }
+.stepflow li p > i.amber { color: var(--amber); }
+.stepflow li .spin { --who: var(--soft); margin: 0 3px; }
+.stepflow li small { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: pre-line; overflow-wrap: anywhere; overflow: hidden; margin-left: 25px; font: 12.5px/1.6 var(--sans); color: var(--faint); }
+.stepflow .stepin { animation: stepin .18s var(--silk); }
+.thinkdots b { animation: breathing 1.2s ease-in-out infinite; padding-left: 2px; }
+.thinkdots b:nth-child(2) { animation-delay: .18s; }
+.thinkdots b:last-child { animation-delay: .36s; }
+.streaming > :last-child:not(ul,ol,pre,.tbl,hr)::after, .streaming > :is(ul,ol):last-child > li:last-child::after, .streaming > pre:last-child code::after, .streaming > .tbl:last-child tbody tr:last-child > :last-child::after { content: ""; position: absolute; height: 1.1em; margin: .3em 0 0 2px; border-left: 1px solid; animation: breathing 1s steps(2) var(--phase) infinite; }
+.tailin { animation: stepfade .15s var(--silk); }
+
+/* 动效：仅用 transform 和 opacity */
+.breathe { display: inline-flex; transform-origin: center; animation: breathe 1.6s var(--silk) var(--bp, 0ms) infinite; }
+#talk > .team:not(.kept) { animation: none; }
+#talk > .team:not(.kept) > .team-h { animation: itemin .18s var(--silk) both; }
+#talk > .team:not(.kept) button.jrow { animation: teamin .22s var(--silk) calc(var(--i, 0) * 40ms) both; }
+
+@keyframes breathe { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .55; transform: scale(.92); } }
+@keyframes dotmarch { 0%, 45%, 100% { opacity: .22; } 20% { opacity: 1; } }
+@keyframes teamin { from { opacity: 0; transform: translateX(-8px); } }
+@keyframes itemin { from { opacity: 0; transform: translateY(4px); } }
+@keyframes breathing { 50% { opacity: .2; } }
+@keyframes runshine { to { background-position: 0 0; } }
+@keyframes stepin { from { opacity: 0; transform: translateY(6px); } }
+@keyframes stepfade { from { opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .runline span { color: inherit; background: none; animation: none; }
+  .breathe { animation: none !important; opacity: 1; transform: none; }
+  .run-dots b { animation: none !important; opacity: .55; }
+  .steps > button.sum-btn .chev { transition: none; }
+  .stepflow .stepin,
+  .steps.settled > button.sum-btn,
+  #talk > :not(.kept),
+  #talk > .team:not(.kept) > .team-h,
+  #talk > .team:not(.kept) button.jrow,
+  .tailin { animation: stepfade .15s both !important; animation-delay: 0s !important; }
+  .stepflow li .spin { animation: none !important; }
+}

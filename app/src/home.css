@@ -1,0 +1,239 @@
+/* 项目总览：这个项目多大 → 这个项目花了多少、本机额度还剩多少 → 对话脉络。三层都不画框，靠线和留白分开。 */
+
+/* 点阵数字：亮格用不透明正文色，去掉灭格干扰 */
+.home .about dl { flex-wrap: wrap; gap: 18px 28px; min-width: 0; }
+.home .about dd { height: 35px; display: flex; align-items: center; }
+.home .matrix rect { fill: var(--ink); opacity: 1; }
+.home .matrix .y { opacity: 1; animation: home-lit .42s var(--d) both; }
+@keyframes home-lit { from { opacity: 0; } to { opacity: 1; } }
+.home.still .matrix .y, .home .still .matrix .y { animation: none; }
+
+.home .spend, .home .lineage, .home .outsideList { padding: 16px 10px 0; border-top: 1px solid var(--line); container-type: inline-size; } /* 版面跟着这一块自己的宽度变：左右两栏一收一放，窗口宽度说明不了它有多宽 */
+.shead { display: flex; align-items: center; gap: 12px; min-height: 30px; }
+.shead small { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shead .pk { margin-right: -10px; }
+
+/* ---------- 消耗与额度：左栏是这个项目的，右栏是本机的 ---------- */
+.home .spend { padding-top: 8px; }
+.ledger { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 56px; position: relative; }
+/* 两栏之间一条细线，不画框 */
+.ledger::before { content: ""; position: absolute; left: calc(50% - .5px); top: 16px; bottom: 2px; width: 1px; background: var(--line); }
+.ledger .col { min-width: 0; padding-top: 8px; }
+.ledger .none { padding: 6px 0; }
+/* 构成：饼在左，各家占多少在右 */
+.mixed { display: flex; align-items: center; gap: 26px; margin-top: 8px; }
+.pie { position: relative; flex: none; width: 108px; height: 108px; }
+.pie svg { display: block; width: 100%; height: 100%; mask: repeating-conic-gradient(#000 0 3.4deg, transparent 3.4deg 5deg); } /* 一圈刻度：和额度条是同一种格子 */
+.pie circle { fill: none; stroke-width: 13; }
+.pie .rest { stroke: var(--on); }
+.pie p { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.pie p b { font: 500 17px var(--mono); letter-spacing: -.03em; }
+.pie p small { font-size: 11.5px; line-height: 1.3; }
+.parts { flex: 1; min-width: 0; max-width: 300px; }
+.parts li { display: grid; grid-template-columns: minmax(0, 1fr) 52px 36px; align-items: center; column-gap: 12px; min-height: 27px; }
+.parts .an, .accts .an { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13.5px; white-space: nowrap; }
+.parts .an b, .accts .an b { overflow: hidden; text-overflow: ellipsis; }
+/* 名字前一小格它在饼上的颜色，图标认不出颜色时靠它对上 */
+.parts .an::before { content: ""; flex: none; width: 3px; height: 12px; border-radius: 1px; background: var(--who); }
+.parts .tk { font: 500 14px var(--mono); letter-spacing: -.02em; text-align: right; white-space: nowrap; }
+.parts .pc { font: 12px var(--mono); text-align: right; }
+.trend { display: flex; align-items: flex-end; gap: 14px; margin-top: 16px; }
+.trend small { font-size: 12px; line-height: 1.2; white-space: nowrap; }
+.trend small:last-child { color: var(--soft); }
+.spark { display: block; }
+.spark g { outline: none; }
+.spark g:focus-visible { outline: 1px solid var(--ink); outline-offset: 2px; }
+.spark rect { fill: var(--ink); opacity: .09; }
+.spark .y { opacity: .78; }
+.spark .today { fill: var(--who); opacity: 1; }
+/* 额度：一家一行，刻度条和侧栏底下的是同一种 */
+.accts { margin-top: 4px; }
+.accts li { display: grid; grid-template-columns: minmax(92px, 150px) 128px minmax(0, 1fr); align-items: center; column-gap: 14px; min-height: 28px; }
+.accts s { height: 6px; background: linear-gradient(90deg, var(--who) var(--p), var(--on) 0); mask: repeating-linear-gradient(90deg, #000 0 3px, transparent 3px 5px); }
+.accts .qt { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.accts .qt s { flex: none; width: 50px; }
+.accts .qt small { font-size: 12.5px; color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.accts .qt.low small { color: var(--amber); }
+.accts .qt.wide { grid-column: 2 / 4; }
+.accts .rs { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 没有额度数据的几家：安静的一行（放不下就折到下一行，名字不截断），鼠标放上去看全名 */
+.accts-rest { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; min-width: 0; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.accts-rest small { font-size: 12px; color: var(--faint); }
+.accts-rest span { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--faint); white-space: nowrap; }
+.accts-rest .logo { flex: none; opacity: .8; }
+.accts-rest b { font-weight: 400; }
+
+/* ---------- 对话脉络 ---------- */
+.lineage .shead small { color: var(--soft); }
+.peers { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); align-items: start; gap: 28px 36px; margin-top: 10px; overflow: hidden; }
+.peers:has(> :only-child) { max-width: 780px; }
+
+.node { position: relative; container-type: inline-size; min-width: 0; padding: 14px 8px 10px; border-radius: 12px; transition: background .16s; }
+.node[data-line] { cursor: pointer; }
+.lineage [data-mark]:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 10px; }
+.node[data-line]:hover, .node:has(.nt:focus-visible) { background: var(--hover); }
+/* 横线跨过列间留白，排尾由外层裁齐。 */
+.node::before { content: ""; position: absolute; left: 0; top: 3px; width: calc(100% + 36px); height: 3px; background: linear-gradient(90deg, var(--rail) 3px, transparent 0) 0 0/6px 3px repeat-x; pointer-events: none; }
+.node::after { content: ""; position: absolute; left: 8px; top: 0; width: 9px; height: 9px; border-radius: 2px; background: var(--who); }
+.node.ask::after { background: var(--amber); }
+.hop[data-archived] { filter: grayscale(1); opacity: .65; }
+.node.run::after { animation: beat 1.4s steps(3) infinite; }
+.node.gone::after { background: var(--rail); box-shadow: none; }
+.node.nil::after { background: none; box-shadow: inset 0 0 0 2px var(--rail); }
+
+.nh { display: flex; align-items: center; gap: 12px; min-height: 26px; }
+.nt { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; text-align: left; }
+.nt .t { font-size: 14.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node.gone .t { color: var(--faint); font-weight: 400; }
+.node .unread { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--amber); }
+.when { display: block; font-size: 12px; margin-bottom: 2px; }
+.node .ib { width: 26px; height: 26px; margin: 0 -2px 0 -6px; opacity: 0; }
+.node:hover .ib, .node .ib:focus-visible { opacity: 1; }
+.st { display: inline-flex; align-items: center; gap: 6px; flex: none; font-size: 12px; color: var(--faint); white-space: nowrap; }
+.st.ask { color: var(--amber); }
+.st.run { color: var(--soft); }
+/* 中断：前面两道斜杠，和对话里断开的那一行是一个记号 */
+.st.halt::before { content: ""; width: 9px; height: 9px; background: linear-gradient(110deg, transparent 22%, currentColor 23% 37%, transparent 38% 58%, currentColor 59% 73%, transparent 74%); }
+/* 一段对话的过程：一步一行，最前面是做这一步的人（你的头像，或者那一家的官方图标） */
+/* 三列：谁 · 是什么（这一列按这段对话里最长的那个词定宽，中英文、宽窄都不用另调）· 内容 */
+.route { position: relative; margin-top: 5px; display: grid; grid-template-columns: 18px max-content minmax(0, 1fr); column-gap: 10px; }
+.hop { position: relative; display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; align-items: start; padding: 4px 0; font-size: 13px; line-height: 18px; }
+/* 一步接一步：图标之间一条细线连下去 */
+.hop:not(:last-child)::before { content: ""; position: absolute; left: 8.5px; top: 25px; bottom: -1px; width: 1px; background: var(--line); }
+.hop .hi { display: flex; align-items: center; justify-content: center; width: 18px; height: 18px; }
+.hop .hl { min-width: 30px; padding-right: 6px; font-size: 12.5px; font-weight: 400; color: var(--faint); white-space: nowrap; text-align: left; }
+.hop .hb { min-width: 0; color: var(--soft); }
+.hop .hb p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; max-width: 74ch; text-wrap: pretty; }
+/* 错误原因是排查依据，不能和普通过程说明共用两行截断。 */
+.hop.halt .hb p { display: block; -webkit-line-clamp: unset; overflow: visible; overflow-wrap: anywhere; }
+.hop.you .hb { color: var(--ink); }
+.hop .hb .st { margin-right: 8px; font-size: 12.5px; }
+/* 总控自己问的，后面跟着你怎么答的 */
+.hop .hb p.qa { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 16px; }
+.hop .qa > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qa .re { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); white-space: nowrap; }
+.hop .qa .st { margin: 0; }
+.hop.gap .hl { grid-column: 2 / 4; height: 18px; border-radius: 6px; } .hop.gap .hl:hover { color: var(--ink); }
+/* 模型和推理强度：名字、几格、哪一档 */
+.mx { display: flex; align-items: center; gap: 7px; min-width: 0; white-space: nowrap; }
+.mx > b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 400; color: var(--soft); }
+.mx .ef { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--faint); }
+.mx .lv b { height: 9px; }
+/* 总控那一行和它派出去的活用同一套列宽：谁 · 模型和强度 · 做什么 · 交回了没有，上下对得齐 */
+.hop .hb p.who, .task { display: grid; grid-template-columns: 104px 178px minmax(0, 300px) auto; justify-content: start; align-items: center; column-gap: 14px; }
+.hop .hb p.who { max-width: none; overflow: visible; min-height: 18px; }
+.who > b { font-weight: 500; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.who .mx > b { color: var(--ink); }
+.who > small { font-size: 12.5px; white-space: nowrap; }
+.tasks { display: grid; grid-template-columns: minmax(0, 1fr); margin-top: 3px; }
+.tasks small { font-size: 12px; line-height: 24px; }
+.task { width: calc(100% + 12px); min-height: 24px; margin: 0 -6px; padding: 3px 6px; border-radius: 8px; text-align: left; transition: background .16s; }
+.task:hover { background: var(--on); }
+.task .tw { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.task .tw b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; color: var(--ink); }
+.task .td { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task.same .td { color: var(--faint); } /* 同一件事派给了几个人：后面几行的题目压淡 */
+.task .st { font-size: 12.5px; max-width: 30ch; overflow: hidden; text-overflow: ellipsis; }
+.task .st.halt { max-width: none; overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; line-height: 1.45; }
+.st.back { color: var(--faint); }
+/* 正在做的那句可能很长：弹性盒子上省略号不生效，这里改成一行字，放不下就省略 */
+.task .st.run { display: block; white-space: nowrap; } .task .st.run .spin { display: inline-block; vertical-align: -1px; margin-right: 6px; }
+/* 这件活停下来问你的：挂在它自己底下，一个小拐角接着 */
+.asks { margin: 0 0 3px; }
+.asks .qa { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; min-height: 22px; padding-left: 37px; font-size: 12.5px; line-height: 22px; cursor: pointer; }
+.asks .qa::before { content: ""; position: absolute; left: 8px; top: 0; width: 20px; height: 11px; border: solid var(--line); border-width: 0 0 1px 1px; border-bottom-left-radius: 5px; }
+.asks .qa > small { font-size: 12px; }
+.asks .ax { min-width: 0; max-width: 46ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asks .pending .ax { color: var(--amber); }
+.node .none { padding: 0; line-height: 26px; }
+.lineage > .more, .outsideList > .more { display: block; margin-top: 4px; padding: 6px 8px; }
+
+/* 消耗按整块宽度收紧，过程按每列宽度折行。 */
+@container (max-width: 880px) {
+  .ledger { column-gap: 36px; }
+  .mixed { gap: 16px; }
+  .pie { width: 92px; height: 92px; } .pie p b { font-size: 15.5px; }
+  .parts li { grid-template-columns: minmax(0, 1fr) 46px 30px; column-gap: 8px; }
+  .accts li { grid-template-columns: minmax(70px, 104px) 118px minmax(0, 1fr); column-gap: 10px; }
+  .hop .hb p.who, .task { grid-template-columns: 96px 168px minmax(0, 1fr) auto; column-gap: 12px; }
+}
+@container (max-width: 660px) {
+  .ledger { grid-template-columns: minmax(0, 1fr); row-gap: 14px; }
+  .ledger::before { display: none; }
+  .ledger .col + .col { border-top: 1px solid var(--line); }
+  .mixed { gap: 26px; }
+  .accts li { grid-template-columns: minmax(92px, 150px) 128px minmax(0, 1fr); column-gap: 14px; }
+}
+@container (max-width: 420px) {
+  .mixed { gap: 16px; }
+  .accts li { grid-template-columns: minmax(0, 1fr) 128px; }
+  .accts .qt.wide { grid-column: 2; }
+  /* 每行都留出恢复时间那一行的位置，没有的空着，行距才齐 */
+  .accts li { grid-template-rows: 24px 18px; }
+  .accts .rs { grid-column: 2; align-self: start; }
+}
+@container (max-width: 640px) {
+  .route { column-gap: 8px; }
+  /* 上面一行是谁、哪个模型、状态，底下是做什么 */
+  .hop .hb p.who, .task { grid-template-columns: fit-content(34%) minmax(0, 1fr) fit-content(36%); gap: 0 8px; }
+  .task .st { min-width: 0; max-width: 100%; }
+  .hop.gap .hl { height: auto; }
+  .route .mx .ef { flex-wrap: wrap; max-width: 100%; row-gap: 0; }
+  .task .tw, .route .mx { gap: 4px; }
+  .route .mx { flex-wrap: wrap; row-gap: 0; }
+  .route .mx > b { max-width: 100%; }
+  .route .qa .re, .hop.gap .hl, .nt .st { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+  .nt .st { max-width: 55%; }
+  .task .td { grid-column: 1 / -1; grid-row: 2; padding-left: 23px; }
+  .who > small { grid-column: 1 / -1; grid-row: 2; }
+}
+@media (max-width: 800px) {
+  .home .spend, .home .lineage, .home .outsideList { padding: 14px 0 0; }
+  .shead .pk { margin-right: 0; }
+  .home .about dl { gap: 18px 32px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home .matrix .y, .node.run::after { animation: none; }
+}
+
+.outsideList:empty { display: none; }
+.outsideList h3 { flex: none; }
+.outsideList li { display: flex; align-items: center; gap: 12px; padding: 7px 0; }
+.outsideList li div { flex: 1; min-width: 0; }
+.outsideList li b { display: block; font-size: 14px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.outsideList li > small { max-width: 45%; text-align: right; }
+.routing { margin-top: 12px; color: var(--soft); font-size: 12px; line-height: 1.65; overflow-wrap: anywhere; }
+.routing summary { cursor: pointer; color: var(--ink); font-size: 13px; }
+.routing p { margin-top: 5px; }
+.routing li { margin-top: 3px; }
+
+/* 收放左右栏时按中间可读区决定指标行的列数。 */
+#talk .home { container: overview / inline-size; }
+.home .about { align-items: start; flex-direction: column; gap: 20px; padding-inline: 10px; }
+.home .about > div { max-width: 100%; min-width: 0; }
+.home .about h2 { letter-spacing: -.025em; }
+.home .about :is(#name, .desc) { overflow-wrap: anywhere; }
+.home .about h2 .ib { flex: none; }
+.home .about dl {
+  align-self: stretch; display:grid; grid-template-columns: repeat(4,minmax(0,1fr));
+  justify-content:stretch; gap: 18px 14px; margin:0;
+}
+.home .about dl > div { min-width:0; }
+.home .about dd { height: 31px; }
+.home .about .matrix { max-height: 100%; max-width: 100%; width: auto; }
+.home .about small { white-space:normal; font-size:12px; text-wrap:pretty; }
+.home .about dt { color: var(--desk-soft); font-weight:530; }
+@container overview (min-width: 760px) {
+  .home .about { display:grid; grid-template-columns:minmax(192px,1fr) minmax(454px, 60%); }
+  .home .about dl { grid-template-columns: 1fr 1.2fr 1fr 1.1fr; }
+}
+@container overview (max-width: 520px) {
+  .home .about { gap: 16px; padding: 0; }
+  .home .about dl { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .home .about dd { height: 26px; }
+  .home .about small { margin-top: 3px; }
+  .home .about h2 { font-size: 27px; }
+}
+.onboard-todo{width:min(100%,400px);margin:22px auto 0;border-top:1px solid var(--line);padding-top:12px;text-align:left}.todo-head{display:flex;align-items:center;justify-content:space-between;color:var(--soft);font-size:13px}.todo-close{width:26px;height:26px;border-radius:8px;color:var(--faint);font-size:18px}.todo-close:hover{background:var(--hover);color:var(--ink)}.onboard-todo ul{list-style:none;padding:4px 0 0}.onboard-todo li button{display:flex;align-items:center;gap:9px;width:100%;min-height:30px;color:var(--soft);text-align:left}.onboard-todo li button:hover:not(:disabled){color:var(--ink)}.onboard-todo li i{display:grid;place-items:center;width:15px;height:15px;border:1px solid var(--rail);border-radius:50%;font-style:normal;font-size:10px;color:var(--ink)}.onboard-todo li.done{opacity:.55}.onboard-todo li.done i{background:var(--ink);border-color:var(--ink);color:var(--bg)}
+.empty canvas[hidden]{display:none}.empty p.warn{color:var(--amber)}.empty-go{display:flex;gap:8px;margin-top:12px}

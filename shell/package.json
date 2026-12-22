@@ -1,0 +1,1 @@
+{ "name": "shark-pool-shell", "private": true, "type": "commonjs", "main": "dist/main.cjs" }

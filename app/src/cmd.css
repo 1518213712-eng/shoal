@@ -1,0 +1,7 @@
+/* 命令要一眼看全：折行，不横着藏起来 */
+.say .cmd { border-radius: 14px; background: var(--sunk); box-shadow: inset 0 0 0 1px var(--line); }
+.say .cmd pre { margin: 0; padding: 12px 16px 8px; border-radius: 0; background: none; box-shadow: none; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cmd pre span { display: inline-block; max-width: 100%; }
+.say .cmd > div { display: flex; justify-content: flex-end; gap: 4px; padding: 0 8px 8px; }
+.cmd button { min-height: 30px; padding: 0 12px; border-radius: 9px; font: 13px var(--sans); color: var(--soft); white-space: nowrap; }
+.cmd button:hover { background: var(--hover); color: var(--ink); } .cmd button.run { background: var(--on); color: var(--ink); } .cmd button.run:hover { background: var(--hover); } .cmd button[disabled] { pointer-events: none; }

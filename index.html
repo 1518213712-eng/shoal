@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="black">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>群游 Shoal，多 AI 协作的 macOS 工作台</title>
+<meta name="description" content="群游是一款 macOS 应用。你描述需求，它拆分任务，交给你已在使用的 Claude、Codex 等 AI 同时执行，并汇总结果。">
+<meta property="og:title" content="群游 Shoal，多 AI 协作的 macOS 工作台">
+<meta property="og:description" content="多个 AI，协同完成一项任务。">
+<meta property="og:image" content="media/icon.webp">
+<meta name="color-scheme" content="dark light">
+<link rel="icon" href="media/icon.webp">
+<link rel="stylesheet" href="main.css">
+<script>(function(){const r=document.documentElement,q=new URLSearchParams(location.search),get=k=>{try{return localStorage.getItem(k)}catch{return null}};r.dataset.theme=(q.get('theme')||get('shoal.theme')||(matchMedia('(prefers-color-scheme:dark)').matches?'black':'white'))==='white'?'white':'black';r.lang=(q.get('lang')||get('shoal.lang')||'zh').startsWith('en')?'en':'zh-CN';if(q.has('static')||matchMedia('(prefers-reduced-motion:reduce)').matches)r.classList.add('static')})()</script>
+<script>window.MEDIA={"film":{"wide-zh":true,"wide-en":true,"tall-zh":true,"tall-en":true},"words":{"wide-zh":[[1.6,5.6,"夜里，你说了一句话。"],[6.4,10.4,"（输入框里写着：把首页改成能看七天的天气卡片）"],[12.8,16.8,"它们分头去做。"],[17.6,24,"（总控把活派给 Codex、Antigravity、Claude 和 Grok，几家同时在忙）"],[24.8,30.4,"要动手的时候，它停下来，等你点头。"],[31.52,34.88,"你不在电脑前，也行。"],[35.36,38.72,"天亮时，它们都回来了。"],[38.88,41.6,"（结果：首页能看七天，测试也跑过了）"],[42.4,45.6,"群游。一句话，大家分头做。"]],"wide-en":[[1.6,5.6,"One night, you said one sentence."],[6.4,10.4,"(Typed: Make the home page show a seven-day forecast)"],[12.8,16.8,"They split up."],[17.6,24,"(The lead hands work to Codex, Antigravity, Claude and Grok, all at once)"],[24.8,30.4,"Before it acts, it stops and waits for your nod."],[31.52,34.88,"Even when you are away."],[35.36,38.72,"By dawn, they were all back."],[38.88,41.6,"(Result: the home page shows seven days, and the tests have run)"],[42.4,45.6,"Shoal. One sentence, many hands."]],"tall-zh":[[1.6,5.6,"夜里，你说了一句话。"],[6.4,10.4,"（输入框里写着：把首页改成能看七天的天气卡片）"],[12.8,16.8,"它们分头去做。"],[17.6,24,"（总控把活派给 Codex、Antigravity、Claude 和 Grok，几家同时在忙）"],[24.8,30.4,"要动手的时候，它停下来，等你点头。"],[31.52,34.88,"你不在电脑前，也行。"],[35.36,38.72,"天亮时，它们都回来了。"],[38.88,41.6,"（结果：首页能看七天，测试也跑过了）"],[42.4,45.6,"群游。一句话，大家分头做。"]],"tall-en":[[1.6,5.6,"One night, you said one sentence."],[6.4,10.4,"(Typed: Make the home page show a seven-day forecast)"],[12.8,16.8,"They split up."],[17.6,24,"(The lead hands work to Codex, Antigravity, Claude and Grok, all at once)"],[24.8,30.4,"Before it acts, it stops and waits for your nod."],[31.52,34.88,"Even when you are away."],[35.36,38.72,"By dawn, they were all back."],[38.88,41.6,"(Result: the home page shows seven days, and the tests have run)"],[42.4,45.6,"Shoal. One sentence, many hands."]]}};window.RELEASE={"version":"","url":"","size":"","minOS":"13","arch":"Apple 芯片"};</script>
+<!-- ascii-sharks license
+MIT License
+
+Copyright (c) 2026 drewdi
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+-->
+</head>
+<body>
+<a class="skip" href="#try" data-t="跳到任务分派">跳到任务分派</a>
+<header id="mast" class="top">
+  <a class="mark" href="#surface" aria-label="群游 Shoal"><b data-t="群游">群游</b><i>Shoal</i></a>
+  <nav id="chapters" class="links" aria-label="页面导航" data-t-aria="页面导航">
+    <a href="#dive" data-t="功能">功能</a><a href="#fleet" data-t="支持的 AI">支持的 AI</a><a href="#nod" data-t="安全">安全</a><a href="#floor" data-t="常见问题">常见问题</a>
+    <a href="https://github.com/1518213712-eng/shoal" target="_blank" rel="noopener" data-t="源码">源码</a>
+  </nav>
+  <div class="switches">
+    <div class="seg" role="group" aria-label="语言" data-t-aria="语言"><button type="button" data-lang="zh" lang="zh">中</button><button type="button" data-lang="en" lang="en">EN</button></div>
+    <div class="seg theme-seg" role="group" aria-label="明暗" data-t-aria="明暗"><button type="button" data-theme-pick="black" data-t="黑" data-t-aria="切换到夜间">黑</button><button type="button" data-theme-pick="white" data-t="白" data-t-aria="切换到白天">白</button></div>
+    <a class="download-top" href="#download" data-package-label="下载" data-t="获取">获取</a><button class="nav-trigger" type="button" aria-controls="chapters" aria-expanded="false" data-t-aria="页面菜单">☰</button>
+  </div>
+</header>
+<main>
+  <section id="surface" class="surface" aria-labelledby="surface-title">
+    <canvas id="scene" aria-hidden="true"></canvas><div class="surface-waterline" data-waterline aria-hidden="true"></div>
+    <div class="surface-copy"><h1 id="surface-title"><span data-t="多个 AI，">多个 AI，</span><span data-t="协同完成一项任务">协同完成一项任务</span></h1>
+      <p class="lead" data-t="群游是一款 macOS 应用。你描述需求，它拆分任务，交给你已在使用的 Claude、Codex 等 AI 同时执行，并汇总结果。">群游是一款 macOS 应用。你描述需求，它拆分任务，交给你已在使用的 Claude、Codex 等 AI 同时执行，并汇总结果。</p>
+      <div class="surface-actions"><a href="#download" class="primary" data-package-label="下载 macOS 版" data-t="获取群游">获取群游</a><button type="button" class="watch" data-cinema><span data-t="观看介绍">观看介绍</span><span aria-hidden="true">↗</span></button></div>
+      <p class="availability" data-release-system></p>
+    </div>
+  </section>
+
+  <section id="try" class="say" aria-labelledby="try-title"><div class="say-stage">
+    <canvas id="sea" aria-hidden="true"></canvas><canvas id="grains" aria-hidden="true"></canvas>
+    <div class="say-copy"><h2 id="try-title" data-t="任务如何分派">任务如何分派</h2><p class="section-note" data-t="输入一项需求，查看它如何拆分给不同的 AI。">输入一项需求，查看它如何拆分给不同的 AI。</p></div>
+    <p id="said-line" class="said-line"></p>
+    <ol id="split" class="split" data-t-aria="任务分配"></ol>
+    <div class="say-dock">
+      <div class="say-row"><div class="route" role="group" aria-label="任务分派方式" data-t-aria="任务分派方式"><button type="button" data-pick="split" aria-pressed="true" data-t="多 AI 分工">多 AI 分工</button><button type="button" data-pick="solo" aria-pressed="false" data-t="单独交给 Codex">单独交给 Codex</button></div><div id="picks" class="picks" role="group" data-t-aria="示例任务"></div></div>
+      <form id="box" class="box"><label class="sr" for="say" data-t="输入你的需求">输入你的需求</label><input id="say" type="text" maxlength="60" autocomplete="off" placeholder="输入你的需求" data-t-ph="输入你的需求"><button id="send" class="send" type="submit" data-t="查看分派">查看分派</button></form>
+      <p class="tiny" data-t="网页演示，不会调用任何 AI。">网页演示，不会调用任何 AI。</p>
+    </div>
+  </div></section>
+
+  <section id="film" class="film" aria-labelledby="film-title"><div class="film-track"><div class="film-stage">
+    <h2 id="film-title"><span data-t="产品介绍">产品介绍</span><span data-t="45 秒">45 秒</span></h2>
+    <div class="film-frame"><video controls playsinline preload="metadata" poster="media/film/wide-zh-poster.webp" aria-label="群游短片" data-t-aria="播放群游短片"></video><button class="film-play" type="button" data-film-play aria-label="播放群游短片" data-t-aria="播放群游短片"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.2v13.6L19 12Z" fill="currentColor"/></svg></button><img id="film-still" class="film-still" alt="" hidden><p class="media-missing" data-t="短片还在做">短片还在做</p></div>
+    <button class="script-link" type="button" data-cinema data-t="放大观看与文字稿">放大观看与文字稿</button>
+  </div></div></section>
+
+  <section id="dive" class="dive" aria-labelledby="dive-title"><h2 id="dive-title" class="dive-title" data-t="主要功能">主要功能</h2>
+    <div class="dive-track"><div class="dive-stage"><button id="enlarge" type="button" data-t-aria="放大界面"><span id="plane"></span></button><div id="dive-phone" aria-hidden="true"></div>
+      <div class="dive-says" id="product-shot" role="tabpanel"></div><div class="stops" role="tablist" aria-label="查看群游界面" data-t-aria="查看群游界面"></div></div></div></section>
+
+  <section id="fleet" class="fleet" aria-labelledby="fleet-title"><div class="fleet-track"><div class="fleet-stage">
+    <ol id="plates" class="plates"></ol><canvas id="fleet-sea" aria-hidden="true"></canvas>
+    <div class="fleet-copy"><h2 id="fleet-title" data-t="支持的 AI">支持的 AI</h2><p data-t="使用已登录的订阅账号，也可以填写 API 密钥。群游本身不提供模型。">使用已登录的订阅账号，也可以填写 API 密钥。群游本身不提供模型。</p></div>
+    <div id="plate-index" class="plate-index" role="group" aria-label="AI 厂商" data-t-aria="AI 厂商"></div>
+  </div></div></section>
+
+  <section id="lanes" class="tide" aria-labelledby="lanes-title"><div class="tide-track"><div class="tide-stage">
+    <canvas id="tide-sea" aria-hidden="true"></canvas><canvas id="tide-shark" aria-hidden="true"></canvas>
+    <h2 id="lanes-title" data-t="额度用尽时如何处理">额度用尽时如何处理</h2><p class="section-note tide-note" data-t="以一晚的执行过程为例，水位表示当前 AI 的剩余额度。">以一晚的执行过程为例，水位表示当前 AI 的剩余额度。</p>
+    <div class="tide-read"><p class="tide-clock"><b id="tide-time">21:00</b><span id="tide-who"></span></p><ol id="tales" class="tales"></ol></div>
+    <div class="tide-hours" aria-hidden="true"><span>21</span><span>22</span><span>23</span><span>0</span><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span></div>
+  </div></div></section>
+
+  <section id="nod" class="nod" aria-labelledby="nod-title"><div class="nod-stage">
+    <canvas id="nod-sea" aria-hidden="true"></canvas><canvas id="nod-line" aria-hidden="true"></canvas>
+    <div class="nod-copy"><h2 id="nod-title" data-t="执行前由你确认">执行前由你确认</h2><p class="section-note" data-t="执行前显示完整命令和选项。">执行前显示完整命令和选项。</p></div>
+    <div class="nod-gap" aria-hidden="true"></div>
+    <div class="nod-side"><div id="askbox" class="askbox" role="group" aria-label="电脑上的确认框" data-t-aria="电脑上的确认框"></div><p id="ask-said" class="said" aria-live="polite"></p></div>
+    <div id="nod-phone" class="nod-phone" role="group" aria-label="手机上的同一条" data-t-aria="手机上的同一条"></div>
+  </div></section>
+
+  <section id="download" class="download" aria-labelledby="download-title"><div class="download-inner"><div class="download-copy"><h2 id="download-title" data-package-label="下载群游" data-t="获取群游">获取群游</h2><div class="download-product"><img src="media/icon.webp" alt="群游" width="72" height="72"><div><p class="download-version" data-release-version></p><p class="download-meta"><span data-release-size></span><span data-release-system></span></p></div></div><a class="download-action primary" data-release-link href="https://github.com/1518213712-eng/shoal" target="_blank" rel="noopener" data-t="在 GitHub 查看源码">在 GitHub 查看源码</a>
+      <a class="download-action watch" data-release-source hidden href="https://github.com/1518213712-eng/shoal" target="_blank" rel="noopener" data-t="源码">源码</a><p class="download-small" data-package-label="目前仅提供 macOS 版。" data-t="安装包尚未发布，目前需要自行编译。">安装包尚未发布，目前需要自行编译。</p></div><ol class="install-steps"><li><b>01</b><span data-package-label="下载并拖入「应用程序」文件夹" data-t="从 GitHub 获取源码并在 Mac 上编译">从 GitHub 获取源码并在 Mac 上编译</span></li><li><b>02</b><span data-t="登录已有的 AI 账号，或填写 API 密钥">登录已有的 AI 账号，或填写 API 密钥</span></li><li><b>03</b><span data-t="选择项目文件夹，输入第一项任务">选择项目文件夹，输入第一项任务</span></li></ol></div></section>
+
+  <section id="floor" class="floor" aria-labelledby="floor-title"><div class="floor-head"><h2 id="floor-title" data-t="常见问题">常见问题</h2></div><div id="strata" class="strata"></div></section>
+</main>
+<footer id="end" class="end"><canvas id="end-sea" class="end-sea" aria-hidden="true"></canvas><div class="end-inner"><p class="name"><span data-t="群游">群游</span><i>Shoal</i></p><p class="end-line" data-t="多 AI 协作的 macOS 工作台">多 AI 协作的 macOS 工作台</p><div class="footer-links"><div><b data-t="产品">产品</b><a href="#dive" data-t="功能">功能</a><a href="#fleet" data-t="支持的 AI">支持的 AI</a><a href="#download" data-package-label="下载" data-t="获取">获取</a></div><div><b data-t="帮助">帮助</b><a href="#floor" data-t="常见问题">常见问题</a><button type="button" data-cinema data-t="观看介绍">观看介绍</button></div></div><p class="copyright"><span data-t="© 2026 群游">© 2026 群游</span> · <a href="https://github.com/1518213712-eng/shoal" target="_blank" rel="noopener" data-t="源码">源码</a> · Apache-2.0</p></div></footer>
+<dialog id="cinema"><div class="dialog-inner"><header><h2 data-t="群游短片">群游短片</h2><button type="button" data-close aria-label="关闭" data-t-aria="关闭">×</button></header><video id="release" controls playsinline preload="none"></video><p id="problem" role="status" hidden></p><div class="footage"><button data-cut="wide" data-t="横版">横版</button><button data-cut="tall" data-t="竖版">竖版</button><a id="raw-movie" target="_blank" rel="noopener" data-t="单独打开影片">单独打开影片</a></div><details class="transcript"><summary data-t="文字稿">文字稿</summary><ol></ol></details></div></dialog>
+<dialog id="viewer"><div class="dialog-inner"><header><h2 id="view-title"></h2><button type="button" data-close aria-label="关闭" data-t-aria="关闭">×</button></header><div class="lightbox"><img id="large" alt=""></div><div class="footage"><button class="previous" data-t="上一张">上一张</button><button class="zoom" data-t="查看原尺寸">查看原尺寸</button><button class="next" data-t="下一张">下一张</button></div></div></dialog>
+<script src="main.js" defer></script>
+</body></html>

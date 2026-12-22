@@ -79,14 +79,14 @@ npm run pack        # writes dist/群游.app and replaces an older copy there
 ## How it works
 
 ```mermaid
-flowchart LR
+flowchart TB
   you(["You"]) --> ui["Desktop UI<br/>Electron"]
-  ui <--> hub["Local hub<br/>127.0.0.1 only"]
-  hub <--> cli["Provider CLIs"]
-  cli <--> ai["AI services"]
   phone(["Phone browser"]) <-->|"LAN or Cloudflare Tunnel"| gate["Phone gateway"]
+  ui <--> hub["Local hub<br/>127.0.0.1 only"]
   gate <--> hub
   gate <--> act["Screen capture and input"]
+  hub <--> cli["Provider CLIs"]
+  cli <--> ai["AI services"]
 ```
 
 The hub manages projects, conversations and assignments. Every AI works through a CLI that you installed and signed in to yourself. For API connections, the CLI sends its requests through a relay on your Mac. Phones connect through a separate gateway.

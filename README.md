@@ -79,14 +79,14 @@ npm run pack        # 生成 dist/群游.app，会替换同名的旧包
 ## 怎么运作
 
 ```mermaid
-flowchart LR
+flowchart TB
   you(["你"]) --> ui["桌面界面<br/>Electron"]
-  ui <--> hub["本机后台<br/>只监听 127.0.0.1"]
-  hub <--> cli["各家命令行"]
-  cli <--> ai["AI 服务"]
   phone(["手机浏览器"]) <-->|"局域网或 Cloudflare 隧道"| gate["手机网关"]
+  ui <--> hub["本机后台<br/>只监听 127.0.0.1"]
   gate <--> hub
   gate <--> act["屏幕采集、键鼠助手"]
+  hub <--> cli["各家命令行"]
+  cli <--> ai["AI 服务"]
 ```
 
 后台管项目、对话和派活。各家 AI 都通过你自己安装、自己登录的命令行工作，API 连接由命令行经本机中转发出。手机走单独的网关。

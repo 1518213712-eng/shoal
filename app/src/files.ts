@@ -37,12 +37,15 @@ function look(p: string, f: string): FileInfo | null {
   }
   return had?.v ?? null;
 }
+let generation = 0;
 async function flush() {
+  const current = generation;
   const l = queue; queue = []; let changed = false;
   for (const p of new Set(l.map((x) => x.project))) {
     const mine = l.filter((x) => x.project === p);
     for (let i = 0; i < mine.length; i += 100) {
       const part = mine.slice(i, i + 100), r = await call("file.look", { project: p, paths: part.map((x) => x.path) }).catch(() => undefined);
+      if (generation !== current) return;
       part.forEach((x, n) => {
         const k = keyOf(p, x.path), v = r?.list[n] ?? null; asking.delete(k);
         if (JSON.stringify(seen.get(k)?.v ?? null) !== JSON.stringify(v)) changed = true;
@@ -138,6 +141,24 @@ const media = new IntersectionObserver(entries => {
   }
 }, {root:document.querySelector("#chat"),rootMargin:"350px 0px"});
 const observed = new Set<Element>();
+/** keep：各段对话没发出去的附件，切回去还要看得到缩略图。 */
+export function releaseFiles(box: HTMLElement, keep: ReadonlySet<string>) {
+  generation++;
+  queue = [];
+  seen.clear();
+  asking.clear();
+  broken.clear();
+  earlier.clear();
+  media.disconnect();
+  observed.clear();
+  for (const player of box.querySelectorAll<HTMLMediaElement>("video, audio")) {
+    player.pause();
+    player.removeAttribute("src");
+    player.load();
+  }
+  for (const img of box.querySelectorAll("img")) img.removeAttribute("src");
+  for (const path of localUrls.keys()) if (!keep.has(path)) forgetLocalImage(path);
+}
 export function watchPlayers(box:HTMLElement) {
   for (const el of observed) if (!el.isConnected) {media.unobserve(el); observed.delete(el);}
   for (const el of box.querySelectorAll(".got :is(video,audio)[preload=none]")) {

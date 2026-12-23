@@ -1,5 +1,7 @@
+import { none } from "../engine/types";
 import { expect, it } from "vitest";
-import { laneUpdate, memoUpdate, skillList } from "./prompts";
+import type { Job, Lane, Member } from "../../../product/contract";
+import { lanesText, laneUpdate, memoUpdate, resultsText, skillList } from "./prompts";
 
 const lanes = ["<lanes>", ...Array.from({length:6},(_,i)=>"- task-"+i+": 制作场景 (图形和排版). Candidates: codex = Codex (quota plenty); claude = Claude"), "</lanes>"];
 const full = lanes.join("\n");
@@ -39,4 +41,44 @@ it("换来源和正文更新不能被相同的技能短索引掩盖",()=>{
     expect(next.text).toBe(orig.text); expect(next.revision).not.toBe(orig.revision);
     expect(next.text).not.toContain("/tmp/");
   }
+});
+
+it("候选说明相同时只列一次，额度仅补说明，模型或强度不同不能共用", () => {
+  const member: Member = { id:"codex", name:"Codex", base:"codex", harness:"codex", kind:"sub", state:"ready", models:[] };
+  const lanes: Lane[] = ["a","b","c"].map(id => ({ id, name:id, hint:"", team:[{who:"codex"}], how:"auto", spare:[] }));
+  const show = (q:number) => lanesText(lanes,[member],()=>true,()=>q);
+  const full = show(90);
+  expect(full.match(/quota plenty/g)).toHaveLength(1);
+  expect(full.match(/Candidates: codex/g)).toHaveLength(3);
+  expect(laneUpdate(full, show(70))).toBe("");
+  const low = laneUpdate(full, show(10));
+  expect(low).toContain("who codex: Codex (quota low)");
+  expect(low).not.toContain("Candidates:");
+  for (const change of [{model:"other"}, {effort:"high" as const}]) {
+    lanes[0]!.team = [{who:"codex", ...change}];
+    expect(show(10)).not.toContain("who codex:");
+    expect(laneUpdate(full, show(10))).toBe(show(10));
+  }
+});
+
+it("技能摘要缩短不改变原文、授权列表和搜索提示，截断不切断代理对", () => {
+  const refs = Array.from({length:500}, (_,i)=>({name:"skill-"+i, file:"/tmp/"+i, desc:"x".repeat(43)+"🦈"+"keyword"}));
+  const one = skillList(refs.slice(0,1));
+  const start = "Use for checking database queries";
+  const words = skillList([{...refs[0]!, desc:start+" automatically"}]);
+  expect(words.text).toContain(start+"\n");
+  expect(one.text).not.toMatch(/keyword|[\uD800-\uDBFF]/);
+  const many = skillList(refs);
+  expect(many.refs).toBe(refs);
+  expect(many.refs.at(-1)?.desc).toContain("keyword");
+  expect(many.text).toContain("read_skill with query");
+});
+
+it("叫醒时去重状态和错误，保留改动、用户叫停和相互矛盾的报告", () => {
+  const job: Job = { id:"1", ses:"1", who:"codex", lane:"build", title:"test", state:"done", tokens:none(), from:1, steps:1, task:"test", files:["a.ts"] };
+  const show = (result:string, cut?:Job["cut"]) => resultsText([{ n:"j1", name:"Codex", job:{...job,result,cut}, error:result }]);
+  expect(show("PASS tests").match(/PASS/g)).toHaveLength(1);
+  expect(show("PASS tests, build failed")).toContain("FAIL, changed a.ts\nPASS tests, build failed");
+  expect(show("timeout","error").match(/timeout/g)).toHaveLength(1);
+  expect(show("partial","you")).toContain("STOPPED by the user. Retry only on request, changed a.ts\npartial");
 });

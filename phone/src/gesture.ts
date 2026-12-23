@@ -1,4 +1,5 @@
 import type { InputMsg } from "../../shared/remote";
+import { buzz } from "./feel";
 
 export type ControlMode = "trackpad" | "direct";
 
@@ -27,14 +28,6 @@ const ZOOM_SNAP = 1.1;
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
-}
-
-function vibrate(ms: number): void {
-  try {
-    navigator.vibrate?.(ms);
-  } catch {
-    // Safari 等环境不支持震动
-  }
 }
 
 type GestureState =
@@ -67,6 +60,9 @@ export class StageController {
   private zoom = 1;
   private panX = 0;
   private panY = 0;
+  private typing = false;
+  /** 现在的放大是键盘弹出来时借的，不是人捏的。 */
+  private lent = false;
 
   // 光标位置（0–1），放大时用来让画面跟着鼠标走。平时用电脑报来的真位置；
   // 自己刚挪过的这一会儿用自己估的（报来的还是挪之前的，跟着它会往回跳）
@@ -98,7 +94,7 @@ export class StageController {
   private scrollFlushTimer: number | null = null;
 
   // 连点状态（双击/三击）
-  private lastTapT = 0;
+  private lastTapT = -Infinity;
   private lastTapX = 0;
   private lastTapY = 0;
   private tapCount: 1 | 2 | 3 = 1;
@@ -121,6 +117,9 @@ export class StageController {
     this.surface = surface;
     this.cb = cb;
 
+    document.addEventListener("touchstart", e => {
+      if (this.state !== "idle" && !this.on.contains(e.target as Node)) this.interrupt();
+    }, { passive: true, capture: true });
     for (const el of [stage, pad]) {
       el.addEventListener("touchstart", this.onTouchStart, { passive: false });
       el.addEventListener("touchmove", this.onTouchMove, { passive: false });
@@ -138,8 +137,7 @@ export class StageController {
 
   setMode(mode: ControlMode): void {
     if (this.mode === mode) return;
-    this.cancelGesture();
-    this.hidePointer();
+    this.interrupt();
     this.mode = mode;
   }
 
@@ -166,7 +164,29 @@ export class StageController {
     if (moved && (this.state === "idle" || this.state === "cooldown")) this.followCursor();
   }
 
+  /** 键盘弹出来，画面只剩一窄条：放大到占满宽度，停在正在打字的地方（鼠标那里）。收起键盘就还原。 */
+  setTyping(on: boolean): void {
+    if (on === this.typing) return;
+    this.typing = on;
+    this.fitTyping();
+  }
+  private fitTyping(): void {
+    if (this.typing) {
+      const zoom = clamp(this.stageW / this.baseW, 1, MAX_ZOOM);
+      // 竖着的时候整个屏幕还看得见，自己放大过的也不动
+      if (zoom < 1.25 || this.zoom > 1.02) return;
+      this.zoom = zoom;
+      this.lent = true;
+      this.panY = (0.5 - this.cursorY) * this.baseH * zoom;
+      this.panX = 0;
+      this.clampPan();
+      this.applyTransform();
+      this.cb.onZoomChange(this.zoom);
+    } else if (this.lent) this.resetZoom();
+  }
+
   resetZoom(): void {
+    this.lent = false;
     this.zoom = 1;
     this.panX = 0;
     this.panY = 0;
@@ -192,6 +212,8 @@ export class StageController {
 
     this.surface.style.width = `${this.baseW}px`;
     this.surface.style.height = `${this.baseH}px`;
+    // 键盘升起来要一会儿，高度还在变：借来的放大跟着重算
+    if (this.typing && (this.lent || this.zoom <= 1.02)) { this.zoom = 1; this.fitTyping(); this.cb.onZoomChange(this.zoom); }
     this.clampPan();
     this.applyTransform();
   }
@@ -243,6 +265,8 @@ export class StageController {
   }
 
   private tapVisual(x: number, y: number, kind: "left" | "right" | "drag"): void {
+    // 按住那一下在认出来的时候已经震过，抬手时不再重复
+    if (kind !== "drag" && this.state !== "one-held") buzz(kind === "right" ? 12 : 6);
     const rect = this.on.getBoundingClientRect();
     this.cb.onTapVisual(rect.left + x, rect.top + y, kind);
   }
@@ -291,10 +315,15 @@ export class StageController {
   }
 
   private readonly onTouchStart = (e: TouchEvent): void => {
+    if ((e.target as Element).closest("button")) return;
     e.preventDefault();
     const el = e.currentTarget as HTMLElement;
-    // 一块上的手势没做完，另一块碰到了不算
-    if (el !== this.on && this.state !== "idle") return;
+    // 跨区域或第三指打断后，余下的手指不能再拼成一次点击。
+    if (e.touches.length !== e.targetTouches.length || e.touches.length > 2) {
+      this.interrupt();
+      this.state = "cooldown";
+      return;
+    }
     this.on = el;
     this.cb.onActivity();
 
@@ -321,7 +350,7 @@ export class StageController {
         this.holdTimer = null;
         if (this.state !== "one-pending") return;
         this.state = "one-held";
-        vibrate(15);
+        buzz(15);
         this.tapVisual(this.oneStartX, this.oneStartY, "drag");
       }, HOLD_MS);
       return;
@@ -338,9 +367,7 @@ export class StageController {
       return;
     }
 
-    // 三指及以上直接取消本次手势
-    this.cancelGesture();
-    this.state = "cooldown";
+
   };
 
   private enterTwoFinger(t0: Touch, t1: Touch): void {
@@ -476,6 +503,7 @@ export class StageController {
         const nx = (atX - tx) / (this.baseW * oldZoom);
         const ny = (atY - ty) / (this.baseH * oldZoom);
         this.zoom = nextZoom;
+        this.lent = false;
         const nextTx = atX - nx * this.baseW * nextZoom;
         const nextTy = atY - ny * this.baseH * nextZoom;
         this.panX = nextTx - (this.stageW - this.baseW * nextZoom) / 2;
@@ -527,6 +555,7 @@ export class StageController {
   }
 
   private readonly onTouchEnd = (e: TouchEvent): void => {
+    if ((e.target as Element).closest("button")) return;
     e.preventDefault();
     if (e.currentTarget !== this.on) return;
     const now = performance.now();
@@ -611,11 +640,12 @@ export class StageController {
 
   private readonly onTouchCancel = (e: TouchEvent): void => {
     if (e.currentTarget !== this.on) return;
-    this.cancelGesture();
+    this.interrupt();
   };
 
   /** 切屏或打开进度时丢掉排队的移动，只补发必要的松手。 */
   interrupt(): void {
+    this.lastTapT = -Infinity;
     this.pendingMoveX = this.pendingMoveY = this.pendingScrollX = this.pendingScrollY = 0;
     this.cancelGesture();
     this.hidePointer();

@@ -4,6 +4,8 @@ import os from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
+import { claudeArgs, runClaude } from "../engine/claude";
+import type { RunEvents } from "../engine/types";
 import { Accounts, modelArg } from "./accounts";
 import { grokUsage, agyModels, agyUsage, claudeModels, claudeModelsFrom, claudeUsage, codexUsage, openCodeUsage } from "./quota";
 import { harnesses } from "./subscriptions";
@@ -39,6 +41,46 @@ afterEach(() => {
 
 const usage =
   "Current session: 2% used · resets Dec 18 at 7am (Asia/Singapore)\nCurrent week (all models): 74% used · resets Dec 18 at 6am (Asia/Singapore)\nCurrent week (Fable): 100% used · …";
+it.each([false, true])("旧版 Claude 不认识新参数仍能启动，精简模式=%s", async lean => {
+  fake("claude", `case "$*" in
+  --help) echo '  --tools <names>'; exit 0 ;;
+  *ToolSearch*|*--exclude-dynamic-system-prompt-sections*) exit 2 ;;
+esac
+read -r line
+echo '{"type":"result","subtype":"success"}'`);
+  a.stop();
+  a = new Accounts(options());
+  const run = runClaude({
+    launch: await a.launch("claude"), mode: "ask", lean, userMcp: true, tools: [], cwd: dir,
+    system: "", name: "Claude", prompt: "test", on: { tokens() {}, pause() {} } as unknown as RunEvents,
+  }, { server: "test", command: "fake", args: [], env: {}, close() {} });
+  expect(await run.done).toMatchObject({ ok: true });
+});
+
+it("Claude 只加当前命令明确支持的参数，同一版本并发只问一次，原地升级后重查", async () => {
+  const flag = "--exclude-dynamic-system-prompt-sections";
+  const install = (help: string) => fake("claude", `[ "$1" = "--help" ] || exit 2
+echo x >> "$HOME/help.count"
+${help}`);
+  const args = async (lean: boolean) => claudeArgs({
+    launch: await a.launch("claude"), mode: "ask", lean, userMcp: true, tools: [], cwd: dir, system: "",
+  }, "m.json", "pool");
+  install("echo '  --tools <names>'");
+  a.stop();
+  a = new Accounts(options());
+  const [old, slim] = await Promise.all([args(false), args(true)]);
+  expect(old).not.toContain(flag);
+  expect(slim.join(" ")).not.toContain("ToolSearch");
+  install(`echo '  ${flag}  move dynamic context'
+echo '  --tools Bash,ToolSearch'`);
+  expect(await args(false)).toContain(flag);
+  expect((await args(true)).join(" ")).toContain("ToolSearch");
+  install(`echo '${flag} ToolSearch'; exit 1`);
+  expect(await args(false)).not.toContain(flag);
+  expect((await args(true)).join(" ")).not.toContain("ToolSearch");
+  expect(fs.readFileSync(join(dir, "help.count"), "utf8")).toBe("x\nx\nx\n");
+});
+
 it("分开通用额度和模型额度，按厂商时区重置", async () => {
   const result = claudeUsage(usage, now);
   expect(result.wins).toEqual([
@@ -59,7 +101,10 @@ it("Claude 内置表能选到最新模型，命令行报的完整 id 并进来�
   const ids = claudeModels.map((m) => m.id);
   expect(ids.slice(0, 4)).toEqual(["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-fable-5-2"]);
   expect(claudeModels[0]).toMatchObject({ name: "Opus 5.6", efforts: ["low", "medium", "high", "xhigh", "max"] });
-  expect(claudeModels.find((m) => m.id === "claude-haiku-5-5")?.efforts).toBeUndefined();
+  // Haiku 从 5.5 起五档都能调，更早的没有这个参数
+  expect(claudeModels.find((m) => m.id === "claude-haiku-5-5")?.efforts).toEqual(["low", "medium", "high", "xhigh", "max"]);
+  for (const id of ["claude-haiku-4-5", "claude-haiku-4-5-20251001"]) expect(claudeModelsFrom([{ value: id }]).find((m) => m.id === id)).not.toHaveProperty("efforts");
+  expect(claudeModelsFrom([{ value: "claude-haiku-6" }, { value: "claude-haiku-5-5", supportedEffortLevels: ["low", "medium"] }]).filter((m) => /haiku/.test(m.id)).map((m) => m.efforts?.length)).toEqual([2, 5]);
   const merged = claudeModelsFrom([
     { value: "default" },
     { value: "opus" },
@@ -352,10 +397,14 @@ it.each(["anthropic", "openrouter"])(
       expect((await post()).status).toBe(502);
       expect(v.requests).not.toContain("/unexpected");
       v.set("ok");
-      for (let i = 4; i < 300; i++) {
-        const r = await post();
-        expect(r.status).toBe(200);
-        await r.text();
+      // 分批等响应体读完，仍逐一验证第 5 到第 300 次，避免串行放大调度延迟。
+      for (let i = 4; i < 300; i += 8) {
+        const responses = await Promise.all(Array.from({ length: 8 }, async () => {
+          const r = await post();
+          await r.text();
+          return r.status;
+        }));
+        for (const status of responses) expect(status).toBe(200);
       }
       expect((await post()).status).toBe(400);
       launch.close();

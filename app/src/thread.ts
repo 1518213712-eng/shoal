@@ -1,10 +1,10 @@
 // 一条线上的内容怎么画：主对话一条，每个子 agent 的对话一条，画法是同一套。
-import type { Item, Note, Step, Verb } from "../../product/contract";
+import type { Item, Lead, Note, Step, Verb } from "../../product/contract";
 import { lang, t } from "../../product/i18n";
-import { ai, cutOf, holdText, effortsOf, kb, leadAt, moment, nameOfModel, sessions, span, tidy, whoName, whyText, type Session, type Sub, type Talk } from "./data";
+import { ai, cutOf, holdText, effortsOf, kb, leadAt, moment, nameOfModel, sessions, span, tick, tidy, whoName, whyText, type Session, type Sub, type Talk } from "./data";
 import { fileLink, filesOf, sentFilesHtml } from "./files";
 import { cleanTerminalText, inline, md } from "./md";
-import { esc, ic, logo, pair, spin, type Piece } from "./bits";
+import { esc, ic, pieceLogo as logo, pair, spin, type Piece } from "./bits";
 import { person } from "./person";
 import { EFFORT, project, runs, S, stepParts } from "./state";
 import { callName } from "./trace";
@@ -27,10 +27,7 @@ const loading = (id:string) => dim("load", loadFailed(id)
 const dim = (k: string, h: string): Piece => ({ k, h: `<p class="dim">${h}</p>` });
 const files = sentFilesHtml;
 const mi = (k: Talk, at: number, kind: "say" | "ask" | "cut", who?: string) => { const n = k.marks.findIndex((m) => m.kind === kind && Math.abs(m.ms - at) < 1500 && (!who || m.text === who)); return n < 0 ? "" : ` data-m="${n}"`; };
-const clock = (from: number) => {
-  const sec = Math.max(0, Math.floor((Date.now() - from) / 1000));
-  return [Math.floor(sec / 60), sec % 60].map((n) => String(n).padStart(2, "0")).join(":");
-};
+const clock = (from: number) => tick(Date.now() - from);
 
 /** 估算思考引文在对话列里是否超过 6 行（按一行约 44 个汉字宽）。 */
 function thinkLong(text: string): boolean {
@@ -153,18 +150,26 @@ function speech(i: Extract<Item, { t: "say" }>, live: boolean): string {
   return html;
 }
 
-function note(n: Note): string {
+/** was：这条说明之前，总控用的是哪个模型、开着什么。 */
+function note(n: Note, was?: Lead): string {
   switch (n.k) {
     case "renew": return t("上下文已满，已带上前文结论新开对话");
     case "compact": return t("上下文已自动压缩");
     case "back": return t("应用曾中途退出，已自动继续");
     case "older": return t("更早的 {n} 条没有读进来", { n: n.n });
     case "swap": return t("{a} {why}，已由 {b} 接替", { a: ai(n.from).name, b: ai(n.to).name, why: whyText(n.why) });
-    case "lead": { const m = nameOfModel(n.to, n.model), can = (effortsOf(n.to, n.model)?.length ?? 0) > 1, to = can ? t("{name} · {model}，推理强度{e}", { name: ai(n.to).name, model: m, e: EFFORT(n.effort) }) : t("{name} · {model}", { name: ai(n.to).name, model: m }); return n.from === n.to ? t("总控调整为 {to}", { to }) : t("总控由 {a} 更换为 {to}", { a: ai(n.from).name, to }); }
+    case "lead": {
+      const m = nameOfModel(n.to, n.model), can = (effortsOf(n.to, n.model)?.length ?? 0) > 1, to = can ? t("{name} · {model}，推理强度{e}", { name: ai(n.to).name, model: m, e: EFFORT(n.effort) }) : t("{name} · {model}", { name: ai(n.to).name, model: m });
+      // 只拨了开关的，说开关就够；连模型都没换还写一遍「调整为」，看不出改了什么
+      const same = !!was && was.who === n.to && was.model === n.model && was.effort === n.effort;
+      const flips = [!!was?.ultracode !== !!n.ultracode ? (n.ultracode ? t("已开启 ultracode") : t("已关闭 ultracode")) : "", was && !!was.fast !== !!n.fast ? (n.fast ? t("已开启快速模式") : t("已改回标准速度")) : ""].filter(Boolean);
+      const moved = n.from !== n.to ? t("总控由 {a} 更换为 {to}", { a: ai(n.from).name, to }) : same && flips.length ? "" : t("总控调整为 {to}", { to });
+      return [moved, ...flips].filter(Boolean).join(t("，"));
+    }
     case "bring": return [n.notes || n.files ? t("已载入共同记忆：{list}", { list: kb(n.notes, n.files) }) : "", n.talk ? t("承接「{title}」的结论", { title: n.talk }) : ""].filter(Boolean).join(t("，"));
   }
 }
-function notePiece(id: string, n: Note, sub = false): Piece {
+function notePiece(id: string, n: Note, sub = false, was?: Lead): Piece {
   if (n.k === "compact") {
     // 中文按「万」、英文按「k」说，同一个数各写各的
     const tip = n.before ? (lang() === "en" ? t("压缩前约 {n} token", { n: `${Math.round(n.before / 1000)}k` }) : t("压缩前约 {n} 万 token", { n: (n.before / 10000).toFixed(1).replace(/\.0$/, "") })) : "";
@@ -174,7 +179,7 @@ function notePiece(id: string, n: Note, sub = false): Piece {
     return { k: id, h: `<p class="rule-note"><span>${esc(t("更早的 {n} 条没有读进来", { n: n.n }))}</span></p>` };
   }
   const icon = sub ? (n.k === "swap" ? "swap" : "right") : (n.k === "bring" ? "book" : n.k === "swap" || n.k === "lead" ? "swap" : "right");
-  return dim(id, `${ic(icon)}${esc(note(n))}`);
+  return dim(id, `${ic(icon)}${esc(note(n, was))}`);
 }
 
 const cutMid = (k: string, m = ""): Piece => ({ k, h: `<p class="cut-mid"${m}>${ic("close")}<span>${t("已中断")}</span></p>` });
@@ -188,37 +193,49 @@ const ended = (i: Extract<Item, { t: "end" }>) => [t("耗时 {t}", { t: span(i.m
 const moveBtn = (k: Talk, u: Sub) => `<button type="button" data-act="move" data-id="${u.id}" data-t="${k.id}">${t("不等了，改派给其他成员")}</button>`;
 /** 正在做的、排着的都能单独停；等着你点头的也一样。 */
 const stopBtn = (k: Talk, u: Sub) => `<button type="button" class="jstop" data-act="halt" data-id="${u.id}" data-t="${k.id}" title="${t("停止这项任务")}" aria-label="${esc(t("停止「{title}」", { title: u.title }))}"><i class="sq"></i></button>`;
-/** 派出去的一组活。顶部标出总控派给几位；每行带官方图标、模型、标题、状态与计时。 */
+/** 一组活做到哪儿了：几件交回来、几件在做、几件等你。没有的那几样不提。 */
+export function tally(l: Sub[]): string {
+  const n = { back: 0, work: 0, ask: 0, held: 0, lost: 0 };
+  for (const u of l) n[u.cut ? "lost" : u.state === "done" ? "back" : subWait(u) ? "ask" : u.job.hold ? "held" : "work"]++;
+  return [n.back && t("{n} 已交回", { n: n.back }), n.work && t("{n} 在做", { n: n.work }), n.ask && t("{n} 等你确认", { n: n.ask }), n.held && t("{n} 等额度", { n: n.held }), n.lost && t("{n} 没做完", { n: n.lost })].filter(Boolean).join(" · ");
+}
+/**
+ * 派出去的一组活。顶部是派给几位、交回来几位；每行一件，行底是它的航迹。
+ * 秒表、正在干什么、航迹每一刻都在变，都由 tracks.ts 直接改在原地：这里拼出来的只跟着状态变，
+ * 不然整张卡片每秒换一遍，停在上面的鼠标和键盘位置都会丢。
+ */
 function team(k: Talk, ids: string[]): string {
   // 旧版恢复偶尔会把同一条 team 事件重复送达。job id 是唯一键，显示层折叠重复项，
   // 原始事件仍留在记录里，便于下次恢复继续使用。
   const l = [...new Set(ids)].map((id) => k.subs.find((u) => u.id === id)).filter((u): u is Sub => !!u), both = (u: Sub) => (u.job.pair ? l.filter((x) => x.job.pair === u.job.pair) : [u]);
   if (!l.length) return "";
   const busy = l.some((u) => u.state === "work");
-  // 秒表刷新会替换节点，按统一时钟对齐呼吸相位，避免每秒跳回起点。
-  const now = performance.now(), bossPhase = Math.floor(now % 1600);
-  const head = `<div class="team-h">${busy ? `<i class="breathe" style="--bp:-${bossPhase}ms">${logo(k.boss, 14)}</i>` : logo(k.boss, 14)}<span>${esc(t("{boss} 派给 {n} 位", { boss: ai(k.boss).name, n: l.length }))}</span></div>`;
+  const t0 = Math.min(...l.map((u) => u.job.from)), t1 = Math.max(...l.map((u) => u.job.to ?? u.job.from));
+  const sum = l.some((u) => u.state !== "done" || u.cut) ? tally(l) : l.length > 1 && t1 > t0 ? t("全部交回，共 {t}", { t: tick(t1 - t0) }) : "";
+  const head = `<div class="team-h">${busy ? `<i class="breathe">${logo(k.boss, 14)}</i>` : logo(k.boss, 14)}<span>${esc(t("{boss} 派给 {n} 位", { boss: ai(k.boss).name, n: l.length }))}</span>${sum ? `<small class="tk-sum">${esc(sum)}</small>` : ""}</div>`;
   const rows = l.map((u, n) => {
     const many = both(u).length > 1, lead = many && l[n - 1]?.job.pair !== u.job.pair;
     const wait = subWait(u), working = u.state === "work" && !wait && !u.job.hold;
-    const icon = working ? `<i class="breathe" style="--bp:-${Math.floor((now + 800 + n * 350) % 1600)}ms">${logo(u.who, 20)}</i>` : logo(u.who, 20);
+    const icon = working ? `<i class="breathe" style="--bp:-${(800 + n * 350) % 1600}ms">${logo(u.who, 20)}</i>` : logo(u.who, 20);
     const name = whoName(u.who), model = u.model ? nameOfModel(u.job.who, u.model) : "", showModel = !!model && model !== name;
-    const dur = u.job.to && u.job.to >= u.job.from ? span(u.job.to - u.job.from) : "";
+    const long = u.job.to && u.job.to >= u.job.from ? u.job.to - u.job.from : -1, when = long < 0 ? "" : ` title="${esc(t("{a} 到 {b}，用时 {t}", { a: moment(u.job.from), b: moment(u.job.to!), t: span(long) }))}"`;
     const hold = !wait && u.state === "work" ? u.job.hold : undefined;
     const status = hold
       ? `<em class="jm-st">${esc(holdText(hold.until))}</em>`
       : wait
       ? `<em class="jm-st jm-wait" title="${t("待确认")}" aria-label="${t("待确认")}"><i class="jm-dot"></i></em>`
       : u.state === "work"
-        ? `<em class="jm-st jm-work">${spin(u.who)}<time>${clock(u.job.from)}</time></em>`
+        ? `<em class="jm-st jm-work">${spin(u.who)}<time data-since></time></em>`
         : u.cut
-          ? `<em class="jm-st jm-cut amber">${ic("close")}<span>${esc(whyText(u.cut))}</span></em>`
-          : `<em class="jm-st jm-ok" title="${t("已交回")}">${ic("check")}${dur ? `<time>${esc(dur)}</time>` : ""}</em>`;
+          ? `<em class="jm-st jm-cut amber"${when}>${ic("close")}<span>${esc(whyText(u.cut))}</span></em>`
+          : `<em class="jm-st jm-ok"${when || ` title="${t("已交回")}"`}>${ic("check")}${long < 0 ? "" : `<time>${tick(long)}</time>`}</em>`;
     const first = gist(u.result), can = u.state !== "done" && !u.job.ext;
     const res = u.state === "done" && !u.cut ? (first ? esc(first) : u.job.ext ? t("未收到交回的结果") : "") : "";
-    return `${lead ? `<h3>${esc(u.title)}<small>${t("{n} 个并行处理", { n: both(u).length })}</small></h3>` : ""}${can ? `<div class="jline" style="--i:${n}">` : ""}<button type="button" class="jrow${many ? " pair" : ""}" data-act="sub" data-id="${u.id}" data-t="${k.id}" style="--who:${colorOf(u.who)};--i:${n}"><span class="jm-top">${icon}<span class="jm-who">${esc(name)}</span>${showModel ? `<span class="jm-sep">·</span><span class="jm-mod">${esc(model)}</span>` : ""}${many ? "" : `<span class="jm-title">${esc(u.title)}</span>`}${status}</span>${res && !/^(?:已检查|已完成|done|ok|completed)[。.]?$/i.test(res) ? `<small class="jm-res">${res}</small>` : ""}</button>${can ? `${stopBtn(k, u)}</div>` : ""}${hold ? `<p class="jm-hold">${moveBtn(k, u)}</p>` : ""}`;
+    return `${lead ? `<h3>${esc(u.title)}<small>${t("{n} 个并行处理", { n: both(u).length })}</small></h3>` : ""}${can ? `<div class="jline" style="--i:${n}">` : ""}<button type="button" class="jrow${many ? " pair" : ""}" data-act="sub" data-id="${u.id}" data-t="${k.id}" style="--who:${colorOf(u.who)};--i:${n}"><span class="jm-top">${icon}<span class="jm-who">${esc(name)}</span>${showModel ? `<span class="jm-sep">·</span><span class="jm-mod">${esc(model)}</span>` : ""}${many ? "" : `<span class="jm-title">${esc(u.title)}</span>`}${status}</span>${res && !/^(?:已检查|已完成|done|ok|completed)[。.]?$/i.test(res) ? `<small class="jm-res">${res}</small>` : ""}${u.state !== "done" && !hold ? `<small class="jm-res jm-now"></small>` : ""}<canvas class="trk" data-job="${u.id}" aria-hidden="true"></canvas></button>${can ? `${stopBtn(k, u)}</div>` : ""}${hold ? `<p class="jm-hold">${moveBtn(k, u)}</p>` : ""}`;
   }).join("");
-  return `<div class="team">${head}${rows}</div>`;
+  // 三件以上才标起止时间：一两件时看每行的用时就够了
+  const axis = l.length > 2 ? `<p class="tk-axis" aria-hidden="true"><time>${moment(t0)}</time><time class="tk-end"></time></p>` : "";
+  return `<div class="team">${head}${rows}${axis}</div>`;
 }
 
 /** 回复里提到的文件接在这段话下面；还在往外写的时候先不找。 */
@@ -261,7 +278,7 @@ export function talkPieces(k: Talk, limit = 120): Piece[] {
       case "picked": out.push({ k: i.id, h: `<div class="picked"${mi(k, i.at, "ask", i.ask.slice(0, 80))}><p>${logo(i.who, 16)}${esc(t("{name} 询问", { name: ai(i.who).name }))}<span>${esc(i.ask)}</span></p><p>${person(16)}${t("你的回复")}<b>${esc(i.text)}</b></p></div>` }); break;
       case "end": if (i.jobs || i.files || i.ms > 60000) out.push({ k: i.id, h: `<p class="end">${ended(i)}</p>` }); break;
       case "note": {
-        const piece = notePiece(i.id, i.note);
+        const piece = notePiece(i.id, i.note, false, i.note.k === "lead" ? k.leads[k.leads.findLastIndex((x) => x.at <= i.at) - 1] : undefined);
         if (i.note.k === "older") out.unshift(piece); else out.push(piece);
         break;
       }

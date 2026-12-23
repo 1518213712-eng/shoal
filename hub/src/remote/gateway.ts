@@ -83,7 +83,7 @@ export function gateway(
   function accept(ws: WebSocket) {
     let channel: Channel | undefined;
     /** 握过手、还没收到它第一帧密文的：这时还不算连上。别人把录下的 Hello 重放一遍，到不了下一步。 */
-    let pending: { info: PhoneHello; device?: { id: string; key: Uint8Array } } | undefined;
+    let pending: { info: PhoneHello; scan?: Uint8Array; device?: { id: string; key: Uint8Array } } | undefined;
     const deadline = hooks.now() + 10000;
     const timer = setTimeout(() => ws.terminate(), 10000);
     let alive = true;
@@ -119,7 +119,9 @@ export function gateway(
       if (!channel) {
         const now = hooks.now();
         if (now >= deadline || data.length > 8192) return ws.terminate();
-        const raw = binary ? undefined : parse(data.toString()), dev = object(raw) && raw.d !== undefined ? String(raw.d) : undefined;
+        const raw = binary ? undefined : parse(data.toString());
+        const dev = object(raw) ? raw.d : undefined;
+        if (dev !== undefined && typeof dev !== "string") return ws.terminate();
         let psk = secret;
         if (dev !== undefined) {
           psk = /^[A-Za-z0-9_-]{8,24}$/.test(dev) ? hooks.device?.(dev) : undefined;
@@ -137,6 +139,12 @@ export function gateway(
           if (misses.push(now) > 20) { quiet = now + 60000; misses = []; hooks.stop(); }
           return;
         }
+        // 设备号随记住的手机握手公开。只凭编号不能在配对时删除别人的记录。
+        if (opened.body.was) {
+          const old = !dev && hooks.device?.(opened.body.was);
+          const proof = old && object(raw) && openHello(old, "phone", raw.previous);
+          if (!proof || proof.body !== opened.body.was || !timingSafeEqual(proof.key, opened.key)) delete opened.body.was;
+        }
         // ws 只在建连接时公开 maxPayload，握手后才放宽分片累计上限。
         const receiver = (ws as WebSocket & { _receiver: { _maxPayload: number } })._receiver;
         if (receiver?._maxPayload !== 8192) return ws.terminate();
@@ -152,12 +160,16 @@ export function gateway(
         }
         if (seen.size > 4096) seen.clear();
         seen.add(key);
-        pending = { info: opened.body, ...(dev !== undefined ? { device: { id: dev, key: psk } } : {}) };
+        pending = { info: opened.body, ...(dev !== undefined ? { device: { id: dev, key: psk } } : { scan: psk }) };
         return;
       }
       const frame = binary && data.length <= 256 * 1024 && channel.open(data);
       if (!frame || frame.kind !== FRAME.json) return ws.terminate();
+      const msg = parse(text(frame.body));
       if (pending) {
+        if (!phone(msg)) return ws.terminate();
+        // 等首帧期间可能已经关了配对或换了二维码。
+        if (hooks.now() >= deadline || (pending.scan && pending.scan !== secret)) return peer.end();
         const { info, device } = pending;
         pending = undefined;
         clearTimeout(timer);
@@ -169,7 +181,6 @@ export function gateway(
         hooks.connect(peer, info, device?.id);
       }
       if (!hooks.allowed(peer)) return;
-      const msg = parse(text(frame.body));
       if (phone(msg)) hooks.receive(msg);
     });
   }

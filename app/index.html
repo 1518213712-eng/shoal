@@ -47,7 +47,11 @@
 <section id="motion" hidden data-ta="动作说明" aria-label="动作说明"></section>
 <button type="button" id="quoteDraft" hidden></button>
 <div id="pop" class="glass" role="menu" hidden><div class="in"></div></div>
-<div id="find" hidden role="dialog" aria-modal="true" data-ta="搜索" aria-label="搜索"><div class="glass"><input id="fq" data-tp="搜索项目、对话、子任务" placeholder="搜索项目、对话、子任务" data-ta="搜索项目、对话、子任务" aria-label="搜索项目、对话、子任务" autocomplete="off"><div id="fl"></div></div></div>
+<div id="find" hidden role="dialog" aria-modal="true" data-ta="搜索" aria-label="搜索"><div class="glass">
+<label id="fh"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 11.500a4.500 4.500 0 1 0 0-9 4.500 4.500 0 0 0 0 9ZM10.500 10.500 14 14"/></svg><input id="fq" role="combobox" aria-expanded="true" aria-controls="fl" aria-autocomplete="list" data-tp="搜对话、搜说过的话，或者直接执行" placeholder="搜对话、搜说过的话，或者直接执行" data-ta="搜对话、搜说过的话，或者直接执行" aria-label="搜对话、搜说过的话，或者直接执行" autocomplete="off" spellcheck="false"><kbd>esc</kbd></label>
+<i id="fscan" aria-hidden="true"></i>
+<div id="fb"><div id="fl" role="listbox" data-ta="搜索" aria-label="搜索"></div><aside id="fp"></aside></div>
+<footer id="ff"><span></span><small role="status"></small></footer></div></div>
 <div id="toast" class="glass" role="status" hidden></div>
 <script src="/main.js"></script>
 <!--

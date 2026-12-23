@@ -62,7 +62,12 @@ export function closePop(back = false) {
 }
 /** 兜底：过渡被打断时也收得掉；还在动就再等等，不中途掐断。 */
 const sweep = () => { if (from) return; if ($("#pop").getAnimations().length) { timer = window.setTimeout(sweep, 300); return; } end(); };
-const end = () => { if (from) return; clearTimeout(timer); $("#pop").hidden = true; };
+const end = () => {
+  if (from) return;
+  clearTimeout(timer);
+  $("#pop").hidden = true;
+  $("#pop .in").replaceChildren();
+};
 
 function glideTo(el: Element | null | undefined, show = true) {
   const g = el?.parentElement?.closest("#pop .in, #fl")?.querySelector<HTMLElement>(".glide") ?? $("#pop .glide");
@@ -94,7 +99,7 @@ export function initPop() {
     if (slider && (e.key === "Home" || e.key === "End")) {
       e.preventDefault(); return setEffort(slider, e.key === "Home" ? 0 : top(slider));
     }
-    if (slider && /^Arrow(Left|Right|Up|Down)$/.test(e.key)) { e.preventDefault(); return setEffort(slider, Number(slider.getAttribute("aria-valuenow")) - 1 + (/Right|Up/.test(e.key) ? 1 : -1)); }
+    if (slider && /^Arrow(Left|Right|Up|Down)$/.test(e.key)) { e.preventDefault(); return setEffort(slider, position(slider) + (/Right|Up/.test(e.key) ? 1 : -1)); }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); list[(i + (e.key === "ArrowDown" ? 1 : -1) + list.length) % list.length]?.focus(); }
   });
   // 推理强度：按住拖，松手吸到最近的一档
@@ -102,25 +107,57 @@ export function initPop() {
     const s = (e.target as HTMLElement).closest<HTMLElement>(".effort");
     if (!s || !e.isPrimary || e.button !== 0) return;
     e.preventDefault(); s.focus({ preventScroll: true }); s.setPointerCapture(e.pointerId); s.classList.add("held");
-    const move = (ev: PointerEvent) => { if (ev.pointerId !== e.pointerId) return; const b = s.getBoundingClientRect(), pad = parseFloat(getComputedStyle(s).getPropertyValue("--pad")) || 16, k = Math.max(0, Math.min(top(s), ((ev.clientX - b.left - pad) / (b.width - 2 * pad)) * top(s))); s.style.setProperty("--k", String(k)); light(s, k); name(s, Math.round(k)); };
-    const initial = Number(s.style.getPropertyValue("--k"));
+    const initial = position(s), start = e.clientX;
+    const bounds = s.getBoundingClientRect();
+    const pad = parseFloat(getComputedStyle(s).getPropertyValue("--pad")) || 16;
+    const width = bounds.width - 2 * pad;
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== e.pointerId) return;
+      const x = ev.clientX - bounds.left - pad;
+      const k = Math.abs(ev.clientX - start) < 3 ? initial : nearest(x, width, top(s), isPlan(s));
+      preview(s, k);
+    };
     const up = (ev: PointerEvent) => {
       if (ev.pointerId !== e.pointerId) return;
-      s.removeEventListener("pointermove", move); s.removeEventListener("pointerup", up); s.removeEventListener("pointercancel", up);
-      s.removeEventListener("lostpointercapture", up); s.classList.remove("held");
-      if (ev.type === "pointerup") move(ev);
-      setEffort(s, ev.type === "pointerup" ? Math.round(Number(s.style.getPropertyValue("--k"))) : initial);
+      s.removeEventListener("pointermove", move);
+      for (const type of ["pointerup", "pointercancel", "lostpointercapture"] as const) s.removeEventListener(type, up);
+      s.classList.remove("held");
+      if (ev.type !== "pointerup") return preview(s, initial);
+      move(ev);
+      setEffort(s, position(s), initial);
     };
-    s.addEventListener("lostpointercapture", up);
-    move(e); s.addEventListener("pointermove", move); s.addEventListener("pointerup", up); s.addEventListener("pointercancel", up);
+    s.addEventListener("pointermove", move);
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"] as const) s.addEventListener(type, up);
   });
 }
-/** 有几档、每档叫什么，写在滑块自己身上：每个模型不一样。 */
+const isPlan = (s: HTMLElement) => s.dataset.planLane !== undefined;
 const names = (s: HTMLElement) => s.dataset.names!.split("|"), top = (s: HTMLElement) => names(s).length - 1;
-const light = (s: HTMLElement, k: number) => s.querySelectorAll("b").forEach((b, i) => b.classList.toggle("y", i <= (k / top(s)) * 32 + 0.01));
-const name = (s: HTMLElement, k: number) => { s.dataset.persistent = String(names(s)[k] === "Persistent"); document.querySelector<HTMLElement>("#efn")?.replaceChildren(names(s)[k]!); s.setAttribute("aria-valuenow", String(k + 1)); s.setAttribute("aria-valuetext", names(s)[k]!); };
-function setEffort(s: HTMLElement, k: number) {
+const position = (s: HTMLElement) => Number(s.style.getPropertyValue("--k"));
+
+function nearest(x: number, width: number, max: number, plan: boolean) {
+  const ratio = Math.min(1, Math.max(0, x / width));
+  if (!plan || max === 1) return Math.round(ratio * max);
+  // 和 effort.css 对齐，保留最左侧独立的一档。
+  const gap = Math.max(24, width * 1.35 / max);
+  if (x < gap / 2) return 0;
+  const concrete = Math.max(0, Math.min(1, (x - gap) / (width - gap)));
+  return 1 + Math.round(concrete * (max - 1));
+}
+function preview(s: HTMLElement, k: number) {
+  if (position(s) === k) return;
+  const label = names(s)[k]!, plan = isPlan(s);
+  s.style.setProperty("--k", String(k));
+  s.querySelectorAll("b").forEach((b, i) => b.classList.toggle("y", plan ? i < k : i <= (k / top(s)) * 32 + 0.01));
+  s.dataset.persistent = String(label === "Persistent");
+  (plan ? s.previousElementSibling?.firstChild : $("#efn")?.firstChild)?.replaceWith(label);
+  s.setAttribute("aria-valuenow", String(plan ? k : k + 1));
+  s.setAttribute("aria-valuetext", label);
+}
+function setEffort(s: HTMLElement, k: number, initial = position(s)) {
   k = Math.max(0, Math.min(top(s), k));
-  s.style.setProperty("--k", String(k)); light(s, k); name(s, k);
-  document.dispatchEvent(new CustomEvent("effort", { detail: s.dataset.planLane === undefined ? k : { value: k, lane: Number(s.dataset.planLane), index: Number(s.dataset.planIndex) } }));
+  if (k === initial) return;
+  preview(s, k);
+  document.dispatchEvent(new CustomEvent("effort", {
+    detail: !isPlan(s) ? k : { value: k, lane: Number(s.dataset.planLane), index: Number(s.dataset.planIndex) },
+  }));
 }

@@ -1,0 +1,5 @@
+/* 保留完整的消息节点，浏览器能连续选择、定位，滚动时只排版附近的正文。 */
+#talk > :is(.say, .me, .stepflow)[data-k]:not(.streaming, .flash) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 88px;
+}

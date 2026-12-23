@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
@@ -8,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
 import { buildAll } from "../build.mjs";
+import { CdpClient, dispatchTouch, evalIn, launchChrome, sleep, waitFor } from "./chrome.mjs";
 import {
   Channel,
   b64,
@@ -19,7 +19,6 @@ import {
   utf8,
 } from "../../shared/secure.ts";
 
-const CHROME_BIN = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const FRAME_JSON = 0;
 const FRAME_JPEG = 1;
 const CSP_HEADER =
@@ -29,119 +28,6 @@ const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..",
 const phoneDist = path.join(rootDir, "phone", "dist");
 const captureDir = path.join(rootDir, "shell", "capture");
 const shotsDir = path.join(rootDir, "phone", "shots");
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function waitFor(label, fn, timeoutMs = 15000, intervalMs = 100) {
-  const deadline = Date.now() + timeoutMs;
-  let lastErr;
-  while (Date.now() < deadline) {
-    try {
-      const val = await fn();
-      if (val) return val;
-    } catch (err) {
-      lastErr = err;
-    }
-    await sleep(intervalMs);
-  }
-  throw new Error(`等待超时: ${label}${lastErr ? ` (${lastErr.message})` : ""}`);
-}
-
-/** 极简 CDP 客户端：复用仓库已有的 ws，不引入额外依赖。 */
-class CdpClient {
-  constructor(wsUrl) {
-    this.wsUrl = wsUrl;
-    this.nextId = 1;
-    this.pending = new Map();
-    this.listeners = new Map();
-    this.ws = null;
-  }
-
-  async connect() {
-    this.ws = new WebSocket(this.wsUrl);
-    await new Promise((resolve, reject) => {
-      this.ws.once("open", resolve);
-      this.ws.once("error", reject);
-    });
-    this.ws.on("message", (buf) => {
-      const msg = JSON.parse(buf.toString());
-      if (msg.id) {
-        const p = this.pending.get(msg.id);
-        if (!p) return;
-        this.pending.delete(msg.id);
-        if (msg.error) p.reject(new Error(`CDP ${msg.error.message}`));
-        else p.resolve(msg.result);
-      } else if (msg.method) {
-        const key = `${msg.sessionId || ""}:${msg.method}`;
-        const list = this.listeners.get(key) || [];
-        for (const fn of list) fn(msg.params);
-      }
-    });
-  }
-
-  send(method, params = {}, sessionId) {
-    const id = this.nextId++;
-    const payload = sessionId ? { id, method, params, sessionId } : { id, method, params };
-    this.ws.send(JSON.stringify(payload));
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-    });
-  }
-
-  on(sessionId, method, fn) {
-    const key = `${sessionId || ""}:${method}`;
-    const list = this.listeners.get(key) || [];
-    list.push(fn);
-    this.listeners.set(key, list);
-  }
-
-  close() {
-    try {
-      this.ws?.close();
-    } catch {}
-  }
-}
-
-async function launchChrome(userDataDir) {
-  const proc = spawn(
-    CHROME_BIN,
-    [
-      "--headless=new",
-      "--remote-debugging-port=0",
-      `--user-data-dir=${userDataDir}`,
-      "--no-first-run",
-      "--no-default-browser-check",
-      "--disable-features=WebRtcHideLocalIpsWithMdns",
-      "--disable-background-timer-throttling",
-      "--disable-renderer-backgrounding",
-      "--autoplay-policy=no-user-gesture-required",
-      "--mute-audio",
-      "about:blank",
-    ],
-    { stdio: ["ignore", "pipe", "pipe"] },
-  );
-
-  const wsUrl = await new Promise((resolve, reject) => {
-    let buf = "";
-    const timer = setTimeout(() => reject(new Error("Chrome 启动超时")), 15000);
-    const onData = (chunk) => {
-      buf += chunk.toString();
-      const m = buf.match(/DevTools listening on (ws:\/\/[^\s]+)/);
-      if (m) {
-        clearTimeout(timer);
-        resolve(m[1]);
-      }
-    };
-    proc.stderr.on("data", onData);
-    proc.stdout.on("data", onData);
-    proc.once("exit", (code) => {
-      clearTimeout(timer);
-      reject(new Error(`Chrome 提前退出 (${code}): ${buf}`));
-    });
-  });
-
-  return { proc, wsUrl };
-}
 
 async function createFakeGateway() {
   const psk = newSecret();
@@ -164,6 +50,7 @@ async function createFakeGateway() {
     approved: false,
     blockRtc: false,
     forgetDevice: false,
+    giveKeep: false,
     rejectBeforeHandshake: false,
     displays: [],
     currentDisplay: "",
@@ -386,7 +273,7 @@ async function createFakeGateway() {
             startSessionForPhone(claiming);
           } else if (state.approved && helloBody?.token === state.token) {
             state.phoneReconnectWithToken++;
-            startSessionForPhone(false);
+            startSessionForPhone(state.giveKeep);
           } else if (state.approved) {
             startSessionForPhone(false);
           } else {
@@ -426,7 +313,7 @@ async function createFakeGateway() {
             state.homeRequests.push(msg);
             break;
           case "answer":
-            state.answers.push({ id: msg.id, ok: msg.ok });
+            state.answers.push({ id: msg.id, ok: msg.ok, ...(msg.picks ? { picks: msg.picks } : {}) });
             break;
           case "ping":
             sendPhoneJson({ t: "pong", at: msg.at });
@@ -450,7 +337,7 @@ async function createFakeGateway() {
     sendPhoneJpeg,
     approve() {
       state.approved = true;
-      startSessionForPhone(true);
+      startSessionForPhone(false);
     },
     sendHome() {
       const code = state.homeId + "." + b64(state.homeKey);
@@ -482,18 +369,6 @@ async function createFakeGateway() {
   };
 }
 
-async function evalIn(cdp, sid, expression) {
-  const res = await cdp.send(
-    "Runtime.evaluate",
-    { expression, returnByValue: true, awaitPromise: true },
-    sid,
-  );
-  if (res.exceptionDetails) {
-    throw new Error(`页面脚本报错: ${res.exceptionDetails.text}`);
-  }
-  return res.result?.value;
-}
-
 async function saveShot(cdp, sid, filename) {
   const { data } = await cdp.send("Page.captureScreenshot", { format: "png" }, sid);
   const full = path.join(shotsDir, filename);
@@ -501,23 +376,8 @@ async function saveShot(cdp, sid, filename) {
   return full;
 }
 
-async function dispatchTouch(cdp, sid, type, points) {
-  await cdp.send(
-    "Input.dispatchTouchEvent",
-    {
-      type,
-      touchPoints: points.map((p) => ({
-        id: p.id ?? 1,
-        x: Math.round(p.x),
-        y: Math.round(p.y),
-        radiusX: 12,
-        radiusY: 12,
-        force: 1,
-      })),
-    },
-    sid,
-  );
-}
+/** 正对着人的那张待确认卡片里的东西。 */
+const ask = (sel = "") => `document.querySelector('#ask-track > .ask-card[data-front="true"]:not([data-leaving]) ${sel}')`;
 
 async function main() {
   await buildAll();
@@ -606,7 +466,7 @@ async function main() {
     // 验证口令已从地址栏抹掉，且停在「等电脑前的人点允许」
     await waitFor("进入等待允许页", async () => {
       const txt = await evalIn(cdp, phoneSid, `document.getElementById("status-title")?.textContent`);
-      return txt === "等待电脑确认";
+      return txt === "等电脑上点「允许」";
     });
     const currentHash = await evalIn(cdp, phoneSid, `location.hash`);
     assert.equal(currentHash, "", "口令必须从地址栏抹掉");
@@ -663,12 +523,10 @@ async function main() {
       throw err;
     }
     await sleep(300);
-    const savedDeviceAfterOk = await evalIn(cdp, phoneSid, `localStorage.getItem("sp_remote_device")`);
-    assert.ok(savedDeviceAfterOk, "收到带 keep 的 ok 后应写入 localStorage");
-    assert.deepEqual(JSON.parse(savedDeviceAfterOk), gw.state.keep, "存进 localStorage 的设备信息应与 keep 一致");
+    assert.equal(await evalIn(cdp, phoneSid, `localStorage.getItem("sp_remote_device")`), null, "只允许这一次的，不记钥匙");
     assert.ok(await evalIn(cdp, phoneSid, `document.querySelector("#btn-home").hidden`));
     await saveShot(cdp, phoneSid, "02-live-direct.png");
-    console.log("PASS 3/15 批准后直连出画面，并已把 keep 记住到 localStorage");
+    console.log("PASS 3/15 批准后直连出画面，只允许一次的不记钥匙");
 
     // 4. 触控板手势：轻点、双击、单指滑动、长按 350ms 拖拽、双指右键、双指滚动、直接点
     const clearInputs = () => {
@@ -727,6 +585,19 @@ async function main() {
       const kinds = gw.state.inputs.map((x) => x.e.k);
       return kinds.includes("down") && kinds.includes("move") && kinds.includes("up");
     });
+
+    clearInputs();
+    await dispatchTouch(cdp, phoneSid, "touchStart", [{ id: 1, x: 150, y: 570 }]);
+    await sleep(410);
+    await dispatchTouch(cdp, phoneSid, "touchMove", [{ id: 1, x: 210, y: 600 }]);
+    await waitFor("开始拖动", () => gw.state.inputs.some(x => x.e.k === "down"));
+    await dispatchTouch(cdp, phoneSid, "touchCancel", []);
+    await waitFor("来电取消拖动要松手", () => gw.state.inputs.some(x => x.e.k === "up"));
+    clearInputs();
+    await dispatchTouch(cdp, phoneSid, "touchStart", [1,2,3].map(id => ({ id, x: 90 * id, y: 550 })));
+    await dispatchTouch(cdp, phoneSid, "touchEnd", []);
+    await sleep(150);
+    assert.equal(gw.state.inputs.length, 0, "第三指取消，不能点到电脑");
 
     // 4e 双指轻点 → 右键
     clearInputs();
@@ -879,11 +750,17 @@ async function main() {
         const el = document.getElementById("ime-input");
         el.value = "\\u200b你好鲨鱼池";
         el.dispatchEvent(new CompositionEvent("compositionend", { data: "你好鲨鱼池" }));
+        el.dispatchEvent(new InputEvent("input", { inputType: "insertLineBreak" }));
+        el.value = "你好鲨鱼池";
+        el.dispatchEvent(new InputEvent("input", { inputType: "insertFromComposition", data: "你好鲨鱼池" }));
       })()`,
     );
     await waitFor("中文选词文本到达", () =>
       gw.state.inputs.some((x) => x.e.k === "text" && x.e.s === "你好鲨鱼池"),
     );
+
+    await sleep(100);
+    assert.equal(gw.state.inputs.length, 1, "选词不多发回车或重复文字");
 
     // 模拟 iOS 删除占位符触发 Backspace 和回车 Enter
     clearInputs();
@@ -962,8 +839,8 @@ async function main() {
     await saveShot(cdp, phoneSid, "05-landscape.png");
     const look = `[document.getElementById("app").dataset.mode, document.getElementById("pad").hidden, getComputedStyle(document.getElementById("topbar")).display].join()`;
     assert.equal(await evalIn(cdp, phoneSid, look), "direct,true,none", "横屏只有触屏，没有顶栏");
-    const rail = `(() => { const s = document.getElementById("stage").getBoundingClientRect(); return ["btn-display", "btn-disconnect", "btn-quality", "btn-progress", "btn-kb"].every((id) => { const r = document.getElementById(id).getBoundingClientRect(); return r.width > 40 && r.height >= 44 && r.left >= s.right && r.bottom <= innerHeight; }); })()`;
-    assert.equal(await evalIn(cdp, phoneSid, rail), true, "切屏和断开在右边那列，不压画面");
+    const rail = `(() => { const s = document.getElementById("stage").getBoundingClientRect(); return ["btn-more", "btn-display", "btn-progress", "btn-kb"].every((id) => { const r = document.getElementById(id).getBoundingClientRect(); return r.width > 40 && r.height >= 44 && r.left >= s.right && r.bottom <= innerHeight; }); })()`;
+    assert.equal(await evalIn(cdp, phoneSid, rail), true, "按钮都在右边那列，不压画面");
     await cdp.send(
       "Emulation.setDeviceMetricsOverride",
       { width: 390, height: 844, deviceScaleFactor: 2, mobile: true },
@@ -972,27 +849,86 @@ async function main() {
     await sleep(150);
     assert.equal(await evalIn(cdp, phoneSid, look), "trackpad,false,block", "转回竖屏恢复触控板");
 
+    // 转屏后旧位置的点按不算，等卡片重新稳定。
+    await evalIn(cdp, phoneSid, `${ask(".ask-allow")}.click()`);
+    await sleep(850);
+    assert.equal(gw.state.answers.length, 0);
     // 点「允许一次」
-    await evalIn(cdp, phoneSid, `document.getElementById("btn-ask-allow").click()`);
+    await evalIn(cdp, phoneSid, `${ask(".ask-allow")}.click()`);
     await waitFor("收到允许回复", () =>
       gw.state.answers.some((a) => a.id === "ask-1" && a.ok === true),
     );
+
+    // 按着按钮时请求同号换内容，哪怕按到保护期过去再抬手，也不答新请求。
+    await sleep(900);
+    const change = title => gw.pushAsks([{id:"replace",who:"Codex",title}]);
+    change("first");
+    await waitFor("第一版",()=>evalIn(cdp,phoneSid,`${ask(".ask-title")}?.textContent==="first"`));
+    await sleep(850);
+    const atButton = await evalIn(cdp,phoneSid,`(()=>{const b=${ask(".ask-allow")}.getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2,id:1}})()`);
+    await dispatchTouch(cdp, phoneSid, "touchStart", [atButton]);
+    change("second");
+    await waitFor("第二版",()=>evalIn(cdp,phoneSid,`${ask(".ask-title")}?.textContent==="second"`));
+    await sleep(850);
+    await dispatchTouch(cdp, phoneSid, "touchEnd", []);
+    await sleep(150);
+    assert.ok(!gw.state.answers.some(a=>a.id==="replace"));
+    gw.pushAsks([]);
 
     // 长命令先核对，完整内容包含最后一项，双击不跨条目。
     await sleep(510);
     gw.pushAsks([{id:"full",who:"Codex",project:"壁纸生成",title:"检查输出",detail:"检查图片尺寸\n".repeat(50)+"--final"},
       {id:"disabled",who:"Claude",title:"长请求",desktopOnly:true}]);
-    await waitFor("等待完整内容按钮",()=>evalIn(cdp,phoneSid,'document.getElementById("btn-ask-allow").textContent==="先核对详情"'));
-    await evalIn(cdp,phoneSid,'document.getElementById("btn-ask-allow").click()');
-    const reviewed=await evalIn(cdp,phoneSid,'document.getElementById("ask-bar").dataset.expanded==="true" && document.getElementById("ask-detail").textContent.endsWith("--final")');
+    await waitFor("等待完整内容按钮",()=>evalIn(cdp,phoneSid,`${ask(".ask-allow")}.textContent==="先核对详情"`));
+    await evalIn(cdp,phoneSid,`${ask(".ask-allow")}.click()`);
+    const reviewed=await evalIn(cdp,phoneSid,`${ask()}.dataset.open==="true" && ${ask(".ask-detail")}.textContent.endsWith("--final")`);
     assert.ok(reviewed && !gw.state.answers.some(a=>a.id==="full"));
-    await sleep(350);
-    await evalIn(cdp,phoneSid,'document.getElementById("btn-ask-allow").click();document.getElementById("btn-ask-deny").click()');
+    await sleep(610);
+    await evalIn(cdp,phoneSid,`${ask(".ask-allow")}.click()`);
+    assert.ok(await evalIn(cdp,phoneSid,`${ask(".ask-body")}.scrollTop > 0`), "内容还没看全只能继续翻");
+    await evalIn(cdp,phoneSid,`${ask(".ask-body")}.scrollTop = 99999`);
+    await sleep(850);
+    await evalIn(cdp,phoneSid,`${ask(".ask-allow")}.click();${ask(".ask-deny")}?.click()`);
     await waitFor("只确认当前一项",()=>gw.state.answers.some(a=>a.id==="full"&&a.ok));
     assert.ok(!gw.state.answers.some(a=>a.id==="disabled"));
-    assert.ok(await evalIn(cdp,phoneSid,'document.getElementById("btn-ask-allow").disabled'));
+    assert.ok(await evalIn(cdp,phoneSid,`${ask(".ask-allow")}.disabled`));
     gw.pushAsks([]);
     console.log("PASS 长请求展开核对、连点保护和超长请求限制");
+
+    // 选择题：收起时不露选项，点开才列；单选点一下就是回答，多选先勾再确认
+    await sleep(510);
+    const byText = (sel, s) => `[...document.querySelectorAll(${JSON.stringify(sel)})].find((x) => x.offsetParent && x.textContent.includes(${JSON.stringify(s)}))`;
+    const options = [{ title: "首页最上面", why: "一打开就看到，当天的往下挪", best: true }, { title: "当天天气下面", why: "不动现在的布局" }, { title: "单独一页" }];
+    gw.pushAsks([{ id: "pick", who: "Claude", project: "天气小站", title: "七天的卡片放在哪儿？", question: true, desktopOnly: true, options }]);
+    await waitFor("选择题只露出看选项", () => evalIn(cdp, phoneSid, `${ask(".ask-allow")}.textContent === "看选项" && !${byText(".ask-option", "")} && ${ask(".ask-deny")}.hidden`));
+    await saveShot(cdp, phoneSid, "04-choice-folded.png");
+    await evalIn(cdp, phoneSid, `${ask(".ask-allow")}.click(); ${byText(".ask-option", "单独一页")}.click()`);
+    await sleep(560);
+    assert.ok(!gw.state.answers.some((a) => a.id === "pick"), "展开的同时点到的不算");
+    await saveShot(cdp, phoneSid, "04-choice-open.png");
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width: 844, height: 390, deviceScaleFactor: 2, mobile: true }, phoneSid);
+    await sleep(250);
+    await saveShot(cdp, phoneSid, "05-choice-landscape.png");
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }, phoneSid);
+    await sleep(560);
+    await evalIn(cdp, phoneSid, `${byText(".ask-option", "当天天气下面")}.click()`);
+    await waitFor("收到选的那一项", () => gw.state.answers.some((a) => a.id === "pick" && a.ok && a.picks?.join() === "当天天气下面"));
+    await sleep(510);
+    gw.pushAsks([{ id: "many", who: "Claude", title: "先上哪几样？", question: true, desktopOnly: true, multi: true, options }]);
+    await waitFor("多选题出现", () => evalIn(cdp, phoneSid, `${ask(".ask-allow")}.textContent === "看选项"`));
+    await evalIn(cdp, phoneSid, `${ask(".ask-allow")}.click()`);
+    await sleep(820);
+    assert.ok(await evalIn(cdp, phoneSid, `${ask(".ask-allow")}.disabled && ${ask(".ask-deny")}.textContent === "都不选"`));
+    await evalIn(cdp, phoneSid, `${byText(".ask-option", "首页最上面")}.click(); ${byText(".ask-option", "单独一页")}.click()`);
+    assert.equal(await evalIn(cdp, phoneSid, `${ask(".ask-allow")}.textContent`), "确认已选 2 项");
+    await saveShot(cdp, phoneSid, "04-choice-multi.png");
+    await evalIn(cdp, phoneSid, `${ask(".ask-allow")}.click()`);
+    await waitFor("收到选的两项", () => gw.state.answers.some((a) => a.id === "many" && a.ok && a.picks?.join() === "首页最上面,单独一页"));
+    await sleep(510);
+    gw.pushAsks([{ id: "own", who: "Claude", title: "这个页面叫什么名字？", question: true, desktopOnly: true }]);
+    await waitFor("没有选项的回电脑上答", () => evalIn(cdp, phoneSid, `${ask(".ask-allow")}.textContent === "在电脑上回答" && ${ask(".ask-allow")}.disabled && ${ask(".ask-deny")}.hidden`));
+    gw.pushAsks([]);
+    console.log("PASS 选择题：收起不露选项、单选、多选、要自己写的回电脑上答");
 
     // 切到第二块屏幕
     await evalIn(cdp, phoneSid, `document.getElementById("btn-display").click()`);
@@ -1007,12 +943,15 @@ async function main() {
 
     // 7. 断线自动重连（带 token 直接接上，不再等允许）
     const prevTokenReconnect = gw.state.phoneReconnectWithToken;
+    gw.state.giveKeep = true;
+    await evalIn(cdp, phoneSid, `document.getElementById("btn-progress").click()`);
+    await sleep(450);
     gw.dropPhone();
     await waitFor("进入重连提示状态", () =>
       evalIn(
         cdp,
         phoneSid,
-        `document.getElementById("status-title")?.textContent === "连接已断开，正在重连"`,
+        `[document.getElementById("turn-hint"), document.getElementById("status-title")].some((el) => el.textContent === "断了，正在重连")`,
       ),
     );
     await saveShot(cdp, phoneSid, "07-reconnecting.png");
@@ -1028,7 +967,13 @@ async function main() {
         })()`,
       );
     });
-    console.log("PASS 7/15 断线后携带 token 自动重连并恢复画面");
+    const savedDeviceAfterOk = await evalIn(cdp, phoneSid, `localStorage.getItem("sp_remote_device")`);
+    assert.ok(savedDeviceAfterOk, "收到带 keep 的 ok 后应写入 localStorage");
+    assert.deepEqual(JSON.parse(savedDeviceAfterOk), gw.state.keep, "存进 localStorage 的设备信息应与 keep 一致");
+    assert.ok(await evalIn(cdp, phoneSid, `document.getElementById("progress-layer").dataset.open === "true"`), "断一下网，进度面板不该被关掉");
+    await evalIn(cdp, phoneSid, `document.getElementById("btn-progress-close").click()`);
+    await sleep(450);
+    console.log("PASS 7/15 断线后携带 token 自动重连并恢复画面，电脑给了钥匙就记住");
 
     // 8. 屏蔽 WebRTC，验证中转首帧和累计回执。
     const relayT0 = performance.now();
@@ -1038,6 +983,7 @@ async function main() {
     clearInputs();
     gw.dropPhone();
 
+    const helloBefore8 = gw.state.deviceHellos.length;
     await waitFor(
       "强制中转出画面并回传 ack",
       async () => {
@@ -1057,6 +1003,7 @@ async function main() {
       18000,
     );
 
+    assert.ok(gw.state.deviceHellos.length > helloBefore8, "拿到钥匙以后断线，用钥匙重连，不再用作废的口令");
     // 在中转模式下再轻点一次，验证输入改走 WebSocket 密文通路
     console.log("METRIC reconnectToFirstAckMs="+Math.round(gw.state.firstAck-relayT0));
     await dispatchTouch(cdp, phoneSid, "touchStart", [{ id: 1, x: 195, y: 550 }]);
@@ -1116,6 +1063,7 @@ async function main() {
     const previousConnections = gw.state.phoneConnections;
     await evalIn(cdp,phoneSid,'window.dispatchEvent(new Event("pagehide"));window.dispatchEvent(new Event("pagehide"))');
     await waitFor("后台只暂停一次",()=>gw.state.rests===1,3000);
+    assert.ok(await evalIn(cdp,phoneSid,'!document.getElementById("hold-canvas").hidden && document.getElementById("hold-canvas").width>0 && document.getElementById("status-layer").hidden'), "切到后台时留住最后一帧，回来不黑屏");
     gw.state.pauseFrames = false;
     await evalIn(cdp,phoneSid,'window.dispatchEvent(new Event("pageshow"))');
     await waitFor("回前台后中转至少连续出三帧",()=>gw.state.acks.at(-1)>=previousSerial+3,9000);
@@ -1250,7 +1198,7 @@ async function main() {
         `(() => {
           const title = document.getElementById("status-title")?.textContent || "";
           const desc = document.getElementById("status-desc")?.textContent || "";
-          return title === "电脑已移除此手机" && desc.includes("重新生成二维码");
+          return title === "电脑不认这部手机了" && desc.includes("重新扫一次码");
         })()`,
       ),
     );
@@ -1259,11 +1207,13 @@ async function main() {
       phoneSid,
       `({
         dev: localStorage.getItem("sp_remote_device"),
-        btnHidden: document.getElementById("btn-status-action").hidden,
+        btnText: document.getElementById("btn-status-action").textContent,
       })`,
     );
     assert.equal(forgottenState.dev, null, "收到 forgotten 后必须删除 localStorage 里的设备");
-    assert.equal(forgottenState.btnHidden, true, "forgotten 状态不应提供重连按钮");
+    assert.equal(forgottenState.btnText, "看怎么重新扫码", "forgotten 状态不提供重连，只说怎么重新扫");
+    await evalIn(cdp, phoneSid, `document.getElementById("btn-status-action").click()`);
+    assert.ok(await evalIn(cdp, phoneSid, `!document.getElementById("rescan-steps").hidden && document.getElementById("btn-status-action").hidden`));
     assert.equal(gw.state.forgottenReplyCount, 1);
     await saveShot(cdp, phoneSid, "11-forgotten.png");
     await sleep(1500);

@@ -1,5 +1,5 @@
 // 试界面：假账号、假引擎，数据是编的，全在临时目录里。不碰真的登录，不花额度。
-// tsx tools/try/stage.ts [端口]   打开 http://127.0.0.1:<端口>/?demo#key=<40 个 s>
+// tsx tools/try/stage.ts [端口] [--fresh] [--en] [--long]   打开 http://127.0.0.1:<端口>/?demo#key=<40 个 s>
 import { randomUUID } from "node:crypto";
 import http from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
@@ -10,6 +10,7 @@ import type { Effort, Item, Job, Lang, Lane, Lead, Mark, Member, Model, Project,
 import { serve } from "../../hub/src/server";
 import { setLang, t } from "../../shared/i18n";
 import type { Calls, Harness } from "../../product/contract";
+import { mark as trace, type Trail } from "../../product/trail";
 import { Queue } from "../../hub/src/setup/queue";
 import { SetupError } from "../../hub/src/setup/app-install";
 import { channel, needCli } from "../../hub/src/accounts/api";
@@ -56,7 +57,7 @@ const EN_DEMO: Record<string, string> = {
   "量一遍每个图标的留白": "Measure the spacing around every icon", "对着设计稿看一遍": "Compare it with the design file",
   "找轻一点的地图库": "Find a lighter map library", "加重试和超时": "Add retries and a timeout",
   "分析首屏打包体积与代码拆分": "Analyze the initial bundle and code splitting", "排查预报接口首屏瀑布流耗时": "Trace the forecast request waterfall on first load",
-  "检查字体加载": "Check font loading", "检查图片缓存": "Check image caching", "分析脚本依赖": "Analyze script dependencies",
+  "已检查": "Done", "检查字体加载": "Check font loading", "检查图片缓存": "Check image caching", "分析脚本依赖": "Analyze script dependencies",
   "核对资源压缩": "Check resource compression", "检查预加载": "Check preloading",
   "核对降水概率与时区参数": "Check precipitation probability and timezone parameters", "梳理七天预报重构方案": "Outline the seven-day forecast refactor",
   "确定网格断点与卡片结构": "Set the grid breakpoint and card structure", "对比构建产物与请求时序": "Compare build output with request timing",
@@ -163,7 +164,7 @@ const E5: Effort[] = ["low", "medium", "high", "xhigh", "max"], E4: Effort[] = [
 const mod = (id: string, name: string, efforts?: Effort[], ctx = 200000): Model => ({ id, name, ctx, ...(efforts ? { efforts } : {}) });
 const sub = (id: Member["harness"], name: string, plan: string, models: Model[], more: Partial<Member> = {}): Member => ({ id, kind: "sub", base: id, name, plan, harness: id, models, state: "ready", ...more });
 const members: Member[] = [
-  sub("claude", "Claude", "Max", [{...mod("claude-opus-5-5", "Opus 5.5", E5),fast:"fast"}, mod("claude-sonnet-5-5", "Sonnet 5.5", E5), mod("claude-haiku-5-5", "Haiku 5.5"), {...mod("claude-fable-5-2", "Fable 5.2", E5),fast:"fast"}], { wins: [{ name: "5h", left: 62, reset: NOW + 2.4 * H }, { name: "week", left: 41, reset: NOW + 3 * D }] }),
+  sub("claude", "Claude", "Max", [{...mod("claude-opus-5-5", "Opus 5.5", E5),fast:"fast"}, mod("claude-sonnet-5-5", "Sonnet 5.5", E5), mod("claude-haiku-5-5", "Haiku 5.5", E5), {...mod("claude-fable-5-2", "Fable 5.2", E5),fast:"fast"}], { wins: [{ name: "5h", left: 62, reset: NOW + 2.4 * H }, { name: "week", left: 41, reset: NOW + 3 * D }] }),
   sub("codex", "Codex", "ChatGPT Pro", [{...mod("gpt-6.3-astra", "GPT-6.3 Astra", ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"], 400000),fast:"fast"}, mod("gpt-6.1-sol", "GPT-6.1 Sol", E4, 400000)], { wins: [{ name: "5h", left: 88, reset: NOW + 4 * H }, { name: "week", left: 73, reset: NOW + 5 * D }] }),
   sub("gemini", "Antigravity", "Google AI Pro", [mod("gemini-4-neon", "Gemini 4 Neon", E3, 1000000), mod("gemini-4-argon", "Gemini 4 Argon", E3, 1000000)], { base: "antigravity", wins: [{ name: "5h", left: 95, reset: NOW + 3 * H }], note: "项目里的文件它会直接改，不来问" }),
   sub("grok", "Grok", "SuperGrok", [mod("grok-4.7", "Grok 4.7", E3, 256000)], { wins: [{ name: "2h", left: 100, reset: NOW + 1.2 * H }, { name: "week", left: 8, reset: NOW + 4 * D }] }),
@@ -178,7 +179,7 @@ const members: Member[] = [
   { id: "api-xai", kind: "api", base: "xai", name: "xAI", plan: "xAI", harness: "opencode", models: [mod("grok-4.7", "Grok 4.7")], state: "ready", quota: { via: "web", need: true, page: "https://console.x.ai" } },
   { id: "api-zhipu", kind: "api", base: "zhipu", name: "智谱", plan: "智谱", harness: "opencode", models: [mod("glm-5.1", "GLM 5.1")], state: "ready", quota: { page: "https://open.bigmodel.cn/usercenter/finance" } },
   { id: "api-gateway", kind: "api", base: "custom", name: "公司网关", plan: "gateway.example.com", harness: "opencode", models: [mod("team-chat", "team-chat")], state: "ready", quota: { none: true } },
-  { id: "ag-copywrit", kind: "agent", base: "claude", name: "改文案的", harness: "claude", models: [mod("claude-haiku-5-5", "Haiku 5.5")], state: "ready", agent: { of: "claude", model: "claude-haiku-5-5", effort: "medium", job: "只改界面上的字：短、准、像人说的话，不改代码逻辑", call: true } },
+  { id: "ag-copywrit", kind: "agent", base: "claude", name: "改文案的", harness: "claude", models: [mod("claude-haiku-5-5", "Haiku 5.5", E5)], state: "ready", agent: { of: "claude", model: "claude-haiku-5-5", effort: "medium", job: "只改界面上的字：短、准、像人说的话，不改代码逻辑", call: true } },
 ];
 // --fresh 只保留订阅账号，避免新手引导被演示历史、接口和技能占满。
 if (fresh) {
@@ -341,6 +342,7 @@ function talk(p: Project, x: T): Talk {
     const num = j.ses ?? 1; let s = ses.find((y) => y.who === j.who && y.n === num);
     if (!s) ses.push((s = { id: id("s"), who: j.who, n: num, model: j.model ?? firstModel(j.who), effort: j.effort ?? "medium", used: 24000 + Math.random() * 60000, cap: 170000, at: end }));
     const job: Job = { id: id("j"), ses: s.id, who: j.who, lane: "build", title: j.title, state: "done", task: `${j.title}。\n只改 src 里相关的文件，做完跑一遍测试。`, result: j.result ?? "做完了，测试都过。", steps: j.steps ?? 9, files: ["src/home/WeekCard.tsx"], from: at + j.a * x.mins * MIN, to: at + j.b * x.mins * MIN, tokens: tok(40), ...(j.cut ? { cut: j.cut } : {}), ...(j.pair ? { pair: j.pair } : {}) };
+    job.trail = lively(job.to! - job.from, n);
     const line: Item[] = [{ id: id("i"), at: job.from, t: "say", text: job.task, by: leadAt(job.from) }, { id: id("i"), at: job.from + 2000, t: "steps", list: STEPS.slice(0, 6).map(([verb, what], i): Step => ({ id: `${i}`, at: job.from + i * 9000, verb, what, ok: true, ...(verb === "run" ? { out: "Tests  6 passed (6)" } : {}) })) }, j.cut ? { id: id("i"), at: job.to!, t: "cut", why: j.cut, text: "" } : { id: id("i"), at: job.to!, t: "say", text: job.result! }];
     save(`threads/${s.id}.json`, [...(fs.existsSync(path.join(home, `threads/${s.id}.json`)) ? JSON.parse(fs.readFileSync(path.join(home, `threads/${s.id}.json`), "utf8")) : []), ...line]); return job;
   });
@@ -362,6 +364,16 @@ const proj = (name: string, dir: string, boss: string, desc: string, more: Parti
 const projects: Project[] = [];
 // 演示用「正在跑」覆盖层：磁盘上存成 done 防止后台启动时标成应用退出，经代理转发给界面时还原为 work。
 const liveOverlay = new Map<string, Set<string>>();
+const beating: { sid: string; job: Job; until: number }[] = [];
+/** 编一段动静：一阵忙一阵停，每件的节奏不一样，长的活停得也长。 */
+function lively(ms: number, seed: number): Trail | undefined {
+  const all = ms / 1000, big = Math.max(1, all / 110); let t: Trail | undefined;
+  for (let i = 0, s = 0; s < all; i++) {
+    for (const end = s + (3 + ((seed * 7 + i * 13) % 17)) * big; s < Math.min(end, all); s += 1) t = trace(t, s * 1000);
+    s += ((seed * 5 + i * 11) % 12) * big;
+  }
+  return trace(t, ms - 1);
+}
 if (!empty && !fresh) {
   const a = proj("天气小站", "weather", "claude", "给自己看的天气网页，首页要一眼看懂", { pinned: true }), b = proj("GEO 内容", "geo", "codex", "每周三篇，写给搜索引擎和 AI 看的文章"), c = proj("读书笔记", "notes", "gemini", ""), d = proj("旧官网", "old-site", "claude", "已经下线", { quiet: true });
   for (let i = 0; i < 20; i++) { a.spend[day(i)] = Math.round(90000 + Math.abs(Math.sin(i * 1.7)) * 420000); if (i % 2) b.spend[day(i)] = Math.round(40000 + Math.abs(Math.cos(i)) * 160000); }
@@ -470,7 +482,9 @@ if (!empty && !fresh) {
         const n = sessions.filter((s) => s.who === who).length + 1;
         const session: Ses = { ...s1, id: id("s"), who, model, effort, n };
         const title = ["检查字体加载", "检查图片缓存", "分析脚本依赖", "核对资源压缩", "检查预加载"][n - 1];
-        const job: Job = { ...j1, id: id("j"), ses: session.id, who, title, task: title, result: "已检查", to: NOW - 10000 };
+        // 错开开工、长短不一，卡片上才看得出谁先谁后、谁做得久
+        const m = jobs.length, start = NOW - 95000 + (m % 5) * 4200, stop = Math.min(NOW - 4000, start + 14000 + ((m * 17) % 11) * 6100);
+        const job: Job = { ...j1, id: id("j"), ses: session.id, who, title, task: title, result: "已检查", from: start, to: stop, trail: lively(stop - start, m) };
         sessions.push(session); jobs.push(job);
         save(`threads/${session.id}.json`, [{ id: id("i"), at: job.from, t: "say", text: title, by: "claude" }, { id: id("i"), at: job.to, t: "say", text: job.result }]);
       }
@@ -498,6 +512,8 @@ if (!empty && !fresh) {
     save(`talks/${tid}.json`, { talk: tObj, back: { boss: { who: "claude", model: tObj.model, id: randomUUID() }, ses: {}, queue: [], inbox: [], round: NOW - 110000 } });
     save(`threads/${tid}.json`, items);
     liveOverlay.set(tid, new Set([j1.id, j2.id]));
+    // 一个一直有动静，一个中途没了声音
+    j1.trail = lively(95000, 3); j2.trail = lively(38000, 5); beating.push({ sid: s1.id, job: j1, until: Infinity }, { sid: s2.id, job: j2, until: 0 });
   }
   talk(a, { title: "预报接口换一家", at: 2 * D, mins: 36, ask: "预报表总是超时，能不能换一家接口", say: "换好了：接口改成另一家，失败时退回原来的数据，缓存加上了。", jobs: [{ who: "codex", title: "查新接口的限流和字段", a: 0.05, b: 0.42, effort: "high" }, { who: "gemini", title: "对比三家天气接口", a: 0.08, b: 0.38, effort: "medium" }, { who: "claude", title: "重写预报请求和缓存", a: 0.52, b: 0.92, model: "claude-sonnet-5-5", effort: "high" }], marks: [{ at: 0.44, kind: "say", who: "me", text: "失败的时候先退回原来的数据" }] });
   talk(a, { title: "为什么不用网格自动排", at: 2.6 * D, mins: 6, from: base.id, ask: "为什么没用 grid 的 auto-fit", say: "auto-fit 在 700 到 900 之间会掉成两列半，当天那块就不居中了。" });
@@ -506,6 +522,8 @@ if (!empty && !fresh) {
   talk(a, { title: "天气图标对不齐", at: 30 * H, mins: 16, boss: "codex", effort: "xhigh", ask: "晴天和多云两个图标高低不一样", say: "两个图标的基线统一了，都按 24 的画布居中。", jobs: [{ who: "claude", title: "量一遍每个图标的留白", a: 0.1, b: 0.5, model: "claude-haiku-5-5", effort: "low" }, { who: "gemini", title: "对着设计稿看一遍", a: 0.15, b: 0.7 }] });
   talk(a, { title: "试着加地图", at: 8 * D, mins: 30, gone: "archived", ask: "加个雷达图", say: "做出来了，但是太重，先没合进去。", jobs: [{ who: "gemini", title: "找轻一点的地图库", a: 0.1, b: 0.5 }] });
   talk(b, { title: "本周三篇选题", at: 5 * H, mins: 25, ask: "这周写什么", say: "三个选题都列好了，放在 docs/topics.md。", jobs: [{ who: "gemini", title: "查最近一周在搜什么", a: 0.1, b: 0.6 }, { who: "grok", title: "看社区在聊什么", a: 0.1, b: 0.5 }] });
+  // --long：600 多条消息的长对话，看屏外不排版时的搜索定位、跟到末尾和更早的消息
+  if (process.argv.includes("--long")) talk(a, { title: "一段很长的对话", at: 12 * D, mins: 5, ask: "从头梳理一遍天气站", say: "好，一件一件来。", more: Array.from({ length: 200 }, (_, i) => ({ at: 20, text: `第 ${i + 1} 问`, reply: `第 ${i + 1} 答。${i % 7 === 3 ? `\n\n\`\`\`ts\n${"const day = forecast[0];\n".repeat(3 + (i % 9))}\`\`\`` : ""}${"\n\n这一段说得长一些，好让每条的高度不一样。".repeat(i % 5)}` })) });
   const cwd = a.path, dir = path.join(home, ".claude/projects/weather"), sessions = path.join(home, ".codex/sessions");
   const grok = path.join(home, ".grok/sessions/weather", randomUUID());
   for (const folder of [dir, sessions, grok]) fs.mkdirSync(folder, { recursive: true });
@@ -883,9 +901,22 @@ front.on("upgrade", (q, sock, head) => wss.handleUpgrade(q, sock, head, (ws) => 
       ...k,
       state: "work",
       rounds: k.rounds.map((r, i) => (i === k.rounds.length - 1 ? { from: r.from } : r)),
-      jobs: k.jobs.map((j) => (liveJobs.has(j.id) ? { ...j, state: "work" as const, to: undefined } : j)),
+      jobs: k.jobs.map((j) => (liveJobs.has(j.id) ? { ...j, state: "work" as const, to: undefined, trail: beating.find((b) => b.job.id === j.id)?.job.trail ?? j.trail } : j)),
     };
   };
+  // 在跑的那几件隔一两秒做一步，航迹和信号才看得出是活的
+  const BEATS: [Verb, string][] = [["read", "src/main.ts"], ["run", "npm run build -- --analyze"], ["search", "import(\"./chart\")"], ["read", "src/ui/chart.ts"], ["edit", "vite.config.ts"], ["run", "ls -lh dist/assets"], ["read", "dist/stats.json"]];
+  let turn = 0;
+  const pulse = setInterval(() => {
+    const now = Date.now(), at = BEATS[turn++ % BEATS.length]!;
+    for (const b of beating) if (now - NOW < b.until && ws.readyState === ws.OPEN) {
+      const item = `beat-${turn}`, step: Step = { id: item, at: now, verb: at[0], what: at[1] };
+      b.job.trail = trace(b.job.trail, now - b.job.from);
+      ws.send(JSON.stringify({ t: "item", thread: b.sid, item: { id: item, at: now, t: "steps", list: [step] } }));
+      setTimeout(() => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ t: "step", thread: b.sid, id: item, step: { ...step, ok: true } })); }, 700);
+    }
+  }, 1900);
+  ws.on("close", () => clearInterval(pulse));
   const thinking = new Set<string>();
   up.on("message", (d) => {
     const p = JSON.parse(String(d)) as { t: string; item?: Item; step?: Step; thread?: string; id?: string; talk?: Talk; state?: { settings: object; syncs?: Sync[]; talks?: Talk[] }; settings?: object };
@@ -914,4 +945,6 @@ front.on("upgrade", (q, sock, head) => wss.handleUpgrade(q, sock, head, (ws) => 
 await new Promise<void>((r) => front.listen(port, "127.0.0.1", r));
 const h = { port, close: async () => { for (const c of sockets) c.terminate(); front.closeAllConnections(); await new Promise((r) => front.close(r)); await real.close(); } };
 console.log(`http://127.0.0.1:${h.port}/?demo#key=${key}\n${home}`);
-process.on("SIGINT", () => void h.close().then(() => process.exit(0))).on("SIGTERM", () => void h.close().then(() => process.exit(0)));
+// 数据是编的，停下来就不留
+const quit = () => void h.close().then(() => { for (const d of [home, work]) fs.rmSync(d, { recursive: true, force: true }); process.exit(0); });
+process.on("SIGINT", quit).on("SIGTERM", quit);

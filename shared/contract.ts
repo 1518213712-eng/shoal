@@ -4,6 +4,7 @@
 // 「线」（thread）是一串能看的内容：主对话一条，每个子 agent 对话一条。线的 id 就是 Talk.id 或 Ses.id。
 import type { FileInfo } from "./files";
 import type { RemoteState } from "./remote";
+import type { Water } from "./waters";
 
 export type Lang = "zh" | "en";
 /** 动手前问不问：每次都问 / 改文件不问 / 只出方案 / 都不问。 */
@@ -269,6 +270,8 @@ export interface Settings {
    * 内置字体在 app/fonts/，都是可以随应用分发的开源或免费商用字体。
    */
   font?: "serif" | "sans" | "system";
+  /** 水色，见 waters.ts。没写当 tide（跟着时间走）。 */
+  water?: Water;
   /**
    * 把分工表写进各家的全局规则（Claude 的 ~/.claude/CLAUDE.md、Codex 的 ~/.codex/AGENTS.md……）：用户在终端、桌面应用里派活时也按群游的分工表来（2026-12-18 用户要的）。
    * 只写一小段带标记的话，分工表一改就跟着改；关掉就把那一段删掉，文件别的内容一个字不动。没写当关着。

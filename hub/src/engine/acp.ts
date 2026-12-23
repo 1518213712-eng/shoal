@@ -9,7 +9,7 @@ import path from "node:path";
 import type { Effort, Mode } from "../../../product/contract";
 import { t } from "../../../shared/i18n";
 import type { Bridge } from "./bridge";
-import { start, type Proc } from "./proc";
+import { processFailure, start, type Proc } from "./proc";
 import { broke, card, cardOf, clip, fileOf, readFileOf, firstLine, inside, isObj, kindOf, minus, num, plus as added, reason, sanitize, showPath, stepOf, str } from "./text";
 import { none, plus, split, type AskAns, type AskReq, type Plug, type Run, type RunEnd, type RunOpts } from "./types";
 
@@ -96,7 +96,8 @@ export function runAcp(o: RunOpts, plug: Plug, bridge: Pick<Bridge, "own">, flav
   const { on, cwd } = o, waiting = new Map<number, { ok(v: any): void; no(e: Error): void }>(), open = new Set<string>(), began = new Set<string>(), kept = new Map<string, Json>();
   let id = 0, /** 最后一次动手之后说的话。 */ last = "", session = "", replay = 0, speaking = "", stopped = false, over = false, retell = "", used = none(), forced = false, p: Proc, finish!: (e: RunEnd) => void;
   const done = new Promise<RunEnd>((r) => (finish = r));
-  const end = (e: RunEnd) => { if (over) return; over = true; for (const x of open) on.stepEnd(x, false, ""); plug.close(); p.kill(); finish(stopped ? { ok: false, stopped: true, why: "you" } : e); };
+  let stopTimer: NodeJS.Timeout | undefined;
+  const end = (e: RunEnd) => { if (over) return; over = true; clearTimeout(stopTimer); for (const x of open) on.stepEnd(x, false, ""); plug.close(); p.kill(); finish(stopped ? { ok: false, stopped: true, why: "you" } : e); };
   const fail = (raw: string, code: number | null = 1) => { const r = reason(o.name, o.launch.lastError?.() ?? raw, code); end({ ok: false, why: r.why, error: r.text }); };
   const call = (method: string, params: object, load = false) => new Promise<any>((ok, no) => { waiting.set(++id, { ok, no }); if (load) replay = id; p.send({ jsonrpc: "2.0", id, method, params }); });
   const pause = () => { if (speaking) { speaking = ""; on.pause(); } };
@@ -178,7 +179,12 @@ export function runAcp(o: RunOpts, plug: Plug, bridge: Pick<Bridge, "own">, flav
       else if (m.method === "session/request_permission") void permission(isObj(m.params) ? m.params : {}).then((x) => p.send({ jsonrpc: "2.0", id: m.id, result: { outcome: x ? { outcome: "selected", optionId: x } : { outcome: "cancelled" } } }));
       else if (m.id !== undefined) void extra(String(m.method), isObj(m.params) ? m.params : {}).then((r) => p.send(r === undefined ? { jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "not supported" } } : { jsonrpc: "2.0", id: m.id, result: r }));
     },
-    close: (code, err) => { for (const w of waiting.values()) w.no(new Error(err ?? p.stderr())); fail(err ?? p.stderr(), code); },
+    close: (code, err, signal) => {
+      if (over) return;
+      for (const w of waiting.values()) w.no(new Error("closed"));
+      waiting.clear();
+      end(processFailure(o.name, code, signal, p.stderr(), o.launch.lastError?.() || err));
+    },
   });
 
   const setMode = (value: string) => call("session/set_mode", { sessionId: session, modeId: value });
@@ -235,6 +241,6 @@ export function runAcp(o: RunOpts, plug: Plug, bridge: Pick<Bridge, "own">, flav
   return {
     done,
     say: () => false,
-    stop() { stopped = true; if (session) p.send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: session } }); setTimeout(() => end({ ok: false }), session ? 1500 : 0); },
+    stop() { if (over || stopped) return; stopped = true; if (session) p.send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: session } }); stopTimer = setTimeout(() => end({ ok: false }), session ? 1500 : 0); },
   };
 }

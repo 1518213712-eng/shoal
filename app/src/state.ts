@@ -8,7 +8,8 @@ export type Status = "idle" | "think" | "work" | "wait" | "visit" | "done" | "fa
 /** 池子里这会儿游着的一条。id 是鲨鱼的名字，sub 是它手上那件活，n 是做了几步。 */
 export interface Run { id: string; by?: string; sub?: string; status: Status; now: string; n: number; called?: boolean; wait?: string; /** 停着等额度。 */ hold?: boolean }
 export type Page = "" | "memo" | "table" | "skills" | "settings" | "quota" | "pair";
-export interface Pick { model: string; effort: Effort; fast?: boolean }
+/** ultracode 只跟着这一段对话，不进 picks：换一段要重新开，和 Claude Code 自己的「仅本次会话」一致。 */
+export interface Pick { model: string; effort: Effort; fast?: boolean; ultracode?: boolean }
 
 const KEEP = "shark-ui";
 export type ThemeMode = "dark" | "light" | "auto";
@@ -73,7 +74,7 @@ export const steps = (id: string): Effort[] => selectableEfforts(id, pickOf(id).
 export const ownPick = () => {
   const k = talk();
   if (S.to !== "same" || !k || k.mode !== S.who || (k.mode === "solo" && k.boss !== S.solo)) return S.next;
-  return S.own?.talk === k.id ? S.own : { who: k.boss, pick: { model: k.model, effort: k.effort, fast: k.fast } };
+  return S.own?.talk === k.id ? S.own : { who: k.boss, pick: { model: k.model, effort: k.effort, fast: k.fast, ultracode: k.ultracode } };
 };
 export function pickOf(id: string): Pick {
   const current = ownPick(), saved = S.picks[id];
@@ -83,7 +84,7 @@ export function pickOf(id: string): Pick {
     return { model, effort: can?.find(e => e === "medium") ?? can?.find(e => !codexOnly(e)) ?? "medium" };
   const regular = can?.filter(e => !codexOnly(e));
   const effort = !can?.length || can.includes(want) ? want : regular?.filter(e => EFFORTS.indexOf(e) <= EFFORTS.indexOf(want)).at(-1) ?? regular?.[0] ?? "medium";
-  return { model, effort, ...(was?.model === model && was.fast !== undefined ? { fast: was.fast } : {}) };
+  return { model, effort, ...(was?.model === model && was.fast !== undefined ? { fast: was.fast } : {}), ...(was?.model === model && was.ultracode ? { ultracode: true } : {}) };
 }
 /** 排进了分工表的。 */
 export const listed = () => members().filter((id) => TABLE.some((l) => [...l.team, ...l.spare].some((s) => s.who === id)));

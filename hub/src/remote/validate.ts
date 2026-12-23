@@ -112,7 +112,12 @@ export function phone(v: unknown): v is PhoneMsg {
     case "watch":
       return only(v, "t", "talk") && (v.talk === null || (str(v.talk, 256) && v.talk.length > 0));
     case "answer":
-      return only(v, "t", "id", "ok") && str(v.id, 256) && typeof v.ok === "boolean";
+      return (
+        only(v, "t", "id", "ok", "picks") &&
+        str(v.id, 256) &&
+        typeof v.ok === "boolean" &&
+        (v.picks === undefined || (Array.isArray(v.picks) && v.picks.length <= 32 && v.picks.every((p) => str(p, 4096))))
+      );
     default:
       return false;
   }

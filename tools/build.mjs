@@ -10,11 +10,6 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."), a
 async function page() {
   const images = at("app/dist/img");
   await mkdir(images, { recursive: true });
-  // esbuild 不会清理已撤下的字体，增量构建时也不能把它们带进安装包。
-  const fonts = new Set(await readdir(at("app/fonts")));
-  for (const file of await readdir(images)) {
-    if (file.endsWith(".woff2") && !fonts.has(file)) await rm(path.join(images, file), { force: true });
-  }
   for (const file of ["ShoalSerif-OFL.txt", "JetBrainsMono-OFL.txt"]) {
     await copyFile(at("app/fonts", file), at("app/dist", file));
   }
@@ -25,7 +20,23 @@ async function page() {
   const html = await readFile(at("app/index.html"), "utf8");
   await writeFile(at("app/dist/index.html"), html.replace("</head>", stamp + "</head>").replace("/*LICENSE*/", () => license));
 }
+const appFonts = {
+  name: "app-fonts",
+  setup(builder) {
+    // 以本轮实际产物为准，监听重建时也清掉已撤下的字体。
+    builder.onEnd(async ({ errors, metafile }) => {
+      if (errors.length || !metafile) return;
+      const images = at("app/dist/img");
+      const outputs = new Set(Object.keys(metafile.outputs).map(file => path.resolve(file)));
+      for (const file of await readdir(images)) {
+        const asset = path.join(images, file);
+        if (file.endsWith(".woff2") && !outputs.has(asset)) await rm(asset, { force: true });
+      }
+    });
+  },
+};
 const app = {
+  plugins: [appFonts], metafile: true,
   entryPoints: [at("app/src/main.ts")], outdir: at("app/dist"), entryNames: "main", bundle: true, format: "iife", platform: "browser", target: ["chrome130"], minify: !watch, legalComments: "none", logLevel: "warning",
   loader: { ".png": "dataurl", ".svg": "dataurl", ".webp": "file", ".woff2": "file" }, assetNames: "img/[name]", publicPath: "/",
 };

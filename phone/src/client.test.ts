@@ -75,3 +75,21 @@ it("没有二维码口令时仍按记住的设备发起连接", () => {
   expect(webSocket).toHaveBeenCalledTimes(1);
   client.disconnect();
 });
+
+it("选择题带着选项发出去；没选、或者题目不给选项的不发", () => {
+  vi.stubGlobal("localStorage", storage()); vi.stubGlobal("sessionStorage", storage());
+  vi.stubGlobal("location", { hash: "", pathname: "/", search: "" });
+  vi.stubGlobal("document", { addEventListener: vi.fn() }); vi.stubGlobal("window", { addEventListener: vi.fn() });
+  const client = new RemoteClient({ onState: () => {}, onStream: () => {}, onJpeg: () => {} }), sent: unknown[] = [];
+  const asks = [
+    { id: "q", who: "claude", title: "放哪儿", question: true, desktopOnly: true, options: [{ title: "上面" }, { title: "下面" }] },
+    { id: "own", who: "claude", title: "要自己写", question: true, desktopOnly: true }, { id: "long", who: "codex", title: "太长", desktopOnly: true }, { id: "run", who: "codex", title: "npm test" },
+  ];
+  Object.assign(client, { snap: { ...client.snapshot(), phase: "live", asks }, connected: () => true, sendJson: (m: unknown) => sent.push(m) });
+  client.answerAsk("q", true); client.answerAsk("q", true, []); client.answerAsk("own", true, ["上面"]); client.answerAsk("long", true);
+  expect(sent).toEqual([]);
+  client.answerAsk("q", true, ["下面"]);
+  (client as unknown as { handleMacMsg(m: unknown): void }).handleMacMsg({ t: "asks", list: asks });
+  client.answerAsk("q", true, ["上面"]); client.answerAsk("run", true);
+  expect(sent).toEqual([{ t: "answer", id: "q", ok: true, picks: ["下面"] }, { t: "answer", id: "run", ok: true }]);
+});

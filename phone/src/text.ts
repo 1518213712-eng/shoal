@@ -27,6 +27,7 @@ export interface TextPack {
   nowDirect: string;
   padHint: string;
   keyboard: string;
+  keyNames: string[];
   hideKeyboard: string;
   qualitySharp: string;
   qualitySmooth: string;
@@ -34,6 +35,7 @@ export interface TextPack {
   resetZoom: string;
   askAllowOnce: string;
   askReview: string;
+  askReadOn: string;
   askFold: string;
   askNext: string;
   askMore: string;
@@ -41,6 +43,15 @@ export interface TextPack {
   askOnMac: string;
   askDeny: string;
   askLabel: string;
+  askQuestionTag: string;
+  askChoose: string;
+  askPicked: string;
+  askPickSome: string;
+  askNone: string;
+  askBest: string;
+  askQuestion: string;
+  askOwn: string;
+  askAnswerOnMac: string;
   spaceKey: string;
   stateNoSecretTitle: string;
   stateNoSecretDesc: string;
@@ -109,6 +120,30 @@ export interface TextPack {
   verbWeb: string;
   verbThink: string;
   verbTool: string;
+  stateStuckDesc: string;
+  stepLink: string;
+  stepAllow: string;
+  stepLive: string;
+  rescanHow: string;
+  rescan1: string;
+  rescan2: string;
+  rescan3: string;
+  menuOpen: string;
+  menuLabel: string;
+  more: string;
+  quality: string;
+  qualityToSmooth: string;
+  qualityToSharp: string;
+  askList: string;
+  askGone: string;
+  askPeek: string;
+  zoneAsk: string;
+  zoneWork: string;
+  zoneRest: string;
+  detailHead: string;
+  backToList: string;
+  summaryLost: string;
+  emptyTitle: string;
 }
 
 export const TEXT: Record<Lang, TextPack> = {
@@ -139,6 +174,7 @@ export const TEXT: Record<Lang, TextPack> = {
     nowDirect: "触屏：直接点按画面",
     padHint: "单指移动，轻点单击，双指滚动，捏合缩放，按住再滑是拖拽",
     keyboard: "键盘",
+    keyNames: ["退出键", "制表键", "Command", "Option", "Control", "Shift", "复制", "粘贴", "撤销", "Command 加空格", "向左", "向下", "向上", "向右"],
     hideKeyboard: "收起",
     qualitySharp: "清晰",
     qualitySmooth: "流畅",
@@ -146,6 +182,7 @@ export const TEXT: Record<Lang, TextPack> = {
     resetZoom: "还原",
     askAllowOnce: "允许一次",
     askReview: "先核对详情",
+    askReadOn: "继续看详情",
     askFold: "收起",
     askNext: "下一条",
     askMore: "详情",
@@ -153,25 +190,34 @@ export const TEXT: Record<Lang, TextPack> = {
     askOnMac: "在电脑上确认",
     askDeny: "拒绝",
     askLabel: "待确认",
+    askQuestionTag: "等你选",
+    askChoose: "看选项",
+    askPicked: "确认已选 {n} 项",
+    askPickSome: "至少选一项",
+    askNone: "都不选",
+    askBest: "推荐",
+    askQuestion: "这个问题要在电脑上回答，点电脑画面里的输入框就能写。",
+    askOwn: "都不合适，就在电脑画面里的输入框自己写。",
+    askAnswerOnMac: "在电脑上回答",
     spaceKey: "⌘空格",
     stateNoSecretTitle: "缺少连接口令",
     stateNoSecretDesc: "链接缺少口令，请在电脑上重新扫码。",
     stateInvalidQrTitle: "二维码无效",
     stateInvalidQrDesc: "请重新扫码。",
     stateConnectingTitle: "正在连接电脑",
-    stateConnectingDesc: "通常需要几秒。",
+    stateConnectingDesc: "一般几秒就好。",
     stateUnsupportedTitle: "浏览器不支持",
     stateUnsupportedDesc: "当前浏览器无法建立安全连接，请改用最新版 Safari 或 Chrome 打开此页面。",
-    stateWaitTitle: "等待电脑确认",
-    stateWaitDesc: "手机已连到电脑，等电脑前的人点「允许」；没有提示时请打开群游的手机页。",
-    stateLoadingVideoTitle: "正在接收画面",
-    stateLoadingVideoDesc: "优先直连，失败后自动切换中转。",
-    stateDeniedTitle: "连接已被拒绝",
-    stateDeniedDesc: "如需重连，请在电脑「手机」页重新生成二维码并扫描。",
+    stateWaitTitle: "等电脑上点「允许」",
+    stateWaitDesc: "电脑上弹出了一个框，点「允许」就能用。没看到的话，在电脑上打开群游的手机页。",
+    stateLoadingVideoTitle: "连上了，画面马上来",
+    stateLoadingVideoDesc: "先走直连，不通就自动换成中转。",
+    stateDeniedTitle: "电脑上点了拒绝",
+    stateDeniedDesc: "要连的话，在电脑上换一个新的二维码再扫。",
     stateUsedTitle: "二维码已被使用",
     stateUsedDesc: "每个二维码仅限一台设备，请在电脑上重新生成。",
-    stateExpiredTitle: "二维码已过期",
-    stateExpiredDesc: "请在电脑上重新生成二维码并扫描。",
+    stateExpiredTitle: "二维码过期了",
+    stateExpiredDesc: "为了安全，二维码只在一小段时间里有用。换一个新的再扫。",
     stateBusyTitle: "电脑暂不可连接",
     stateBusyDesc: "请稍后点「重新连接」，或在电脑上重新生成二维码。",
     stateClosedTitle: "电脑已关闭连接",
@@ -179,12 +225,12 @@ export const TEXT: Record<Lang, TextPack> = {
     stateDisconnectedTitle: "已断开连接",
     stateDisconnectedDesc: "本次连接已结束，下次请重新扫码。",
     stateDisconnectedDeviceDesc: "本次连接已结束，可随时重新连接。",
-    stateReconnectingTitle: "连接已断开，正在重连",
-    stateReconnectingDesc: "网络恢复后自动重连，无需重新扫码。",
+    stateReconnectingTitle: "断了，正在重连",
+    stateReconnectingDesc: "网一恢复就自动接上，不用重新扫码。",
     stateAwayTitle: "无法连接电脑",
     stateAwayDesc: "电脑可能已关机或睡眠、群游未运行，或未开启「允许记住的手机随时连接」。正在自动重试。",
-    stateForgottenTitle: "电脑已移除此手机",
-    stateForgottenDesc: "请在电脑群游「手机」页重新生成二维码并扫描。",
+    stateForgottenTitle: "电脑不认这部手机了",
+    stateForgottenDesc: "电脑上把它移除了，重新扫一次码就行。",
     stateBadSecretTitle: "口令无效或已失效",
     stateBadSecretDesc: "请在电脑上重新生成二维码并扫描。",
     permBothTitle: "电脑未开启屏幕录制与辅助功能权限",
@@ -196,9 +242,9 @@ export const TEXT: Record<Lang, TextPack> = {
     progress: "进度",
     closeSheet: "收起",
     summaryWorking: "{n} 段在做",
-    summaryAsking: "{n} 段待确认",
-    summaryAllDone: "都已完成",
-    emptyTalks: "最近 24 小时没有对话",
+    summaryAsking: "{n} 段等你",
+    summaryAllDone: "都停下了",
+    emptyTalks: "最近 24 小时没有对话。在电脑上跟总控说一句，这里就能看到。",
     thinking: "思考中",
     prefixAsk: "待确认：",
     prefixCut: "中断：",
@@ -213,7 +259,7 @@ export const TEXT: Record<Lang, TextPack> = {
     sectionSteps: "最近几步",
     sectionJobs: "派出去的活",
     sectionLastReply: "最后的回复",
-    goToApprove: "去批准",
+    goToApprove: "去处理",
     verbRead: "读",
     verbEdit: "改",
     verbRun: "运行",
@@ -221,9 +267,33 @@ export const TEXT: Record<Lang, TextPack> = {
     verbWeb: "查网页",
     verbThink: "思考",
     verbTool: "调用",
+    stateStuckDesc: "一直没连上。看看手机有没有网，电脑醒着没有，群游开着没有。还在继续试。",
+    stepLink: "找到电脑",
+    stepAllow: "电脑上允许",
+    stepLive: "出画面",
+    rescanHow: "看怎么重新扫码",
+    rescan1: "在电脑上打开群游，进「手机」页",
+    rescan2: "点「生成二维码」",
+    rescan3: "用手机相机扫它",
+    menuOpen: "打开菜单",
+    menuLabel: "电脑和画面",
+    more: "更多",
+    quality: "画质",
+    qualityToSmooth: "换成流畅",
+    qualityToSharp: "换成清晰",
+    askList: "待确认的请求",
+    askGone: "这一条电脑上已经处理了",
+    askPeek: "{n} 条待确认，点开看",
+    zoneAsk: "等你",
+    zoneWork: "正在做",
+    zoneRest: "停下的",
+    detailHead: "这段对话",
+    backToList: "回到列表",
+    summaryLost: "断开了，停在刚才的样子",
+    emptyTitle: "现在没有在做的事",
   },
   en: {
-    appName: "Shark Pool",
+    appName: "Shoal",
     linkDirect: "Direct",
     linkRelay: "Relay",
     disconnect: "Disconnect",
@@ -249,6 +319,7 @@ export const TEXT: Record<Lang, TextPack> = {
     nowDirect: "Touch: tap the screen directly",
     padHint: "Slide to move, tap to click, two fingers to scroll, pinch to zoom, hold and slide to drag",
     keyboard: "Keyboard",
+    keyNames: ["Escape", "Tab", "Command", "Option", "Control", "Shift", "Copy", "Paste", "Undo", "Command Space", "Left", "Down", "Up", "Right"],
     hideKeyboard: "Hide",
     qualitySharp: "Sharp",
     qualitySmooth: "Smooth",
@@ -256,6 +327,7 @@ export const TEXT: Record<Lang, TextPack> = {
     resetZoom: "Reset",
     askAllowOnce: "Allow once",
     askReview: "Review first",
+    askReadOn: "Read more",
     askFold: "Less",
     askNext: "Next",
     askMore: "Details",
@@ -263,6 +335,15 @@ export const TEXT: Record<Lang, TextPack> = {
     askOnMac: "Review on Mac",
     askDeny: "Deny",
     askLabel: "Approval needed",
+    askQuestionTag: "Your choice",
+    askChoose: "See options",
+    askPicked: "Confirm {n} selected",
+    askPickSome: "Select at least one",
+    askNone: "None of these",
+    askBest: "Suggested",
+    askQuestion: "Answer this one on your Mac. Tap the message box on its screen to type.",
+    askOwn: "None fit? Type your own answer in the message box on your Mac's screen.",
+    askAnswerOnMac: "Answer on Mac",
     spaceKey: "⌘Space",
     stateNoSecretTitle: "Missing connection code",
     stateNoSecretDesc: "Link missing code. Rescan QR code on Mac.",
@@ -272,16 +353,16 @@ export const TEXT: Record<Lang, TextPack> = {
     stateConnectingDesc: "Usually takes a few seconds.",
     stateUnsupportedTitle: "Browser not supported",
     stateUnsupportedDesc: "This browser cannot make a secure connection. Open this page in the latest Safari or Chrome.",
-    stateWaitTitle: "Waiting for approval on Mac",
-    stateWaitDesc: "The phone is connected. Click Allow on Mac. If no prompt appears, open Shark Pool’s Phone page.",
-    stateLoadingVideoTitle: "Waiting for screen",
-    stateLoadingVideoDesc: "Trying direct link; falls back to relay if needed.",
-    stateDeniedTitle: "Connection denied",
-    stateDeniedDesc: "To reconnect, generate a new QR code in Phone on Mac.",
+    stateWaitTitle: "Click Allow on your Mac",
+    stateWaitDesc: "This phone found your Mac. Click Allow in the prompt there. No prompt? Open Phone in Shoal on the Mac.",
+    stateLoadingVideoTitle: "Connected. Screen on its way",
+    stateLoadingVideoDesc: "Trying a direct link, then relay if needed.",
+    stateDeniedTitle: "Denied on your Mac",
+    stateDeniedDesc: "To connect, create a new QR code on your Mac and scan it.",
     stateUsedTitle: "QR code already used",
     stateUsedDesc: "One device per code. Generate a new QR code on Mac and scan.",
     stateExpiredTitle: "QR code expired",
-    stateExpiredDesc: "Generate a new QR code on Mac and scan.",
+    stateExpiredDesc: "Codes only work for a short time. Create a new one on your Mac and scan it.",
     stateBusyTitle: "Mac temporarily unavailable",
     stateBusyDesc: "Tap Reconnect shortly, or generate a new QR code on Mac.",
     stateClosedTitle: "Connection closed on Mac",
@@ -290,25 +371,25 @@ export const TEXT: Record<Lang, TextPack> = {
     stateDisconnectedDesc: "Session ended. Scan a new QR code to reconnect.",
     stateDisconnectedDeviceDesc: "Session ended. Reconnect anytime.",
     stateReconnectingTitle: "Connection lost, reconnecting",
-    stateReconnectingDesc: "Reconnects automatically once network returns.",
+    stateReconnectingDesc: "It picks up when the network returns. No need to scan again.",
     stateAwayTitle: "Cannot reach Mac",
-    stateAwayDesc: "Mac may be off or asleep, Shark Pool closed, or “Allow remembered phones to connect anytime” disabled. Retrying automatically.",
-    stateForgottenTitle: "Phone removed on Mac",
-    stateForgottenDesc: "Generate and scan a new QR code in Shark Pool → Phone on Mac.",
+    stateAwayDesc: "Mac may be off or asleep, Shoal closed, or “Allow remembered phones to connect anytime” disabled. Retrying automatically.",
+    stateForgottenTitle: "Your Mac no longer knows this phone",
+    stateForgottenDesc: "It was removed on the Mac. Scan a new code to pair again.",
     stateBadSecretTitle: "Invalid or expired code",
     stateBadSecretDesc: "Generate a new QR code on Mac and scan.",
     permBothTitle: "Screen Recording and Accessibility required",
-    permBothDesc: "Enable Screen Recording and Accessibility for Shark Pool in macOS System Settings.",
+    permBothDesc: "Enable Screen Recording and Accessibility for Shoal in macOS System Settings.",
     permScreenTitle: "Screen Recording permission required",
-    permScreenDesc: "Enable Shark Pool in macOS System Settings → Privacy & Security → Screen Recording.",
-    permInputNotice: "Accessibility permission is off; mouse and keyboard control paused. Enable Shark Pool in System Settings → Privacy & Security → Accessibility.",
+    permScreenDesc: "Enable Shoal in macOS System Settings → Privacy & Security → Screen Recording.",
+    permInputNotice: "Accessibility permission is off; mouse and keyboard control paused. Enable Shoal in System Settings → Privacy & Security → Accessibility.",
     dragActive: "Dragging",
     progress: "Progress",
     closeSheet: "Close",
     summaryWorking: "{n} running",
-    summaryAsking: "{n} pending",
-    summaryAllDone: "All done",
-    emptyTalks: "No conversations in the last 24 hours",
+    summaryAsking: "{n} waiting for you",
+    summaryAllDone: "Nothing running",
+    emptyTalks: "No conversations in the last 24 hours. Start one on your Mac and it shows up here.",
     thinking: "Thinking",
     prefixAsk: "Approval: ",
     prefixCut: "Stopped: ",
@@ -323,7 +404,7 @@ export const TEXT: Record<Lang, TextPack> = {
     sectionSteps: "Recent steps",
     sectionJobs: "Delegated tasks",
     sectionLastReply: "Latest reply",
-    goToApprove: "Review approval",
+    goToApprove: "Respond",
     verbRead: "Read",
     verbEdit: "Edit",
     verbRun: "Run",
@@ -331,6 +412,30 @@ export const TEXT: Record<Lang, TextPack> = {
     verbWeb: "Web",
     verbThink: "Think",
     verbTool: "Tool",
+    stateStuckDesc: "Still no luck. Check that this phone is online, your Mac is awake and Shoal is open. Still trying.",
+    stepLink: "Find Mac",
+    stepAllow: "Allow on Mac",
+    stepLive: "See screen",
+    rescanHow: "How to scan again",
+    rescan1: "Open Shoal on your Mac and go to Phone",
+    rescan2: "Click Generate QR code",
+    rescan3: "Scan it with this phone’s camera",
+    menuOpen: "Open menu",
+    menuLabel: "Mac and screen",
+    more: "More",
+    quality: "Quality",
+    qualityToSmooth: "Switch to Smooth",
+    qualityToSharp: "Switch to Sharp",
+    askList: "Requests waiting for you",
+    askGone: "Already handled on your Mac",
+    askPeek: "{n} waiting. Tap to see",
+    zoneAsk: "Waiting for you",
+    zoneWork: "Working",
+    zoneRest: "Stopped",
+    detailHead: "Conversation",
+    backToList: "Back to list",
+    summaryLost: "Offline, showing the last update",
+    emptyTitle: "Nothing running",
   },
 };
 

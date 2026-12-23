@@ -23,7 +23,9 @@ import { SetupError } from "../setup/app-install";
 import { appPath, environment, executor, inspectTool, install, loginInfo, openApp, type Exec } from "../setup/tools";
 export { modelArg };
 
+type ClaudeOptions = { dynamic: boolean; toolSearch: boolean };
 export interface Launch {
+  claudeOptions?: ClaudeOptions;
   profile?: string;
   harness: Harness;
   bin: string;
@@ -775,6 +777,23 @@ export class Accounts {
     const c = this.voice(); if (!c) throw new Error(t("账号不可用"));
     return speak(c, root, clips, AbortSignal.any([signal, this.stopSignal.signal]));
   }
+  // 同路径升级、切换软链后，账号列表上的版本可能还没刷新。
+  private claudeHelp?: { key: string; result: Promise<ClaudeOptions | undefined> };
+  private async claudeOptions(bin: string, version?: string) {
+    const stat = fs.statSync(bin, { throwIfNoEntry: false });
+    if (!stat) return;
+    const key = JSON.stringify([bin, version, stat.dev, stat.ino, stat.ctimeMs, stat.size]);
+    if (this.claudeHelp?.key !== key) {
+      const result = this.exec(this.stopSignal.signal)(bin, ["--help"], { timeout: 3000 }).then(({ ok, stdout }) =>
+        ok ? {
+          dynamic: /^\s*--exclude-dynamic-system-prompt-sections(?:\s|$)/m.test(stdout),
+          toolSearch: /\bToolSearch\b/.test(stdout),
+        } : undefined,
+      ).catch(() => undefined);
+      this.claudeHelp = { key, result };
+    }
+    return this.claudeHelp.result;
+  }
   async launch(id: string, model?: string): Promise<Launch> {
     const m = this.members().find((m) => m.id === id);
     if (!m || this.stopSignal.signal.aborted) throw new Error(t("账号不可用"));
@@ -794,7 +813,9 @@ export class Accounts {
         harness === "claude" || harness === "codex" || harness === "gemini" || harness === "grok"
           ? undefined
           : workerFlavor(harness, { authType: this.authType });
-      return { harness, bin, env, model, flavor, close() { } };
+      const claudeOptions = harness === "claude" ? await this.claudeOptions(bin, m.cli?.version).catch(() => undefined) : undefined;
+      if (this.stopSignal.signal.aborted) throw new Error(t("账号不可用"));
+      return { harness, bin, env, model, flavor, claudeOptions, close() { } };
     }
     model ||= c.defaultModel || m.models[0]?.id;
     if (!model) throw new Error(t("请先选择模型"));

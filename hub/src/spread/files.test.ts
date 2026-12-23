@@ -58,7 +58,7 @@ it("二十类也在二十五行内，按默认路径写入 Kimi 和 MiniMax", ()
   const l: Lane = { name: "测试", id: "a", hint: "", how: "auto", team: [{ who: m.id }], spare: [] };
   const text = rules("claude", Array(20).fill(l), [m], "~/.sharkpool/dispatch.md");
   expect(text.split("\n").length).toBeLessThanOrEqual(25);
-  expect(text).toContain("Kimi（现在用不了）");
+  expect(text.match(/Kimi（现在用不了）/g)).toHaveLength(1);
   expect(text).toContain("codex-worker");
   const rows = syncRules(root, root, true, [l], [m, { ...m, id: "minimax", harness: "minimax" }], new Set());
   expect(rows.map(r => r.file)).toEqual(["~/.kimi-code/AGENTS.md", "~/.minimax/AGENTS.md"]);

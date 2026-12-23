@@ -80,3 +80,15 @@ it("未完成快照的事件缓存有容量限制，可以重新拉取",async()=
   view.retryThread("x"); requests[1]!.send([say("tail")]); await tick();
   expect(view.need("x")).toEqual([say("tail")]);
 });
+
+it("退出时放掉正文并取消在途请求，子对话保留所属主线，旧响应不复活", async()=>{
+  view.need("main");
+  requests[0]!.send([say("主线")]); await tick();
+  view.need("child");
+  view.releaseThreads("main");
+  expect(requests[1]!.signal.aborted).toBe(true);
+  requests[1]!.send([say("迟到")]); await tick();
+  expect([...view.threads.keys()]).toEqual(["main"]);
+  view.releaseThreads();
+  expect(view.threads.size).toBe(0);
+});

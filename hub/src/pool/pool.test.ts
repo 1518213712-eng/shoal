@@ -1,4 +1,6 @@
 import { Skills } from "../skills/skills";
+import { Finder } from "./find";
+import * as storage from "./store";
 import { dayOf } from "./store";
 // 调度的规则。引擎是假的：每一轮由测试决定说什么、调什么工具、什么时候完。
 import fs from "node:fs";
@@ -8,6 +10,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Item, Lane, Member, Push, Why } from "../../../product/contract";
 import type { Run, RunEnd, RunOpts } from "../engine/types";
 import { Pool, type Members } from "./pool";
+import * as historyApi from "../outside/history";
+import * as desktopApi from "../outside/desktop";
+import * as external from "./parts/sync";
 
 interface Turn { o: RunOpts; heard: string[]; live: boolean; stopped: boolean; finish(e?: RunEnd): void; say(t: string, end?: boolean): Promise<void>; call(n: string, a: object): Promise<string> }
 const wait = (ms = 0) => new Promise((r) => setTimeout(r, ms));
@@ -59,7 +64,118 @@ beforeEach(() => {
 afterEach(() => { pool.shut(); for (const d of [dir, work]) fs.rmSync(d, { recursive: true, force: true }); });
 const project = () => pool.addProject({ path: work, boss: "claude", name: "P" }).id;
 
+it("固定种子随机发话、流式输出、派活、停止、搜索、回收和重启，逐条对照不回收的池", async () => {
+  pool.shut();
+  const original = dir;
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  const ids = vi.spyOn(storage, "newId");
+  const play = async (evict: boolean) => {
+    dir = path.join(original, evict ? "evict" : "keep");
+    fs.mkdirSync(dir);
+    vi.setSystemTime(1800000000000);
+    turns = [];
+    let seq = 0, seed = 71923, dropped = 0, stops = 0, jobs = 0, restarts = 0;
+    ids.mockImplementation(prefix => prefix + "-" + ++seq);
+    const pick = (n: number) => Math.floor(((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32) * n);
+    const open = () => {
+      pool = make();
+      if (!evict) vi.spyOn(pool.store as unknown as { trim(): void }, "trim").mockImplementation(() => {});
+    };
+    open();
+    const p = project(), talks: string[] = [], searches = [];
+    const drain = () => new Promise<void>(resolve => setImmediate(resolve));
+    const trim = () => {
+      vi.setSystemTime(Date.now() + 6000);
+      const before = pool.store["threads"].size;
+      pool.store["trim"]();
+      dropped += before - pool.store["threads"].size;
+    };
+    const snapshot = () => [...pool.store.talks.values()].flatMap(({ talk }) =>
+      [talk.id, ...talk.ses.map(x => x.id)].map(id => [id, JSON.stringify(items(id))])).sort();
+    const restart = async () => {
+      restarts++;
+      const before = snapshot();
+      pool.shut(false);
+      await drain();
+      open();
+      expect(snapshot()).toEqual(before);
+    };
+    for (let i = 0; i < 80; i++) {
+      const existing = talks.length && pick(3) ? talks[pick(talks.length)] : undefined;
+      const k = tell(p, "input-" + i, existing ? { to: "same", talk: existing } : {});
+      if (!existing) talks.push(k);
+      await drain();
+      const lead = turns.at(-1)!;
+      expect(lead.live).toBe(true);
+      lead.o.on.session(lead.o.session ?? "native-" + i);
+      const stream = (t: Turn) => {
+        t.o.on.text("stream-" + i + "\n");
+        for (let j = 1 + pick(5); j; j--) {
+          t.o.on.text("chunk-" + j);
+          trim();
+        }
+      };
+      stream(lead);
+      if (pick(3) === 0) {
+        expect(await lead.call("dispatch", { jobs: [job("job-" + i)] })).toContain("j");
+        await drain();
+        const worker = turns.at(-1)!;
+        expect(worker).not.toBe(lead);
+        jobs++;
+        stream(worker);
+      }
+      if (pick(4) === 0) {
+        stops++;
+        pool.stop(k);
+      } else {
+        for (const t of turns.filter(t => t.live)) t.finish();
+        await drain();
+        for (const t of turns.filter(t => t.live)) t.finish();
+      }
+      await drain();
+      expect(talkOf(k).state).toBe("done");
+      trim();
+      expect(pool.store.cachedThread(k)).toBeDefined();
+      if (pick(2)) pool.store.flush();
+      if (pick(3) === 0) {
+        const found = await new Finder(pool.store).find("stream-" + i);
+        expect(found.hits.length).toBeGreaterThan(0);
+        searches.push(found.hits);
+      }
+      if (pick(10) === 0) await restart();
+    }
+    await restart();
+    const result = { rows: snapshot(), searches };
+    pool.shut();
+    expect(Math.min(stops, jobs, restarts, searches.length)).toBeGreaterThan(1);
+    if (evict) expect(dropped).toBeGreaterThan(0);
+    return result;
+  };
+  try {
+    const reference = await play(false);
+    expect(await play(true)).toEqual(reference);
+  } finally {
+    pool.shut();
+    dir = original;
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+}, 30000);
+
 describe("一段对话", () => {
+  it("外部结束不换会话重试，标准错误只进可展开的步骤", async () => {
+    const p = project(), k = tell(p, "first");
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    await turns[0]!.say("ok");
+    tell(p, "next", { to: "same", talk: k });
+    await vi.waitFor(() => expect(turns).toHaveLength(2));
+    turns[1]!.finish({ ok: false, why: "error", signal: "SIGTERM", error: "stopped", detail: "diagnostic" });
+    await vi.waitFor(() => expect(talkOf(k).state).toBe("done"));
+    expect(turns).toHaveLength(2);
+    expect(talkOf(k).native).toBe("native-1");
+    expect(items(k).slice(-2)).toMatchObject([{ t: "steps", list: [{ out: "diagnostic" }] }, { t: "cut", text: "stopped" }]);
+    expect(pool.store.talks.get(k)!.back.queue).toHaveLength(1);
+  });
   it("第一句带上项目、分工表、共同记忆；第二句只有话本身，不重复", async () => {
     const p = project(); pool.addMemo({ project: p, text: "用 pnpm" });
     const k = tell(p, "改标题"); await wait(5);
@@ -171,6 +287,62 @@ describe("一段对话", () => {
 
 describe("派活", () => {
   const open = async (jobs: object[], more: object = {}) => { const p = project(), k = tell(p, "做个页面", more); await wait(5); const said = await turns[0]!.call("dispatch", { jobs }); return { p, k, said }; };
+  it("多个 Codex 同时断开，重启后只恢复用户选中的那件，另一件仍等确认", async () => {
+    const { k } = await open([job("甲", { writes: ["a"] }), job("乙", { writes: ["b"] })]);
+    await turns[0]!.say("已派");
+    for (const [i, child] of turns.slice(1).entries()) {
+      child.o.on.session("child-" + i);
+      child.finish({ ok: false, why: "error", signal: "SIGTERM", error: "stopped" });
+    }
+    await vi.waitFor(() => expect(pool.asks).toHaveLength(2));
+    pool.shut(false);
+    turns = [];
+    pool = make();
+    pool.carryOn();
+    const [first, second] = pool.asks;
+    pool.answer({ id: first.id, do: "choose", picks: ["继续由 CODEX 执行"] });
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    expect(turns[0].o.session).toBe("child-0");
+    expect(pool.asks).toEqual([second]);
+    expect(talkOf(k).jobs[1].blocked?.who).toBe("codex");
+    pool.resume(k);
+    await vi.waitFor(() => expect(turns).toHaveLength(2));
+    expect(pool.asks).toHaveLength(0);
+    expect(turns[1].o.session).toBe("child-1");
+  });
+  it("恢复时仍在跑的接着做，等确认的留在原地且能单独停止", async () => {
+    const { k } = await open([job("甲"), job("乙")]);
+    await turns[0]!.say("已派");
+    turns[1]!.finish({ ok: false, why: "error", error: "stopped" });
+    turns[2]!.o.on.session("running");
+    await vi.waitFor(() => expect(pool.asks).toHaveLength(1));
+    pool.shut(false);
+    turns = [];
+    pool = make();
+    pool.carryOn();
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    expect(turns[0].o.session).toBe("running");
+    expect(pool.asks).toHaveLength(1);
+    const job1 = talkOf(k).jobs[0];
+    pool.stopJob(k, job1.id);
+    expect(pool.asks).toHaveLength(0);
+    expect(job1).toMatchObject({ state: "done", cut: "you" });
+    expect(job1.blocked).toBeUndefined();
+    expect(turns[0].live).toBe(true);
+  });
+  it("网络重试等候中停止子任务立即释放名额，不必等两秒", async () => {
+    const { k } = await open([job("甲", { who: "gemini" })]);
+    await turns[0]!.say("已派");
+    const child = turns[1]!;
+    expect(child.o.name).toBe("GEMINI");
+    child.finish({ ok: false, why: "net" });
+    await new Promise<void>(r => setImmediate(r));
+    const j = talkOf(k).jobs[0];
+    pool.stopJob(k, j.id);
+    await vi.waitFor(() => expect(j).toMatchObject({ state: "done", cut: "you" }));
+    expect(turns).toHaveLength(2);
+    expect(pool["ctx"].plans.has(j.id)).toBe(false);
+  });
   it("派出去马上返回；全做完才叫醒总控一次，结果一起给", async () => {
     const { k, said } = await open([job("甲", { writes: ["a"] }), job("乙", { writes: ["b"] })]);
     expect(said).toContain("j1"); await turns[0]!.say("派了"); await wait(5);
@@ -265,6 +437,24 @@ describe("派活", () => {
   it("等的时候点停止，活就停下", async () => {
     const { k } = await open([job("甲")]); await turns[0]!.say("派了"); await out(); pool.stop(k); await wait(5);
     expect(talkOf(k)).toMatchObject({ state: "done" }); expect(talkOf(k).jobs[0]).toMatchObject({ state: "done", cut: "you" }); expect(pool.asks).toHaveLength(0);
+  });
+  it("恢复等额度的任务后立刻退出，排好的微任务不再刷新账号", async () => {
+    await open([job("甲")]);
+    await turns[0]!.say("派了");
+    await out();
+    pick("等额度恢复后继续");
+    await wait(5);
+    pool.shut();
+    await wait();
+    const fresh = accounts.fresh = vi.fn(async () => undefined);
+    try {
+      pool = make();
+      pool.shut();
+      await wait();
+      expect(fresh).not.toHaveBeenCalled();
+    } finally {
+      delete accounts.fresh;
+    }
   });
   it("重启后接着等，不重复问，恢复后带上原技能", async () => {
     addSkill("write", "说明"); const shared = publicSkill("write");
@@ -450,6 +640,17 @@ describe("点头", () => {
     const { p, k } = await begin("ask"); await turns[0]!.call("ask_user", { question: "哪种？", options: [{ title: "a" }, { title: "b" }] }); await turns[0]!.say("问你了");
     tell(p, "都不要", { to: "same", talk: k }); await wait(5); expect(pool.asks).toHaveLength(0); expect(turns[1]!.o.prompt).toContain("都不要");
   });
+  it("它问的时候你正写着别的：话照样送到，题留着，也说清这句不是答案", async () => {
+    const { p, k } = await begin("ask"), open = 'has not answered "哪种？" yet', options = [{ title: "a" }, { title: "b" }], aside = { to: "same", talk: k, aside: true };
+    await turns[0]!.call("ask_user", { question: "哪种？", options });
+    // 它这一轮还没收工：插进去的那句也要说清
+    tell(p, "日期写全", aside); turns[0]!.o.on.step("s1", "run", "ls"); expect(turns[0]!.heard).toEqual([expect.stringMatching(/^The user has not answered "哪种？"[^]*\n\n日期写全$/)]);
+    await turns[0]!.say("问你了"); tell(p, "标题再大一点", aside); await wait(5);
+    expect(pool.asks).toHaveLength(1); expect(turns[1]!.o.prompt).toContain(open); expect(turns[1]!.o.prompt.endsWith("标题再大一点")).toBe(true);
+    await turns[1]!.say("记下了"); expect(talkOf(k).state).toBe("wait"); expect(kinds(k)).not.toContain("end");
+    pool.answer({ id: pool.asks[0]!.id, do: "choose", picks: ["b"] }); await wait(5);
+    expect(pool.asks).toHaveLength(0); expect(turns[2]!.o.prompt).toContain('Answer to "哪种？": b'); expect(turns[2]!.o.prompt).not.toContain(open);
+  });
 });
 
 describe("审查时找出来的", () => {
@@ -502,6 +703,7 @@ describe("审查时找出来的", () => {
     const was = members, real = accounts.check; let go!: () => void; members = [...was, { ...member("qwen"), state: "checking" as const }]; accounts.check = () => new Promise<void>((r) => (go = r)) as never;
     try {
       const k = tell(project(), "第一句"); await wait(5); expect(turns).toHaveLength(0); pool.stop(k); go(); await wait(5); expect(turns).toHaveLength(0); expect(talkOf(k).state).toBe("done");
+      expect(pool.store.talks.get(k)!.back.turning).toBeUndefined();
       members = was; pool.resume(k); await wait(5); expect(turns[0]!.o.prompt).toContain("第一句");
     } finally { accounts.check = real; members = was; }
   });
@@ -631,6 +833,26 @@ describe("卡住了", () => {
     expect(talkOf(k).jobs[0]!.who).toBe("gemini");
     await turns[2]!.say("做完了"); await wait(5); expect(talkOf(k).jobs[0]!.cut).toBeUndefined();
   });
+  it("每件活记着一路上的动静：只在想也算，隔一阵推一次，不是来一个字推一次", async () => {
+    const { k } = await begin([job("实现")]), run = turns[1]!, one = () => talkOf(k).jobs[0]!;
+    const base = one().from, clock = vi.spyOn(Date, "now");
+    const at = (s: number, fn: () => void) => { clock.mockReturnValue(base + s * 1000); fn(); };
+    try {
+      at(1, () => run.o.on.think("")); // 头一下就推，界面马上知道它动了
+      pushes = [];
+      for (let s = 2; s <= 9; s++) at(s, () => { run.o.on.think(""); run.o.on.think(""); });
+      expect(pushes.filter((x) => x.t === "talk")).toHaveLength(0);
+      expect(one().trail).toEqual({ every: 1, n: "0999999999", k: 1, at: 9 });
+      at(20, () => run.o.on.think(""));
+      const sent = pushes.filter((x) => x.t === "talk");
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({ talk: { jobs: [{ trail: { at: 20 } }] } });
+      at(30, () => run.o.on.step("s", "read", "a.ts"));
+      expect(one().trail!.at).toBe(30);
+    } finally { clock.mockRestore(); }
+    await run.say("做完了"); await wait(5);
+    expect(one().state).toBe("done"); expect(one().trail!.n.length).toBeLessThanOrEqual(96);
+  });
 });
 
 describe("这段对话自己的分工、总控的模型", () => {
@@ -710,6 +932,9 @@ describe("在别处接着说", () => {
     expect((await pool.outside(p)).list).toEqual([]);
     tell(p, "continue", { to: "same", talk: k.id, model: "other" }); await wait(5);
     expect(turns[0].o.session).toBe("original"); expect(turns[0].o.prompt).toContain("From now on you lead a team");
+    expect(turns[0].o.prompt).toContain("Delegate only via dispatch");
+    expect(turns[0].o.prompt).not.toContain("For Terminal steps");
+    expect(turns[0].o.system).toContain("For Terminal steps");
     await turns[0].say("ok");
     expect(await pool.adopt(c)).toEqual(a);
   });
@@ -751,7 +976,7 @@ describe("按家同步", () => {
   const answer = (file: string) => fs.appendFileSync(file, JSON.stringify({ type: "assistant", message: { content: "ok", stop_reason: "end_turn" } }) + "\n");
   const sync = async (who = "claude") => {
     pool.sync(who);
-    await vi.waitFor(() => expect(pool.syncs().find(x => x.who === who)?.state).toBe("ok"), { interval: 5 });
+    await vi.waitFor(() => expect(pool.syncs().find(x => x.who === who)?.state).toBe("ok"), { interval: 10, timeout: 8000 });
     return pool.syncs().find(x => x.who === who)!;
   };
   const record = (file: string, id: string, input: number, timestamp = Date.now(), isSidechain = false) =>
@@ -759,6 +984,28 @@ describe("按家同步", () => {
       id, content: "ok", stop_reason: "end_turn", usage: { input_tokens: input, cache_read_input_tokens: 3,
         cache_creation_input_tokens: 2, output_tokens: 1 }
     } }) + "\n");
+
+  it("读取外部设置期间跟读已推进，迟到的结果不能回退游标", async () => {
+    project();
+    write("concurrent");
+    await sync();
+    const s = [...pool.store.talks.values()][0]!;
+    s.talk.state = "wait";
+    const before = s.back.cursor!;
+    const after = { ...before, pos: before.pos + 10 };
+    const read = vi.spyOn(external, "read").mockImplementationOnce(async () => {
+      s.back.cursor = after;
+      return { cursor: before, lines: [], skipped: 0, settings: { model: "old" } };
+    });
+    try {
+      await sync();
+      expect(read).toHaveBeenCalledOnce();
+      expect(s.back.cursor).toBe(after);
+      expect(s.talk.model).not.toBe("old");
+    } finally {
+      read.mockRestore();
+    }
+  });
 
   it("接入算全份，按请求日期记账，跨游标更新最后一条，本地回合不重算", async () => {
     const p = project(), file = write("usage");
@@ -868,24 +1115,70 @@ describe("按家同步", () => {
     answer(busy);
     expect(await sync()).toMatchObject({ got: 2, grew: 0 });
     expect((await pool.outside(p)).list.map(x => x.id)).toEqual(["late", "old"]);
+  }, 30000);
+  it("等待桌面端登记和历史期间改为手动、移动目录，迟到的结果不刷新也不推进游标", async () => {
+    pool.shut();
+    pool = make(true);
+    reloads = 0;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const registered = vi.spyOn(desktopApi, "registered").mockImplementationOnce(async () => {
+      await pending;
+      return true;
+    });
+    const read = vi.spyOn(historyApi, "readHistory").mockImplementationOnce(async () => {
+      await pending;
+      return { cursor: { kind: "bytes", pos: 30 }, lines: [], skipped: 0 };
+    });
+    try {
+      const p = project(), k = tell(p, "first");
+      await vi.waitFor(() => expect(turns).toHaveLength(1));
+      write("native-1");
+      await turns[0].say("ok");
+      await vi.waitFor(() => expect(read).toHaveBeenCalledOnce(), { timeout: 3000 });
+      const s = pool.store.talks.get(k)!;
+      pool.setSettings({ sync: { claude: "manual" } });
+      const moved = path.join(work, "moved");
+      fs.mkdirSync(moved);
+      pool.setProject({ id: p, path: moved });
+      release();
+      await pool["ctx"].checkpoints.get(s);
+      expect(registered).toHaveBeenCalledOnce();
+      expect(reloads).toBe(0);
+      expect(s.back.cursor).toBeUndefined();
+    } finally {
+      release();
+      registered.mockRestore();
+      read.mockRestore();
+    }
   });
   it("桌面端里已经有这段：群游里说完一轮就刷新它；没登记的不刷、设成手动不刷", async () => {
     pool.shut(); pool = make(true); reloads = 0;
-    const p = project(), k = tell(p, "first"); await wait(5);
-    await turns[0]!.say("ok"); await wait(10);
+    const registered = vi.spyOn(desktopApi, "registered");
+    const p = project(), k = tell(p, "first");
+    const finish = async (n: number) => {
+      await vi.waitFor(() => expect(turns).toHaveLength(n), { interval: 10, timeout: 5000 });
+      await turns[n - 1]!.say("ok" + n);
+      await vi.waitFor(() => expect(talkOf(k).state).toBe("done"), { interval: 10, timeout: 5000 });
+    };
+    await finish(1);
+    await expect(registered.mock.results[0]?.value).resolves.toBe(false);
     expect(reloads).toBe(0);
     const reg = path.join(dir, "Library/Application Support/Claude/claude-code-sessions/acc/org");
     fs.mkdirSync(reg, { recursive: true }); fs.writeFileSync(path.join(reg, "local_x.json"), JSON.stringify({ cliSessionId: talkOf(k).native }));
-    tell(p, "second", { to: "same", talk: k }); await wait(5); await turns[1]!.say("ok2"); await wait(10);
+    tell(p, "second", { to: "same", talk: k }); await finish(2);
+    await expect(registered.mock.results[1]?.value).resolves.toBe(true);
     expect(reloads).toBe(1);
     expect(pool.syncs().every((x) => x.who !== "claude" || x.reload === true)).toBe(true);
     pool.setSettings({ sync: { claude: "manual" } });
-    tell(p, "third", { to: "same", talk: k }); await wait(5); await turns[2]!.say("ok3"); await wait(10);
+    tell(p, "third", { to: "same", talk: k }); await finish(3);
+    expect(registered).toHaveBeenCalledTimes(2);
+    registered.mockRestore();
     expect(reloads).toBe(1);
-  });
+  }, 30000);
   it("本地回合挪游标，手动才交桌面端，别处追加的问答只收一次", async () => {
     pool.shut(); pool = make(true);
-    const add = vi.spyOn(pool["desktop"]!, "add");
+    const add = vi.spyOn(pool["ctx"].desktop!, "add");
     pool.setSettings({ sync: { claude: "manual" } });
     const p = project(), k = tell(p, "first");
     await wait(5);
@@ -910,7 +1203,7 @@ describe("按家同步", () => {
   });
   it("协议重放不反复读，一段读不到仍能接其他对话，手动重试只补新增", async () => {
     project();
-    const acp = pool["scanner"].acp!;
+    const acp = pool["ctx"].scanner.acp!;
     const rows = ["broken", "valid"].map(id => ({ id, who: "gemini", cwd: work, at: Date.now() - 300000, title: id, file: "" }));
     vi.spyOn(acp, "list").mockResolvedValue(rows);
     const lines = [{ t: "me" as const, at: 0, text: "one" }, { t: "say" as const, at: 0, text: "two" }];
@@ -973,9 +1266,9 @@ describe("按家同步", () => {
     expect([...pool.store.talks.values()][0]!.talk.jobs.map(j => [j.id, j.state])).toEqual([["x-old", "done"], ["x-new", "work"]]);
   });
 
-  it("别处派出去的活开的会话记到那件活上，不单独接；已经单独接进来的去掉；后台命令跑完的通知记成做完", async () => {
+  it.each([false, true])("认领外部任务，读历史期间用户已接手=%s，保留已接手的对话", async (taken) => {
     project();
-    const acp = pool["scanner"].acp!;
+    const acp = pool["ctx"].scanner.acp!;
     const task = "fix the login button color on the settings page";
     const worker = { id: "w1", who: "gemini", cwd: work, at: Date.now() - 300000, title: task, file: "" };
     vi.spyOn(acp, "list").mockResolvedValue([worker]);
@@ -995,7 +1288,18 @@ describe("按家同步", () => {
     await sync();
     const lead = [...pool.store.talks.values()].find(s => s.talk.native === "lead")!;
     expect(lead.talk.jobs.map(j => [j.id, j.state])).toEqual([["x-e", "work"], ["x-f", "done"]]);
+    const original = [...pool.store.talks.values()].find(s => s.talk.native === "w1")!;
+    if (taken) vi.mocked(acp.load).mockImplementationOnce(async () => {
+      tell(original.talk.project, "mine", { to: "same", talk: original.talk.id, boss: "gemini", model: "gemini-1" });
+      return [{ t: "say", at: 0, text: "changed to blue" }];
+    });
     await sync("gemini");
+    if (taken) {
+      expect(pool.store.talks.get(original.talk.id)).toBe(original);
+      expect(items(original.talk.id)).toContainEqual(expect.objectContaining({ t: "me", text: "mine" }));
+      expect(lead.back.workers?.["x-e"]).toBeUndefined();
+      return;
+    }
     expect([...pool.store.talks.values()].map(s => s.talk.native)).toEqual(["lead"]);
     expect(lead.back.workers).toEqual({ "x-e": "w1" });
     expect(lead.talk.jobs[0]).toMatchObject({ state: "done", result: "changed to blue" });
@@ -1155,10 +1459,10 @@ describe("按家同步", () => {
       pool.shut();
       fs.rmSync(home, { recursive: true, force: true });
     }
-  });
+  }, 30000);
   it("接进来还没在鲨鱼池说过话的不进桌面端队列，说过一轮的进", async () => {
     pool.shut(); pool = make(true);
-    const add = vi.spyOn(pool["desktop"]!, "add");
+    const add = vi.spyOn(pool["ctx"].desktop!, "add");
     const p = project();
     write("from-outside");
     expect(await sync("claude")).toMatchObject({ got: 1 });
@@ -1317,7 +1621,10 @@ it("全局规则只在开启后写入，保存同步，重启后仍可移除和�
   expect(pool.spread).toContainEqual(expect.objectContaining({ who: "codex", file: "~/.codex/AGENTS.md", ok: true }));
   expect(pushes).toContainEqual({ t: "set", spread: pool.spread });
   pool.setLanes([{ id: "test", name: "试跑", hint: "", how: "auto", team: [{ who: "codex" }], spare: [{ who: "grok" }] }]);
-  expect(fs.readFileSync(file, "utf8")).toContain("试跑：codex 1 → grok 1");
+  // 全局规则只指向实时分工表，调序后核对实际被读取的那份名单。
+  expect(fs.readFileSync(file, "utf8")).toContain("Before each delegation reread ~/dispatch.md");
+  expect(fs.readFileSync(path.join(dir, "dispatch.md"), "utf8"))
+    .toMatch(/## 试跑\n\n[^\n]+\n1\. CODEX · codex-1[^\n]*\n2\. 备选：GROK · grok-1/);
   pool.shut();
   pool = make();
   pool.setSettings({ hidden: ["codex"] });
@@ -1423,7 +1730,7 @@ describe("群游运行边界", () => {
     tell(p, "一人做", { mode: "solo", boss: "codex", model: "codex-1", perm: "bypass" });
     await wait(8);
     const lead = turns[0]!.o;
-    expect(lead.system).toContain("Personal rules about handing");
+    expect(lead.system).toContain("Ignore personal delegation/table rules. Never consult dispatch tables or launch agents");
     for (const title of ["codebuddy -p task", "cd x && /a/bin/codebuddy -p task", "env A=b kimi -p x"]) {
       expect((await lead.on.ask({ kind: "run", title })).ok).toBe(false);
     }
@@ -1552,6 +1859,71 @@ describe("发送时的选择只属于这一条消息", () => {
     expect(turns[1]!.o).toMatchObject({fast:false, mode:"ask"});
     expect(turns[1]!.o.prompt).toContain("乙");
     await turns[1]!.say("乙完");
+  });
+});
+
+describe("ultracode 只跟主对话走", () => {
+  const ultra = { model: "opus", effort: "high", ultracode: true };
+  beforeEach(() => { members[0]!.models = [{ id: "opus", name: "Opus", efforts: ["high", "xhigh"] }, { id: "old", name: "Old", efforts: ["high"] }]; });
+  const stepsOf = (id: string) => items(id).flatMap(x => x.t === "steps" ? x.list : []);
+
+  it.each(["solo", "split"])("%s 都能开：放行写在当轮的话里，角色说明一字不变，关掉就不再放行", async mode => {
+    const p = project(), k = tell(p, "查一遍", { ...ultra, mode }); await wait(8);
+    expect(turns[0]!.o).toMatchObject({ ultracode: true, effort: "high", fast: false });
+    expect(turns[0]!.o.prompt).toContain("through the Workflow tool");
+    expect(turns[0]!.o.prompt.includes("still `dispatch`")).toBe(mode === "split");
+    await turns[0]!.say("好");
+    tell(p, "改个字", { ...ultra, mode, to: "same", talk: k, ultracode: false }); await wait(8);
+    expect(turns[1]!.o.ultracode).toBe(false);
+    expect(turns[1]!.o.prompt).toBe("改个字");
+    expect(turns[1]!.o.system).toBe(turns[0]!.o.system);
+    expect(talkOf(k).leads!.map(x => !!x.ultracode)).toEqual([true, false]);
+    expect(items(k).filter(x => x.t === "note" && x.note.k === "lead")).toHaveLength(1);
+  });
+  it("派出去的活不跟着开，Claude 也一样", async () => {
+    pool.setLanes([{ ...lanes[0]!, team: [{ who: "claude" }, { who: "codex" }], spare: [] }]);
+    tell(project(), "分头做", ultra); await wait(8);
+    await turns[0]!.call("dispatch", { jobs: [job("甲", { who: "claude" }), job("乙", { who: "codex" })] }); await wait(10);
+    const [a, b] = turns.slice(1).map(x => x.o);
+    expect(a).toMatchObject({ name: "CLAUDE", ultracode: false }); expect(a!.prompt).not.toContain("Workflow tool");
+    expect(b!.name).toBe("CODEX"); expect(b).not.toHaveProperty("ultracode");
+  });
+  it("模型用不了就不发，不悄悄降级", () => {
+    const p = project();
+    expect(() => tell(p, "a", { ...ultra, model: "old" })).toThrow("ultracode");
+    expect(() => tell(p, "a", { ...ultra, model: "gone" })).toThrow("ultracode");
+    expect(() => tell(p, "a", { ...ultra, mode: "solo", boss: "codex", model: "codex-1" })).toThrow("ultracode");
+    expect(turns).toHaveLength(0);
+  });
+  it("做到一半换了开关：不插进这一轮，下一轮再按新的来", async () => {
+    const p = project(), k = tell(p, "a", { ...ultra, ultracode: false }); await wait(8);
+    tell(p, "b", { ...ultra, to: "same", talk: k });
+    turns[0]!.o.on.step("1", "read", "x");
+    expect(turns[0]!.heard).toEqual([]);
+    await turns[0]!.say("好"); await wait(5);
+    expect(turns[1]!.o.ultracode).toBe(true);
+    pool.stop(k); await wait(8);
+    pool.plan({ talk: k, model: "opus", effort: "high", ultracode: false }); pool.resume(k); await wait(8);
+    expect(turns[2]!.o.ultracode).toBe(false);
+  });
+  it("「只出方案」时开工作流照样来问你，别的动作仍然不许", async () => {
+    const k = tell(project(), "出方案", { ...ultra, perm: "plan" }); await wait(8);
+    expect(await turns[0]!.o.on.ask({ kind: "run", title: "touch a" })).toMatchObject({ ok: false });
+    expect(pool.asks).toHaveLength(0);
+    const reply = turns[0]!.o.on.ask({ kind: "tool", title: "工作流：对比三种做法", flow: true }); await wait(5);
+    expect(pool.asks).toMatchObject([{ talk: k, title: "工作流：对比三种做法" }]);
+    pool.answer({ id: pool.asks[0]!.id, do: "yes" });
+    expect(await reply).toEqual({ ok: true });
+  });
+  it("进度写回原来那一行，隔着正文也不另起一行", async () => {
+    const k = tell(project(), "查", ultra); await wait(8);
+    const { on } = turns[0]!.o;
+    on.step("w", "tool", "工作流：查"); on.text("在跑了"); on.pause();
+    on.progress!("w", "工作流：查 · 用了 3 次工具");
+    expect(stepsOf(k)).toMatchObject([{ id: "w", what: "工作流：查 · 用了 3 次工具" }]);
+    expect(stepsOf(k)[0]).not.toHaveProperty("ok");
+    on.stepEnd("w", true, "3 处"); on.progress!("w", "晚到的进度");
+    expect(stepsOf(k)).toMatchObject([{ id: "w", what: "工作流：查 · 用了 3 次工具", ok: true, out: "3 处" }]);
   });
 });
 
@@ -1725,4 +2097,63 @@ it("累计用量拒绝重复、乱序和异常值，相同总量的缓存修正�
   expect(talkOf(k).tokens.claude).toEqual(exact);
   expect(Object.values(pool.store.project(p)!.spend)).toEqual([135]);
   await turns[0]!.say("完成");
+});
+
+it.each(["停止", "退出"])("准备账号时%s，准备完成后关闭资源，不再启动进程", async (action) => {
+  const original = accounts.launch;
+  let ready!: () => void;
+  const gate = new Promise<void>(resolve => { ready = resolve; });
+  const close = vi.fn();
+  const launch = vi.spyOn(accounts, "launch").mockImplementation(async (...args) => {
+    await gate;
+    return { ...await original(...args), close };
+  });
+  try {
+    const id = tell(project(), "test");
+    await vi.waitFor(() => expect(launch).toHaveBeenCalledOnce());
+    if (action === "停止") pool.stop(id);
+    else pool.shut(false);
+    ready();
+    await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(turns).toHaveLength(0);
+    if (action === "停止") expect(talkOf(id).state).toBe("done");
+  } finally {
+    ready();
+    launch.mockRestore();
+  }
+});
+
+it("退出清掉延迟的用量推送和桌面端刷新", async () => {
+  pool.shut();
+  pool = make(true);
+  const stop = vi.spyOn(pool["ctx"].reload!, "stop");
+  tell(project(), "test");
+  await vi.waitFor(() => expect(turns).toHaveLength(1));
+  await turns[0]!.say("ok");
+  pool.shut(false);
+  pushes.length = 0;
+  await wait(350);
+  expect(stop).toHaveBeenCalledOnce();
+  expect(pushes.some(p => p.t === "set" && p.days)).toBe(false);
+});
+
+it("启动时已完成的对话只载入元数据，成员快照只取一次", async () => {
+  const p = project();
+  for (let i = 0; i < 3; i++) {
+    tell(p, String(i));
+    await vi.waitFor(() => expect(turns).toHaveLength(i + 1));
+    await turns[i]!.say("ok");
+  }
+  pool.shut(false);
+  const members = vi.spyOn(accounts, "members");
+  const read = vi.spyOn(fs, "readFileSync");
+  try {
+    pool = new Pool({ dir, accounts, env: { HOME: dir, SHARK_HOME: dir }, start, push() {} });
+    expect(pool.store.talks.size).toBe(3);
+    expect(members).toHaveBeenCalledOnce();
+    expect(read.mock.calls.some(([file]) => String(file).startsWith(path.join(dir, "threads") + path.sep))).toBe(false);
+  } finally {
+    read.mockRestore();
+    members.mockRestore();
+  }
 });

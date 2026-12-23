@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { codexTier } from "../../../product/speed";
 import { codexOnly, type Mode, type Tokens } from "../../../product/contract";
 import { t } from "../../../product/i18n";
-import { start, type Proc } from "./proc";
+import { processFailure, start, type Proc } from "./proc";
 import { codexMcpStatus, codexMcpVersion, MCP_CHECK_MS, MCP_POLL_MS, mcpRejected } from "./strictMcp";
 import { cardOf, card, clip, firstLine, inside, isObj, minus, num, plus as added, pretty, reason, sanitize, showPath, stepOf, str, type Card } from "./text";
 import { none, plus, type AskAns, type AskReq, type Plug, type Run, type RunEnd, type RunOpts } from "./types";
@@ -121,9 +121,10 @@ export function runCodex(o: RunOpts, plug: Plug, verified?: () => void): Run {
   const done = new Promise<RunEnd>((r) => (finish = r));
   let checking = o.strictMcp === true, timeout: NodeJS.Timeout | undefined;
   const checks = checking ? new AbortController() : undefined;
+  let stopTimer: NodeJS.Timeout | undefined;
   const end = (e: RunEnd) => {
     if (over) return;
-    over = true;
+    over = true; clearTimeout(stopTimer);
     clearTimeout(timeout);
     checks?.abort();
     for (const w of waiting.values()) w.no(new Error("closed"));
@@ -229,10 +230,10 @@ export function runCodex(o: RunOpts, plug: Plug, verified?: () => void): Run {
       else if (m.id !== undefined) void asked(m);
       else try { notice(m.method, isObj(m.params) ? m.params : {}); } catch { /* 一条通知处理出错不能拖垮这一轮 */ }
     },
-    close: (code, err) => {
+    close: (code, err, signal) => {
       if (epoch !== generation || over) return;
-      for (const w of waiting.values()) w.no(new Error(err ?? p.stderr()));
-      waiting.clear(); fail(err ?? p.stderr(), code);
+      if (checking && !signal) return end(mcpRejected());
+      end(processFailure(o.name, code, signal, p.stderr(), o.launch.lastError?.() || lastError || err));
     },
     });
   };
@@ -313,6 +314,6 @@ export function runCodex(o: RunOpts, plug: Plug, verified?: () => void): Run {
   return {
     done,
     say(text) { if (checking || over || stopped) return false; if (turn) void steer(text); else queue.push(text); return true; },
-    stop() { stopped = true; if (checking) return end({ ok: false }); if (turn) void call("turn/interrupt", { threadId: thread, turnId: turn }).catch(() => undefined); setTimeout(() => end({ ok: false }), turn ? 1500 : 0); },
+    stop() { if (over || stopped) return; stopped = true; if (checking) return end({ ok: false }); if (turn) void call("turn/interrupt", { threadId: thread, turnId: turn }).catch(() => undefined); stopTimer = setTimeout(() => end({ ok: false }), turn ? 1500 : 0); },
   };
 }

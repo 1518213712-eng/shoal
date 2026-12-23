@@ -2,15 +2,16 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { acpCard } from "./acp";
 import { Bridge } from "./bridge";
-import { approveClaude, claudeArgs } from "./claude";
+import { approveClaude, claudeArgs, claudePrompt } from "./claude";
 import { codexArgs, codexAsk, codexPolicy, unwrap } from "./codex";
 import { broke, inside, reason } from "./text";
 
 const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "shark-engine-"))), out = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "shark-out-")));
 fs.mkdirSync(path.join(cwd, "src")); fs.symlinkSync(out, path.join(cwd, "link"));
+afterAll(() => { for (const d of [cwd, out]) fs.rmSync(d, { recursive: true, force: true }); });
 
 describe("什么算改项目里的文件", () => {
   it("外面的、绕出去的、软链出去的、点开头的都不算", () => {
@@ -73,7 +74,11 @@ describe("Claude", () => {
     const at = fs.mkdtempSync(path.join(os.tmpdir(), "shark-rig-")), args = () => claudeArgs({ cwd: at, mode: "ask", lean: true, system: "S", effort: "low", launch: { harness: "claude", bin: "x", env: {}, close() {} }, tools: [] } as never, "m.json", "shark"), src = (l: string[]) => l[l.indexOf("--setting-sources") + 1];
     expect(src(args())).toBe("project");
     fs.mkdirSync(path.join(at, ".claude")); fs.writeFileSync(path.join(at, ".claude/settings.json"), "{}"); fs.writeFileSync(path.join(at, "CLAUDE.md"), "x");
-    expect(src(args())).toBe(""); expect(args().join(" ")).toContain("read CLAUDE.md"); fs.rmSync(at, { recursive: true });
+    expect(src(args())).toBe("");
+    expect(args()[args().indexOf("--system-prompt") + 1]).toBe("S");
+    expect(claudePrompt({cwd:at, prompt:"task"})).toContain("read CLAUDE.md");
+    expect(claudePrompt({cwd:at, session:"resume", prompt:"task"})).toBe("task");
+    fs.rmSync(at, { recursive: true });
   });
   it("没选「全都不问」就不带跳过权限的参数", () => { for (const mode of ["ask", "plan", "edits"] as const) expect(claudeArgs({ cwd, mode, lean: true, system: "", effort: "low", launch: { harness: "claude", bin: "x", env: {}, close() {} }, tools: [] } as never, "m.json", "shark").join(" ")).not.toMatch(/dangerously|bypass/i); });
 });
@@ -112,10 +117,15 @@ it("Claude 压缩边界和随后一轮的实际占用分别上报", async () => 
 it("订阅 Claude 读取自己的 MCP，精简模式也一样，API 才隔离",()=>{
   const cwd=fs.mkdtempSync(path.join(os.tmpdir(),"shoal-claude-"));
   try {
-    const own=claudeArgs({cwd,mode:"ask",lean:false,userMcp:true,system:"",launch:{harness:"claude",bin:"x",env:{},close(){}},tools:[]} as never,"m.json","shark");
+    const own=claudeArgs({cwd,mode:"ask",lean:false,userMcp:true,system:"",launch:{claudeOptions:{dynamic:true,toolSearch:true},harness:"claude",bin:"x",env:{},close(){}},tools:[]} as never,"m.json","shark");
     expect(own).not.toContain("--strict-mcp-config");
-    const slim=claudeArgs({cwd,mode:"ask",lean:true,userMcp:true,system:"",launch:{harness:"claude",bin:"x",env:{},close(){}},tools:[]} as never,"m.json","shark");
+    expect(own).toContain("--exclude-dynamic-system-prompt-sections");
+    expect(own).not.toContain("--tools");
+    expect(own[own.indexOf("--disallowedTools")+1]).not.toContain("ToolSearch");
+    const slim=claudeArgs({cwd,mode:"ask",lean:true,userMcp:true,system:"",launch:{claudeOptions:{dynamic:true,toolSearch:true},harness:"claude",bin:"x",env:{},close(){}},tools:[]} as never,"m.json","shark");
     expect(slim).not.toContain("--strict-mcp-config");
+    expect(slim[slim.indexOf("--tools")+1]).toContain("ToolSearch");
+    expect(slim).not.toContain("--exclude-dynamic-system-prompt-sections");
     const lean=claudeArgs({cwd,mode:"ask",lean:true,userMcp:false,system:"",launch:{harness:"claude",bin:"x",env:{},close(){}},tools:[]} as never,"m.json","shark");
     expect(lean).toContain("--strict-mcp-config");
     expect(lean).toEqual(expect.arrayContaining(["--disable-slash-commands","--tools"]));

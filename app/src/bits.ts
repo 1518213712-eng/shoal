@@ -1,6 +1,6 @@
 // 各处都用的小零件：图标、标志、状态记号。
 import { t } from "../../shared/i18n";
-import { ai, baseOf, type State } from "./data";
+import { ai, baseOf, vendorLook, type State } from "./data";
 import { callName } from "./trace";
 import { colorOf } from "./water";
 import { esc } from "./md";
@@ -16,7 +16,7 @@ const P: Record<string, string> = {
   user: "M11 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0M2.5 14a5.5 4.5 0 0 1 11 0",
   phone: "M5 1.500h6a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1ZM7.200 12.200h1.600", split: "M3 8h3M6 8c3 0 2-4.500 5-4.500h2M6 8c3 0 2 4.500 5 4.500h2M6 8h7", bend: "M4 3v5a2 2 0 0 0 2 2h6M9.500 7.500 12 10l-2.500 2.500",
   plus: "M8 3v10M3 8h10", down: "M4 6.5 8 10.5 12 6.5", right: "M6.5 4 10.5 8 6.5 12", left: "M9.5 4 5.5 8 9.5 12", up: "M8 13V3.500M4 7.500 8 3.500l4 4", search: "M7 11.500a4.500 4.500 0 1 0 0-9 4.500 4.500 0 0 0 0 9ZM10.500 10.500 14 14",
-  more: "M3.500 8h.01M8 8h.01M12.500 8h.01", close: "M4.500 4.500l7 7M11.500 4.500l-7 7", check: "M3.500 8.500 6.500 11.500 12.500 4.500", file: "M4 2.500h5L12.500 6v7.500H4zM9 2.500V6h3.500", folder: "M2.500 4.500h4l1.500 1.500h5.500v7h-11z", sun: "M8 5.200a2.800 2.800 0 1 0 0 5.600 2.800 2.800 0 0 0 0-5.600ZM8 1.500v1.300M8 13.200v1.300M1.500 8h1.300M13.200 8h1.300M3.400 3.400l.9.9M11.700 11.700l.9.9M12.600 3.400l-.9.9M4.300 11.700l-.9.9", moon: "M13 9.600A5.500 5.500 0 0 1 6.400 3 5.500 5.500 0 1 0 13 9.600Z", gear: "M3 5h6M12 5h1M3 11h1M7 11h6M10.500 3.500v3M5.500 9.500v3", side: "M2.500 3.500h11v9h-11zM9.500 3.500v9", sideL: "M2.500 3.500h11v9h-11zM6.500 3.500v9",
+  more: "M3.500 8h.01M8 8h.01M12.500 8h.01", close: "M4.500 4.500l7 7M11.500 4.500l-7 7", check: "M3.500 8.500 6.500 11.500 12.500 4.500", file: "M4 2.500h5L12.500 6v7.500H4zM9 2.500V6h3.500", folder: "M2.500 4.500h4l1.500 1.500h5.500v7h-11z", sun: "M8 5.200a2.800 2.800 0 1 0 0 5.600 2.800 2.800 0 0 0 0-5.600ZM8 1.500v1.300M8 13.200v1.300M1.500 8h1.300M13.200 8h1.300M3.400 3.400l.9.9M11.700 11.700l.9.9M12.600 3.400l-.9.9M4.300 11.700l-.9.9", moon: "M13 9.600A5.500 5.500 0 0 1 6.400 3 5.500 5.500 0 1 0 13 9.600Z", gear: "M3 5h6M12 5h1M3 11h1M7 11h6M10.500 3.500v3M5.500 9.500v3", bars: "M3.500 12.500V9M8 12.500V3.500M12.500 12.500V6.500", side: "M2.500 3.500h11v9h-11zM9.500 3.500v9", sideL: "M2.500 3.500h11v9h-11zM6.500 3.500v9",
   refresh: "M13 8a5 5 0 1 1-1.500-3.500M13 2.500v3h-3",
   swap: "M3 6h9M9.500 3.500 12 6 9.500 8.500M13 10.500H4M6.500 8 4 10.500 6.500 13",
   plug: "M3 6h10v2.5a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4zM5.5 2.5V6M10.5 2.5V6M8 12.5V15",
@@ -40,7 +40,28 @@ export const pair = ([a, b]: [string, string]) => `${esc(a)}${/^[一-鿿]/.test(
 
 /** 一串带名字的块，只动变了的那几个：正选着的字不会丢，长对话里来一个字也不用全部重画。 */
 export interface Piece { k: string; h: string }
+// 图标可能是很长的内联图片。对话的每一行只缓存厂商名，挂到 DOM 时再填同一份地址。
+export const pieceLogo = (id: string, n = 18) =>
+  `<img class="logo" data-ai="${baseOf(id)}" width="${n}" height="${n}" alt="">`;
+function parsePiece(html: string) {
+  const x = document.createElement("template");
+  x.innerHTML = html;
+  if (html.includes('class="logo"')) {
+    for (const img of x.content.querySelectorAll<HTMLImageElement>("img.logo[data-ai]:not([src])")) {
+      img.src = vendorLook(img.dataset.ai!).icon;
+    }
+  }
+  return x.content.firstElementChild as HTMLElement | null;
+}
 const had = new WeakMap<Element, string>();
+/** 正往外写的回复只换变了的段落：前面几段里选着的字不会每来一个字就丢一次。 */
+function grown(e: HTMLElement, next: HTMLElement) {
+  const now = [...e.childNodes], want = [...next.childNodes];
+  want.forEach((x, i) => { const old = now[i]; if (!old) e.append(x); else if (!old.isEqualNode(x)) old.replaceWith(x); });
+  for (const x of now.slice(want.length)) x.remove();
+  e.classList.toggle("streaming", next.matches(".streaming"));
+  if (next.matches(".streaming")) e.style.setProperty("--phase", `-${performance.now() % 1000}ms`);
+}
 export function patch(box: HTMLElement, list: Piece[], fresh: boolean) {
   if (fresh) box.replaceChildren();
   const old = new Map<string, HTMLElement>(); for (const e of [...box.children] as HTMLElement[]) e.dataset.k ? old.set(e.dataset.k, e) : e.remove();
@@ -48,12 +69,13 @@ export function patch(box: HTMLElement, list: Piece[], fresh: boolean) {
   for (const { k, h } of list) {
     let e = old.get(k); old.delete(k);
     // 秒表和逐字推送都很频繁，保留正在播放的动效。
-    if (e && had.get(e) !== h && e.matches(".runline,.stepflow")) {
-      const x = document.createElement("template"); x.innerHTML = h;
-      const next = x.content.firstElementChild as HTMLElement;
+    if (e && had.get(e) !== h && e.matches(".runline,.stepflow,.say.streaming")) {
+      const next = parsePiece(h)!;
       if (e.matches(".runline") && next.matches(".runline") && e.firstElementChild?.isEqualNode(next.firstElementChild)) {
         for (const tag of ["span", "time"]) e.querySelector(tag)!.textContent = next.querySelector(tag)!.textContent;
         had.set(e, h);
+      } else if (e.matches(".say") && next.matches(".say")) {
+        grown(e, next); had.set(e, h);
       } else if (e.matches(".stepflow") && next.matches(".stepflow")) {
         const rows = new Set([...e.querySelectorAll("li")].map((li) => li.dataset.step));
         for (const li of next.querySelectorAll("li")) {
@@ -68,7 +90,7 @@ export function patch(box: HTMLElement, list: Piece[], fresh: boolean) {
       }
     }
     if (!e || had.get(e) !== h) {
-      const x = document.createElement("template"); x.innerHTML = h; const now = x.content.firstElementChild as HTMLElement | null; if (!now) { e?.remove(); if (e === at) at = box.firstElementChild; continue; }
+      const now = parsePiece(h); if (!now) { e?.remove(); if (e === at) at = box.firstElementChild; continue; }
       if (now.matches(".streaming")) now.style.setProperty("--phase", `-${performance.now() % 1000}ms`);
       if (!fresh && !e && now.matches(".stepflow")) now.querySelector("li:last-child")?.classList.add("stepin");
       now.dataset.k = k; had.set(now, h); if (e || fresh) now.classList.add("kept");

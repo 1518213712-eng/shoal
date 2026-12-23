@@ -11,7 +11,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildOf, leftAt, type Left } from "../../shared/hub";
 import { kindOf, runs } from "../../shared/files";
-import { setLang, t } from "../../product/i18n";
+import { lang, setLang, t } from "../../product/i18n";
+import { hueOf, tintOf, type Water } from "../../shared/waters";
 import type { Settings } from "../../shared/contract";
 import type { RemoteStage } from "../../shared/remote";
 import { isSite } from "../../shared/web";
@@ -173,7 +174,9 @@ async function rejoin(): Promise<RejoinResult> {
   return "none";
 }
 let seen: Promise<string> | undefined;
-const waiting = () => `data:text/html;charset=utf-8,${encodeURIComponent(`<body style="margin:0;height:100vh;display:grid;place-items:center;background:${dark ? "#08090b" : "#f8fafc"};color:#8a919c;font:14px -apple-system">${t("后台服务中断，正在重启")}</body>`)}`;
+let water: Water = "tide", firstWindow = true;
+const background = () => tintOf(hueOf(water), dark).bg;
+const waiting = () => `data:text/html;charset=utf-8,${encodeURIComponent(`<body style="margin:0;height:100vh;display:grid;place-items:center;background:${background()};color:#8a919c;font:14px -apple-system">${t("后台服务中断，正在重启")}</body>`)}`;
 function fail() {
   const n = dialog.showMessageBoxSync({ type: "warning", message: t("后台服务启动失败"), detail: t("请重试，仍失败请查看日志"), buttons: [t("重试"), t("查看日志"), t("退出")], defaultId: 0, cancelId: 2 });
   if (n === 0 && !leaving) { falls = 0; void startHub(); } else { if (n === 1) shell.showItemInFolder(logAt); leaving = true; clearTimeout(restart); restart = undefined; app.quit(); }
@@ -200,7 +203,7 @@ function bounds(): Partial<Electron.Rectangle> {
 function open() {
   if (win) { if (win.webContents.getURL().startsWith(`${origin()}/`)) return; void win.loadURL(`${origin()}/`); return; }
   const w = (win = new BrowserWindow({
-    ...bounds(), minWidth: 720, minHeight: 520, show: false, title: t("群游"), titleBarStyle: "hiddenInset", trafficLightPosition: { x: 27, y: 27 }, backgroundColor: dark ? "#08090b" : "#f8fafc",
+    ...bounds(), minWidth: 720, minHeight: 520, show: false, title: t("群游"), titleBarStyle: "hiddenInset", trafficLightPosition: { x: 27, y: 27 }, backgroundColor: background(),
     webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
   }));
   fence(w);
@@ -215,7 +218,11 @@ function open() {
   w.on("close", (e) => { if (leaving) return; e.preventDefault(); if (w.isFullScreen()) { w.once("leave-full-screen", () => w.hide()); w.setFullScreen(false); } else w.hide(); });
   w.on("closed", () => { if (win === w) win = undefined; });
   w.webContents.on("render-process-gone", (_e, d) => { log(`shell: page gone ${d.reason}`); if (!leaving && d.reason !== "clean-exit") w.reload(); });
-  void w.loadURL(`${origin()}/`);
+  // 首帧早于网页收到 hello，提前给它同一套颜色和语言。重开窗口不再放开屏。
+  const start = new URLSearchParams({ water, theme: dark ? "dark" : "light", lang: lang() });
+  if (firstWindow) start.set("boot", "1");
+  firstWindow = false;
+  void w.loadURL(`${origin()}/?${start}`);
 }
 const show = () => { if (!win) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); };
 /** 窗口只待在自己的页面上：别的网址一律交给浏览器，新窗口不开。 */
@@ -226,9 +233,9 @@ function fence(w: BrowserWindow) {
   w.webContents.on("will-attach-webview", (e) => e.preventDefault());
   w.webContents.setWindowOpenHandler(({ url }) => { out(url); return { action: "deny" }; });
 }
-function dress(s: Settings) { setLang(s.lang); if (!follow) dark = s.theme !== "light"; tint(); menu(); }
+function dress(s: Settings) { water = s.water ?? "tide"; setLang(s.lang); if (!follow) dark = s.theme !== "light"; tint(); menu(); }
 /** 跟随系统时不锁颜色，网页才问得到系统真正的深浅。 */
-function tint() { nativeTheme.themeSource = follow ? "system" : dark ? "dark" : "light"; win?.setBackgroundColor(dark ? "#08090b" : "#f8fafc"); }
+function tint() { nativeTheme.themeSource = follow ? "system" : dark ? "dark" : "light"; win?.setBackgroundColor(background()); }
 
 // ---------- 截屏小窗：手机要连的时候才开，断了就关，屏幕录制的小点跟着灭 ----------
 function watch(stage: RemoteStage) {

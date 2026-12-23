@@ -4,10 +4,11 @@ import type { RoutingNote } from "../../hub/src/pool/pool";
 import { unread, total, type Effort, type Outside } from "../../product/contract";
 import { EFFORT, project, runs, S, stateOf } from "./state";
 import { t as tr } from "../../product/i18n";
-import { ago, refresh, say, ai, apis, baseOf, cutOf, down, effortsOf, family, here, leadAt, left, leftText, moment, nameOfModel, provOf, resetOf, sessions, uses, whyDown, whyText, type Mark, type Project, type Sub, type Talk } from "./data";
+import { ago, refresh, say, ai, apis, baseOf, cutOf, down, dry, dryWhy, effortsOf, family, here, leadAt, left, leftText, moment, nameOfModel, percent, provOf, resetOf, sessions, uses, whyDown, whyText, type Mark, type Project, type Sub, type Talk } from "./data";
 import { A, call, link } from "./live";
 import { dayName, kilo } from "./charts";
 import { Figure, person } from "./person";
+import { drawMap } from "./tracks";
 import { colorOf, splash } from "./water";
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
@@ -19,7 +20,7 @@ export const nav = { talk: (_: Talk) => {}, sub: (_t: Talk, _u: Sub) => {}, mark
 
 // 5×7 的点阵字，和鲨鱼身上的格子是同一种
 const FONT: Record<string, number[]> = { 0: [14, 17, 19, 21, 25, 17, 14], 1: [4, 12, 4, 4, 4, 4, 14], 2: [14, 17, 1, 2, 4, 8, 31], 3: [31, 2, 4, 2, 1, 17, 14], 4: [2, 6, 10, 18, 31, 2, 2], 5: [31, 16, 30, 1, 1, 17, 14], 6: [6, 8, 16, 30, 17, 17, 14], 7: [31, 1, 2, 4, 8, 8, 8], 8: [14, 17, 17, 14, 17, 17, 14], 9: [14, 17, 17, 15, 1, 2, 12], ".": [0, 0, 0, 0, 0, 2, 2], k: [16, 16, 18, 20, 24, 20, 18], M: [17, 27, 21, 21, 17, 17, 17] };
-export function matrix(text: string, px = 5) {
+export function matrix(text: string, px = 6) {
   let x = 0, out = "";
   const w = +(px - 0.8).toFixed(2);
   for (const ch of text) {
@@ -29,6 +30,14 @@ export function matrix(text: string, px = 5) {
   }
   const W = Math.max(0, (x - 1) * px), H = 7 * px;
   return `<svg class="matrix" role="img" aria-label="${text}" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${out}</svg>`;
+}
+
+/** 数变了只翻变掉的那几格：不亮了的翻走，新亮的翻出来，没变的不动。 */
+function flip(dd: HTMLElement, text: string) {
+  const lit = () => new Map([...dd.querySelectorAll("rect:not(.off)")].map((r) => [`${r.getAttribute("x")},${r.getAttribute("y")}`, r]));
+  const was = lit(); dd.innerHTML = matrix(text); const now = lit();
+  for (const [at, r] of now) if (!was.has(at)) r.classList.add("on");
+  for (const [at, r] of was) if (!now.has(at)) { r.setAttribute("class", "off"); dd.firstElementChild!.append(r); }
 }
 
 let figure: Figure | null = null;
@@ -84,12 +93,10 @@ function pie(l: Seat[], sum: number): string {
 /** 一家的额度：还剩几成、什么时候恢复；这会儿派不了的写为什么。拿不到的照实写，不估。 */
 function quota(id: string): string {
   const n = left(id), at = resetOf(id), back = at ? `<small class="rs">${esc(tr("{at}恢复", { at }))}</small>` : "";
-  if (down(id)) {
-    const why = whyDown(id), next = `${why}${tr("。")}${tr("点击查看额度了解下一步")}`;
-    return (n ?? 100) < 5 ? `<span class="qt low"><s style="--p:0%"></s><small>${tr("已用尽")}</small></span>${back}` : `<span class="qt low wide" title="${esc(next)}" aria-label="${esc(next)}"><small>${esc(why)}</small></span>`;
-  }
+  const out = dry(id), tip = (why: string) => esc(`${why}${tr("。")}${tr("点击查看额度了解下一步")}`);
+  if (down(id) && (!out || n === null)) return `<span class="qt low wide" title="${tip(whyDown(id))}" aria-label="${tip(whyDown(id))}"><small>${esc(whyDown(id))}</small></span>`;
   if (n === null) { const m = leftText(id); return `<span class="qt wide"><small>${m ? esc(tr("余额 {n}", { n: m })) : tr("官方未提供剩余额度")}</small></span>`; }
-  return `<span class="qt${n < 20 ? " low" : ""}"><s style="--p:${n}%"></s><small>${tr("剩 {n}%", { n })}</small></span>${back}`;
+  return `<span class="qt${n < 20 || out ? " low" : ""}"${out ? ` title="${tip(dryWhy(id))}"` : ""}><s style="--p:${n}%"></s><small>${n <= 0 ? tr("已用尽") : tr(n < 5 ? "仅剩 {n}%" : "剩 {n}%", { n: percent(n) })}</small></span>${back}`;
 }
 /**
  * 两栏，各管各的：左边是这个项目自己花的（各家占多少画成饼，近 14 天每天多少），右边是这台电脑上各家的额度（所有项目合着用，画成横条）。
@@ -203,7 +210,18 @@ function node(group: Talk[], latest: Talk, all: boolean): string {
   const when = [latest.when, mins ? tr("耗时 {n} 分钟", { n: mins }) : "", tokens ? `${kilo(tokens)} token` : "", active.some((x) => x.lanes) ? tr("分工已调整") : ""].filter(Boolean).join(" · ");
   return `<li class="node${gone ? " gone" : st === "wait" ? " ask" : st === "work" ? " run" : ""}" data-line="${t.id}" style="--who:${colorOf(t.boss)}">
     <div class="nh"><button type="button" class="nt"><b class="t">${esc(t.title)}</b>${fresh ? `<em class="unread" role="img" aria-label="${tr("未读")}"></em>` : ""}${badge}</button><button class="ib" type="button" data-pop="row" data-id="${t.id}" aria-haspopup="menu" aria-label="${tr("对话操作")}">${MORE}</button></div>
-    <small class="when">${when}</small>${gone ? "" : `<ol class="route">${(all ? group : active).map(route).join("")}</ol>`}</li>`;
+    <small class="when">${when}</small>${active.reduce((n, x) => n + x.subs.length, 0) > 1 ? `<canvas class="nmap" data-map="${active.map((x) => x.id).join(" ")}" aria-hidden="true"></canvas>` : ""}${gone ? "" : `<ol class="route">${(all ? group : active).map(route).join("")}</ol>`}</li>`;
+}
+/** 每段对话标题下的小图：几家并行、谁还在做，一眼看完。指着下面哪一件，图里就只亮它那一道。 */
+let mapAt = 0, mapNight = false, pointed = "";
+const sized = new ResizeObserver(() => { mapAt = 0; });
+function maps(all: boolean) {
+  const talks = project().talks;
+  for (const c of document.querySelectorAll<HTMLCanvasElement>(`.lineage ${all ? "" : ":is(.run, .ask) > "}.nmap`)) {
+    const ids = c.dataset.map!.split(" "), subs = talks.filter((t) => ids.includes(t.id)).flatMap((t) => t.subs);
+    if (subs.length) drawMap(c, subs, subs.some((u) => u.id === pointed) ? pointed : "", true);
+  }
+  mapAt = performance.now(); mapNight = S.night;
 }
 /** 主对话彼此平行，所以并排。只有一段对话里面才有先后，追问是接着说的话，过程接在同一列里。 */
 function lineage(p: Project): string {
@@ -336,6 +354,10 @@ export function drawHome(box: HTMLElement, p: Project) {
   });
   // 列上进主对话，过程里的行各自带着所属对话，派出去的活优先
   const tree = box.querySelector<HTMLElement>(".lineage")!;
+  sized.disconnect(); sized.observe(tree);
+  const point = (id = "") => { if (id !== pointed) { pointed = id; maps(true); } };
+  for (const ev of ["pointerover", "focusin"]) tree.addEventListener(ev, (e) => point((e.target as HTMLElement).closest<HTMLElement>("[data-sub]")?.dataset.sub));
+  for (const ev of ["pointerleave", "focusout"]) tree.addEventListener(ev, () => point());
   tree.addEventListener("keydown", (e) => {
     if (e.isComposing || (e.key !== "Enter" && e.key !== " ")) return;
     const row = (e.target as HTMLElement).closest<HTMLElement>("[data-mark]");
@@ -361,7 +383,7 @@ let owed = 0;
 function update(p: Project) {
   const box = $(".home");
   if (!box) return;
-  facts(p).forEach(([, v, s], i) => { const d = box.querySelectorAll<HTMLElement>(".about dl div")[i]; if (!d) return; d.querySelector("small")!.textContent = s; if (d.dataset.n !== v) { d.dataset.n = v; d.querySelector("dd")!.innerHTML = matrix(v); d.classList.add("still"); } });
+  facts(p).forEach(([, v, s], i) => { const d = box.querySelectorAll<HTMLElement>(".about dl div")[i]; if (!d) return; d.querySelector("small")!.textContent = s; if (d.dataset.n !== v) { d.dataset.n = v; flip(d.querySelector("dd")!, v); d.classList.add("still"); } });
   // 各块都是算出一段字再比：没变就不动。变了要重画时，菜单正开着的先不动（不然它挂着的那个按钮没了），键盘焦点原来在哪一项还放回哪一项
   for (const [q, html] of [[".spend", spend(p)], [".lineage", lineage(p)], [".outsideList", outside(p.id)]] as const) {
     const e = box.querySelector<HTMLElement>(q); if (!e || e.dataset.h === html) continue;
@@ -373,7 +395,13 @@ function update(p: Project) {
       : line && f.dataset.mark !== undefined ? `${hop}${mark}, ${hop} ${mark}`
       : line ? `.node[data-line="${line}"] ${f.dataset.pop ? ".ib" : ".nt"}` : f.dataset.act ? `[data-act="${f.dataset.act}"]` : "";
     e.innerHTML = html; e.dataset.h = html;
+    if (q === ".lineage") maps(true);
     if (back) e.querySelector<HTMLElement>(back)?.focus({ preventScroll: true });
   }
 }
-export function stepHome(dt: number, calm: boolean) { figure?.step(dt, { aim, who: colorOf(project().boss), night: S.night, still: calm }); }
+export function stepHome(dt: number, calm: boolean) {
+  // 没人在做就不动；换了主题、换了宽窄全部重画
+  const all = !mapAt || mapNight !== S.night;
+  if (built && (all || performance.now() - mapAt > 1000)) maps(all);
+  figure?.step(dt, { aim, who: colorOf(project().boss), night: S.night, still: calm });
+}

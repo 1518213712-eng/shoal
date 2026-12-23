@@ -66,6 +66,22 @@ it("画布上的 Stitch 拖入车道后，提交不带模型的成员", async ()
     expect(shark).toBeDefined();
     expect(shark!.nodes[0]).toBeCloseTo(restored!.x);
     expect(shark!.nodes[1]).toBeCloseTo(restored!.y);
+
+    // 拖到一半被系统打断：成员留在原处，也不往后台存。
+    const saved = vi.mocked(call).mock.calls.length;
+    events.pointerdown({ clientX: restored!.x, clientY: restored!.y });
+    events.pointermove({ clientX: restored!.x + 300, clientY: 880 });
+    events.pointercancel({ clientX: restored!.x + 300, clientY: 880, type: "pointercancel" });
+    expect(TABLE[0]!.team).toEqual([{ who: "api-a", model: "" }]);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(vi.mocked(call).mock.calls.length).toBe(saved);
+
+    // 换到别的类时，手动设过的强度和速度都要跟着走，明确指定的标准速度也算。
+    TABLE.length = 0;
+    TABLE.push({ id: "a", name: "甲", hint: "", how: "auto", team: [{ who: "api-b", model: "m", effort: "high", fast: false }], spare: [] }, { id: "b", name: "乙", hint: "", how: "auto", team: [], spare: [] });
+    water.move({ lane: "a", zone: "team", id: "api-b", model: "m" }, { lane: TABLE[1]!, zone: "spare" }, 0);
+    expect(TABLE[0]!.team).toEqual([]);
+    expect(TABLE[1]!.spare).toEqual([{ who: "api-b", model: "m", effort: "high", fast: false }]);
   } finally {
     TABLE.length = 0;
     vi.useRealTimers();

@@ -4,7 +4,7 @@
 .link-host { margin-left: .45em; font: 11px/1.5 var(--mono); color: var(--soft); word-break: normal; }
 .say [data-copy-link] { font-size: 13px; color: var(--soft); padding-inline: 5px; border-radius: 6px; }
 .say [data-copy-link]:hover { background: var(--hover); color: var(--ink); }
-dialog.reader { box-sizing: border-box; margin: auto; width: min(840px, 95vw); height: min(880px, 87vh); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 20px; padding: 0; box-shadow: 0 22px 80px #0003; }
+dialog.reader { box-sizing: border-box; margin: auto; width: min(840px, 95vw); height: min(880px, 87vh); color: var(--ink); background: color-mix(in srgb, var(--w-panel) 94%, var(--w-mid)); border: 1px solid var(--edge-quiet); border-radius: 20px; padding: 0; box-shadow: 0 22px 80px #0003; }
 .reader[open] { display: grid; grid-template-rows: auto minmax(0,1fr) auto; }
 .reader::backdrop { background: #10121959; }
 .reader header, .reader footer { display: flex; align-items: center; gap: 8px; padding: 10px 16px; min-width: 0; }

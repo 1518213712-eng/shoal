@@ -1,0 +1,41 @@
+#pop[data-key="who"] .in:has(.plan) { width: 572px; }
+@media (min-width: 561px) {
+  .plan > div > div > .plan-member { grid-template-columns: minmax(0, 1fr) 270px; }
+}
+.plan-member .plan-controls { grid-template-columns: minmax(0, 1fr) 118px 60px; }
+.plan-effort-name small { display: block; color: var(--w-accent); font-size: 11px; }
+#pop .plan-effort {
+  --pad: 11px;
+  --gap: max(24px, (100% - 2 * var(--pad)) * 1.35 / var(--top));
+  --step: (100% - 2 * var(--pad) - var(--gap)) / max(1, var(--top) - 1);
+  background: color-mix(in srgb, var(--w-mid) 12%, transparent);
+}
+#pop .plan-effort .cells { inset: 0 var(--pad) 0 calc(var(--pad) + var(--gap)); }
+#pop .plan-effort .cells b { opacity: .6; height: 12px; background: var(--w-mid); transition: none; }
+#pop .plan-effort .cells b.y { opacity: 1; background: var(--who); animation: none; }
+#pop .plan-effort .knob {
+  left: calc(var(--pad) + min(var(--k), 1) * var(--gap) + max(0, var(--k) - 1) * var(--step));
+  box-shadow: inset 0 0 0 1px var(--w-accent), 0 1px 4px #0002;
+}
+#pop .plan-effort[aria-valuemax="1"] { --gap: calc(100% - 2 * var(--pad)); }
+#pop .plan-effort[aria-valuemin="0"][aria-valuenow="0"] .knob {
+  background: var(--w-lit);
+  box-shadow: inset 0 0 0 1.5px var(--w-accent);
+}
+#tags .slot-effort, .reset-efforts {
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--w-accent);
+  border-radius: 6px;
+  padding: 2px 5px;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+#tags .slot:has(.slot-effort) .md { max-width: 50%; }
+#tbar-spread:has(.reset-efforts) { display: flex; gap: 12px; align-items: center; }
+#tags:not(.stack):not(.list) .slot-effort { order: 3; line-height: 15px; padding: 1px 3px; }
+#tags:not(.stack):not(.list) .slot:has(.slot-effort) .md { flex: 1 1 0; min-width: 0; justify-content: end; }
+#pop .plan-effort .cells b:not(.y) { opacity: .68; background: var(--w-accent); }
+/* 矮窗里成员可滚动，应用按钮始终露出来。 */
+#pop[data-key="who"] .in:has(.plan) { display: flex; flex-direction: column; }
+#pop .plan { min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+#pop .plan + footer { flex: none; }

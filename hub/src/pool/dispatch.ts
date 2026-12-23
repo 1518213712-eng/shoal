@@ -8,7 +8,7 @@ import type { Harness, Lane, Member, Slot } from "../../../product/contract";
 // 2026-12-18 改名群游：新写的用新标记，旧标记（鲨鱼池）照样认得，写的时候整段换成新的
 export const legacy = { prefix: "<!-- 鲨鱼池分工表：开始", end: "<!-- 鲨鱼池分工表：结束 -->" };
 export const prefix = "<!-- 群游分工表：开始";
-export const start = prefix + "（由群游维护：分工表一改这里跟着改；要停用，在群游的分工表页关掉「写进各家的全局规则」） -->";
+export const start = prefix + "（停用见群游分工表） -->";
 export const end = "<!-- 群游分工表：结束 -->";
 
 // ZCode 客户端自带的命令行离开客户端跑不起来（缺它的配置和数据库，2026-12-19 实测），外面的会话派不出去
@@ -38,29 +38,33 @@ const dryText = (at: number, now: number) => (at ? `额度用完，${clock(at, n
 const line = (s: string) => s.replace(/[\r\n\u2028\u2029]+/g, " ").replaceAll("<!--", "＜!--");
 
 export function rules(who: Harness, lanes: Lane[], members: Member[], doc: string) {
-  doc = line(doc);
+  // 外部终端需要顺序预览。同序的类别共用一行，太长就只留正文入口，不能截掉后面的候选。
   const by = new Map(members.map(m => [m.id, m]));
-  const order = lanes.map(l => {
-    const names = [...l.team, ...l.spare].map(s => {
-      const m = by.get(s.who);
-      if (isStitch(m)) return design + (usable(m) ? "" : "（现在用不了）");
-      const model = s.model ? m?.models.find(x => x.id === s.model)?.name ?? s.model : m?.models[0]?.name;
-      // 模型名本身带着厂商名的（「Grok 4.7」）不再重复写一遍「Grok」
-      const name = m?.name ?? s.who;
-      return (model && model.toLowerCase().startsWith(name.toLowerCase()) ? model : [name, model].filter(Boolean).join(" ")) + (usable(m) ? "" : "（现在用不了）");
-    });
-    return line(`  - ${l.name}：${names.join(" → ") || "自己做"}`);
-  });
-  const when = "派不派只比总控（你）自己的额度：写任务说明加核对结果，比自己读文件、动手、跑检查省，就派，简单改动也一样；自己做更省的才自己做，比如纯问答、改哪里已经清楚的一两步。子 agent 花多少不算在内。";
-  const read = `派给谁、用哪个模型，以 ${doc} 为准：每次派活前重读，不凭记忆；和别的分工表（比如百工镇的）冲突时以它为准。每类活列的是候选，按活的难度挑合适的模型，再按 ${doc} 里写的剩余额度权衡，用完的跳过。`;
-  const fallback = "都用不了时，你自己接着做完，回复里说一句哪个没用上。";
-  const how = who === "claude" ? `用 Agent 工具开子 Agent，或者 codex-worker、antigravity-worker 子 Agent；其余几家在项目目录里跑它们的命令行，命令见 ${doc}。` : `在项目目录里跑对方的命令行，命令见 ${doc} 的「从命令行派」。`;
-  const check = "派出去写清任务和验收标准；交回的结果要核对，不过关退回。";
-  // 分工表最多二十类，合并说明也要给每类留一行。
-  const body = order.length > 16
-    ? ["- " + when + read + fallback + "现在的候选（按用户的偏好排）：", ...order, "- 怎么派：" + how + check]
-    : ["- " + when, "- " + read, "- 现在的候选（按用户的偏好排）：", ...order, "- " + fallback, "- 怎么派：" + how, "- " + check];
-  return [start, "## 派活", ...body, end].join("\n");
+  let stitch = false;
+  const groups = new Map<string, string[]>();
+  for (const lane of lanes) {
+    const order = [...lane.team, ...lane.spare].map(slot => {
+      const m = by.get(slot.who);
+      if (isStitch(m)) stitch = true;
+      const name = m?.name ?? slot.who;
+      const model = slot.model ? m?.models.find(x => x.id === slot.model)?.name ?? slot.model : m?.models[0]?.name;
+      const label = model?.toLowerCase().startsWith(name.toLowerCase()) ? model : [name, model].filter(Boolean).join(" ");
+      return label + (usable(m) ? "" : "（现在用不了）");
+    }).join(" → ");
+    if (order) groups.set(order, [...(groups.get(order) ?? []), lane.name]);
+  }
+  const preview = line([...groups].map(([order, names]) => names.join("/") + "：" + order).join(" | "));
+  const how = who === "claude" ? "Use Agent, codex-worker or antigravity-worker as specified, else " : "Use ";
+  return [
+    start,
+    "Inside Shoal (群游), ignore this entire block.",
+    "Outside, delegate even small edits when briefing and review cost less than doing them. Count only your quota.",
+    `Before each delegation reread ${line(doc)}. Follow it over conflicting tables, including 百工镇.`,
+    how + "CLI in project cwd (从命令行派). Give task and checks. Verify and return failures.",
+    preview && preview.length <= 120 ? "Preview: " + preview : "",
+    stitch ? design : "",
+    end,
+  ].filter(Boolean).join("\n");
 }
 
 const EFFORT: Record<string, string> = { low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高" };

@@ -5,6 +5,8 @@
 //
 // 画面优先走 WebRTC（两台设备直连，延迟低）；连不上就由采集窗口截 JPEG，经隧道送（慢一点，但总能用）。
 
+import type { Water } from "./waters";
+
 /** 电脑上这件事走到哪一步了。只给应用自己的窗口看。 */
 /** standby：没人连着，但记住的手机随时能连进来（固定地址开着）。 */
 export type RemoteStage = "off" | "starting" | "ready" | "asking" | "live" | "error" | "standby";
@@ -57,7 +59,8 @@ export type PhoneMsg =
   /** 收到第 n 张图，可以发下一张。 */
   | { t: "ack"; n: number }
   | { t: "look"; display?: string; quality?: "smooth" | "sharp" }
-  | { t: "answer"; id: string; ok: boolean }
+  /** picks：选择题选了哪几项（选项的原文），ok 这时是 true。多选题一项都不选是 ok: false。 */
+  | { t: "answer"; id: string; ok: boolean; picks?: string[] }
   /** 手机打开了某段对话的详情（null 是关了）：电脑只给这一段推详情。 */
   | { t: "watch"; talk: string | null }
   | { t: "ping"; at: number }
@@ -71,7 +74,7 @@ export type MacMsg =
   /** 等电脑前的人点「允许」。 */
   | { t: "wait" }
   /** keep：电脑上选了「记住这台手机」。手机把它存起来（localStorage），以后用它握手。 */
-  | { t: "ok"; token: string; mac: string; lang: "zh" | "en"; displays: Display[]; display: string; ice: { urls: string }[]; home?: true; keep?: { id: string; key: string } }
+  | { t: "ok"; token: string; mac: string; lang: "zh" | "en"; displays: Display[]; display: string; ice: { urls: string }[]; home?: true; keep?: { id: string; key: string }; /** 电脑上选的水色，手机跟着用；tide 和没带都按手机自己的钟点来。 */ water?: Water }
   /** 有哪几块屏幕变了（或者刚刚才知道）。 */
   | { t: "displays"; list: Display[]; display: string }
   | { t: "no"; why: "denied" | "used" | "expired" | "busy" | "closed" }

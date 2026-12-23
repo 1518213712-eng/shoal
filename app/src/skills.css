@@ -1,6 +1,8 @@
 /* 技能管理页：黑白双主题、像素格矩阵、无卡片无阴影无新色。所有选择器以 #skills 开头。 */
 #skills {
-  background: var(--bg);
+  /* 表头和左列滚动时要盖住底下的格子，得是实色；取水面往下一点的颜色，和整页接得上 */
+  --bg: color-mix(in srgb, var(--w-deep) 70%, var(--w-bg));
+  background: none;
   color: var(--ink);
   overflow: hidden;
   font: 400 14px/1.5 var(--sans);
@@ -132,12 +134,8 @@
 }
 
 #skills .sk-tools .seg button[aria-pressed="true"] {
-  background: var(--on);
-  color: var(--ink);
-}
-
-[data-theme="white"] #skills .sk-tools .seg button[aria-pressed="true"] {
-  background: var(--bg);
+  background: var(--w-accent);
+  color: var(--w-on);
 }
 
 #skills .sk-actions {
@@ -1008,7 +1006,7 @@
 #skills .sk-local-tools { display: flex; align-items: center; gap: 12px; white-space: nowrap; }
 #skills .sk-local-tools .btn { padding: 0 10px; border-radius: 10px; background: var(--hover); box-shadow: none; }
 #skills .sk-local-tools .btn:hover { background: var(--on); }
-#skills .sk-local-tools [aria-pressed="true"].btn { background: var(--ink); color: var(--bg); }
+#skills .sk-local-tools [aria-pressed="true"].btn { background: var(--w-accent); color: var(--w-on); }
 #skills .sk-reset { font-size: 13px; height: 32px; color: var(--soft); }
 #skills .sk-reset:disabled { color: var(--faint); cursor: default; }
 #skills .sk-reset:enabled:hover, #skills .sk-view:hover { text-decoration: underline; }
@@ -1049,7 +1047,7 @@
   text-overflow: ellipsis;
 }
 #skills .sk-view { text-align: left; font: 500 14px/22px var(--mono); }
-#skills .sk-different { font-size: 12px; color: var(--amber); white-space: nowrap; }
+#skills .sk-different { font-size: 12px; color: var(--w-accent); white-space: nowrap; }
 #skills .sk-version { flex: none; max-width: 22%; color: var(--soft); font: 12px var(--mono); }
 #skills .sk-origin, #skills .sk-description, #skills .sk-caption span, #skills .sk-tray {
   font-size: 13px;
@@ -1139,8 +1137,8 @@
 }
 #skills .sk-tray:has(.sk-picked) {border-style:solid;}
 #skills .sk-caption strong {display:flex;align-items:center;gap:7px;font-weight:570;letter-spacing:-.01em;}
-#skills .sk-caption strong :is(svg,b) {color:var(--lagoon);}
-#skills .sk-caption strong b {font:550 12px/20px var(--mono);background:color-mix(in srgb,var(--lagoon) 10%,transparent);border-radius:7px;min-width:22px;text-align:center;padding-inline:5px;}
+#skills .sk-caption strong svg {color:var(--lagoon);}
+#skills .sk-caption strong b {color:var(--soft);font:550 12px/20px var(--mono);background:color-mix(in srgb,var(--lagoon) 10%,transparent);border-radius:7px;min-width:22px;text-align:center;padding-inline:5px;}
 #skills .sk-tray:has(.sk-invite) {align-content:center;}
 #skills .sk-invite {display:flex;align-items:center;gap:10px;color:var(--soft);font-size:13px;line-height:1.6;}
 #skills .sk-invite .ic {flex:none;color:var(--lagoon);width:18px;height:18px;}
@@ -1164,7 +1162,7 @@
 #skills .sk-audit-row small { display: block; color: var(--soft); font: 400 11px/1.4 var(--sans); overflow-wrap: anywhere; }
 #skills .sk-added, #skills .sk-option:has(.sk-added) .sk-view {color:var(--lagoon);}
 #skills .sk-option:has(.sk-added) .sk-grip {width:5px;height:5px;background:var(--lagoon);border-radius:50%;justify-self:center;}
-#skills .sk-option:hover .btn:enabled {background:var(--ink);color:var(--bg);}
+#skills .sk-option:hover .btn:enabled {background:var(--w-accent);color:var(--w-on);}
 #skills .sk-option .sk-stale { color: var(--amber); border-color: color-mix(in srgb,var(--amber) 35%,transparent); }
 #skills .sk-change {border-radius:10px;padding:8px 10px;margin-bottom:6px;gap:8px;flex-wrap:wrap;}
 #skills .sk-change span {min-width:0;overflow-wrap:anywhere;flex:1 1 160px;}

@@ -31,7 +31,8 @@ export function askLine(a: Ask, k?: Talk): string {
   const l = (a.options ?? []).slice(0, 3), short = !a.multi && l.length && l.every((o) => o.title.length < 14);
   return `<div class="line" ${st}>${who}<span>${esc(a.title)}</span><i class="grow"></i>${short ? [...l].sort((x, y) => Number(!!x.best) - Number(!!y.best)).map((o) => `<button type="button" class="${o.best ? "go" : ""}" data-act="choose" data-id="${esc(o.title)}">${esc(o.title)}</button>`).join("") : `<button class="go" type="button" data-act="asker" data-id="${a.id}">${t("查看")}</button>`}</div>`;
 }
-export function askHtml(a: Ask, k?: Talk): string {
+/** held：输入框里正写着别的，没让给这一条。想在这儿写几句，得自己点一下。 */
+export function askHtml(a: Ask, k?: Talk, held = false): string {
   const id = askerOf(a, k), name = caller(a, id), job = k?.subs.find((u) => u.id === a.job), more = A.asks.filter((x) => x.talk === a.talk).length - 1;
   if (ticked.id !== a.id) { ticked.id = a.id; ticked.set.clear(); }
   const by = `<p class="by">${a.by ? `${logo(a.by, 14)}${esc(t("{name} 派发给", { name: ai(a.by).name }))}` : ""}${logo(id, 14)}<b>${esc(name)}</b>${job ? `<span>${esc(job.title)}</span>` : ""}${more > 0 ? `<em>${t("还有 {n} 项", { n: more })}</em>` : ""}</p>`;
@@ -47,11 +48,12 @@ export function askHtml(a: Ask, k?: Talk): string {
       </div>${list([
         { act: "yes", name: t("允许一次"), more: t("下次仍会询问"), best: true },
         { act: "always", name: t("本项目始终允许"), more: t("查看授权范围") },
-        { act: "no", name: t("拒绝"), more: t("将尝试其他方式继续") }
+        { act: "no", name: t("拒绝"), more: t("将尝试其他方式继续") },
+        ...(held ? [{ act: "mine", name: t("写明理由再拒绝"), more: t("正在写的草稿会先收好") }] : [])
       ])}</div>`;
   }
-  const opt = a.options ?? [];
-  return `<div class="ask" style="--who:${colorOf(id)}"><div class="q">${by}<h3>${esc(a.title)}</h3>${a.why ? `<p>${esc(a.why)}</p>` : ""}</div>${full ? `<pre class="full1" tabindex="0">${esc(full)}</pre>` : ""}${opt.length ? list([...opt.map((o) => ({ act: a.multi ? "tick" : "choose", id: o.title, name: o.title, more: o.why ?? "", ...(o.best ? { best: true } : {}), ...(a.multi ? { tick: ticked.set.has(o.title) } : {}) })), ...(a.multi ? [{ act: "picks", name: ticked.set.size ? t("确认已选 {n} 项", { n: ticked.set.size }) : t("均不选择"), more: "" }] : [])]) : `<p class="free">${t("在下方输入回复")}</p>`}</div>`;
+  const opt = a.options ?? [], own: Row[] = held ? [{ act: "mine", name: opt.length ? t("自己写回答") : t("写回答"), more: t("正在写的草稿会先收好") }] : [];
+  return `<div class="ask" style="--who:${colorOf(id)}"><div class="q">${by}<h3>${esc(a.title)}</h3>${a.why ? `<p>${esc(a.why)}</p>` : ""}</div>${full ? `<pre class="full1" tabindex="0">${esc(full)}</pre>` : ""}${opt.length ? list([...opt.map((o) => ({ act: a.multi ? "tick" : "choose", id: o.title, name: o.title, more: o.why ?? "", ...(o.best ? { best: true } : {}), ...(a.multi ? { tick: ticked.set.has(o.title) } : {}) })), ...(a.multi ? [{ act: "picks", name: ticked.set.size ? t("确认已选 {n} 项", { n: ticked.set.size }) : t("均不选择"), more: "" }] : []), ...own]) : held ? list(own) : `<p class="free">${t("在下方输入回复")}</p>`}</div>`;
 }
 let move = (_: number) => false;
 /** 输入框空着时，方向键和回车归这里管。 */

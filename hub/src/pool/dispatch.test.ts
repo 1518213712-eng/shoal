@@ -36,7 +36,14 @@ it("分工表写成给外面的 Claude 会话读的规则：先后、模型、�
 it("全局规则和分工表都叫派简单改动，旧的「几步能做完的自己做」不再出现", () => {
   const global = rules("claude", lanes, members, "~/.sharkpool/dispatch.md");
   const doc = dispatchText(lanes, members, Date.UTC(2026, 11, 19));
-  expect(global).toContain("派不派只比总控（你）自己的额度：写任务说明加核对结果，比自己读文件、动手、跑检查省，就派，简单改动也一样；自己做更省的才自己做，比如纯问答、改哪里已经清楚的一两步。子 agent 花多少不算在内。");
+  expect(global.split("\n")[1]).toContain("Inside Shoal (群游), ignore this entire block.");
+  expect(global).toContain("delegate even small edits");
+  expect(global).toContain("Before each delegation reread ~/.sharkpool/dispatch.md");
+  expect(global).toContain("Count only your quota");
+  expect(global).toContain("Verify and return failures");
+  expect(global.length).toBeLessThan(660);
+  const long = lanes.map(l => ({...l, name:"x".repeat(130)}));
+  expect(rules("claude",long,members,"dispatch.md")).not.toContain("Preview:");
   expect(doc).toContain("- 派不派只比总控自己的额度：派出去花的是写任务说明加核对结果，自己做花的是读文件、动手、跑检查。派出去更省就派，简单改动也一样；子 agent 花多少不算在内，总控的额度更要紧。");
   expect(doc).toContain("- 自己做更省的才自己做：纯问答（不用读这份表），或者改哪里已经清楚、一两步就完。要先翻文件才知道改哪里的，多半派出去更省：只说目标，不用自己先把文件和行号找好。");
   for (const text of [global, doc]) {

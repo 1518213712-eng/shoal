@@ -1,0 +1,359 @@
+import path from "node:path";
+import { codexOnly, type Effort, type Job, type Member, type Project, type Ses } from "../../../../product/contract";
+import { t } from "../../../../product/i18n";
+import { clip } from "../../engine/text";
+import { type RunEnd } from "../../engine/types";
+import { summarize } from "../report";
+import { skillList, memoUpdate, OPINION, projectText, WORKER } from "../prompts";
+import { Scribe } from "../scribe";
+import { newId, type Native, type Saved } from "../store";
+import {
+  MIN,
+  WINDOW,
+  WARM,
+  COLD,
+  PER_TALK,
+  ALL,
+  RESULT,
+  CONTINUE_PROMPT,
+  type Plan,
+  type QuotaChoice,
+  isDone,
+  skillUpdate,
+  lively,
+  PoolState,
+} from "./state";
+import { getMember, modelCap } from "./models";
+import { settle } from "./settle";
+import { run } from "./run";
+import { allowed, isCodexJob, codexFailure, swap, projectAt, keep, holdJob } from "./quota";
+
+// ---------- 子 agent ----------
+export function reusable(ctx: PoolState, s: Saved, job: Job, m: Member, model: string) {
+  const k = s.talk,
+    cap = Math.round(Math.min(WINDOW, modelCap(m, model)) * 0.85),
+    now = Date.now();
+  const busy = new Set(k.jobs.filter((j) => !j.ext && !isDone(j) && j !== job).map((j) => j.ses));
+  const required = job.skills?.join("\n") ?? "";
+  return k.ses
+    .filter(
+      (x) =>
+        (s.back.ses[x.id]?.required ?? "") === required &&
+        !x.ext &&
+        x.who === m.id &&
+        x.model === model &&
+        x.dir === job.dir &&
+        !busy.has(x.id) &&
+        x.used < Math.min(cap, now - x.at < 10 * MIN ? WARM : COLD),
+    )
+    .sort((a, b) => b.at - a.at)[0];
+}
+
+/** 给这件活找一段对话：能续就续，装满了或者凉透了就带着结论新开。 */
+export function openSession(ctx: PoolState, s: Saved, job: Job, m: Member, model: string, effort: Effort, fast: boolean) {
+  const k = s.talk,
+    cap = Math.round(Math.min(WINDOW, modelCap(m, model)) * 0.85),
+    now = Date.now();
+  for (const x of k.ses)
+    if (!x.ext && x.who === m.id && x.model === model) {
+      x.cap = cap;
+      x.full = x.used >= cap;
+    }
+  // 旧会话中可能还留着工具结果和技能正文，只有派单范围相同才续用。
+  const free = reusable(ctx, s, job, m, model);
+  const plain = codexOnly(effort) ? "medium" : effort;
+  const ses: Ses = free ?? {
+    id: newId("s"),
+    who: m.id,
+    n: k.ses.filter((x) => x.who === m.id).length + 1,
+    model,
+    effort: plain,
+    ...(codexOnly(effort) ? { codexEffort: effort } : {}),
+    fast,
+    used: 0,
+    cap,
+    at: now,
+    ...(job.dir ? { dir: job.dir } : {}),
+  };
+  if (!free) k.ses.push(ses);
+  ses.at = now;
+  ses.cap = cap;
+  ses.effort = plain;
+  if (codexOnly(effort)) ses.codexEffort = effort;
+  else delete ses.codexEffort;
+  ses.fast = fast;
+  job.ses = ses.id;
+  job.who = m.id;
+}
+
+export function draw(ctx: PoolState, s: Saved, p: Project, job: Job) {
+  const l = lively(ctx, s),
+    controller = new AbortController();
+  ctx.store.item(job.ses, { id: newId("i"), at: Date.now(), t: "say", text: job.task, by: s.talk.boss });
+  const done = ctx.o.accounts.draw!(p, job, controller.signal).then<RunEnd, RunEnd>(
+    (result) => {
+      if (controller.signal.aborted) return { ok: false };
+      job.result = result;
+      ctx.store.item(job.ses, { id: newId("i"), at: Date.now(), t: "say", text: result });
+      return { ok: true };
+    },
+    (e: Error) => ({ ok: false, why: "error", error: e.message }),
+  );
+  l.jobs.set(job.id, { done, say: () => false, stop: () => controller.abort() });
+  void done.then((end) =>
+    finishJob(ctx, s, job, controller.signal.aborted ? { ok: false, stopped: true, why: l.stop.get(job.id) ?? "you" } : end),
+  );
+}
+
+export function pump(ctx: PoolState) {
+  if (ctx.closing || ctx.parked) return;
+  for (const p of ctx.plans.values()) {
+    const on = [...ctx.plans.values()].filter((x) => x.started && !x.job.hold);
+    if (on.length >= ALL) return;
+    if (p.started || on.filter((x) => x.s === p.s).length >= PER_TALK) continue;
+    p.started = true;
+    launchPlan(ctx, p);
+  }
+}
+
+export function launchPlan(ctx: PoolState, p: Plan, held = false) {
+  // 恢复等待中的任务通过微任务启动，轮到它时可能已经退出或被取消。
+  if (ctx.closing || ctx.plans.get(p.job.id) !== p || ctx.store.talks.get(p.s.talk.id) !== p.s) return;
+  void work(ctx, p, held).catch((e: Error) => {
+    ctx.o.log("子任务异常中断");
+    if (!isDone(p.job)) finishJob(ctx, p.s, p.job, { ok: false, why: "error", error: e.message });
+  });
+}
+
+async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
+  const { s, job } = plan,
+    k = s.talk,
+    p = ctx.store.project(k.project),
+    l = lively(ctx, s);
+  // 旧版记录可能把未指定写入范围的审查、检索任务记成可编辑。
+  const look = plan.look || (!plan.writes.length && (job.lane === "review" || job.lane === "search"));
+  const half = () =>
+    job.files.length
+      ? `This job was started and stopped halfway. Already changed: ${job.files.slice(0, 20).join(", ")}. Check those first, then finish the job.`
+      : "";
+  let end: RunEnd = { ok: false, why: "error" },
+    scribe!: Scribe | undefined,
+    again = plan.resume ?? "",
+    nets = 0,
+    choice: QuotaChoice | undefined;
+  delete plan.resume;
+  while (p && !l.stop.has(job.id)) {
+    if (ctx.closing) return;
+    // 已经开跑的先结束。队列、失败重试和恢复都按此刻的分工重新检查。
+    if (!held && !plan.fixed && !allowed(ctx, plan)) {
+      if (swap(ctx, plan, "error")) {
+        again = half();
+        continue;
+      }
+      end = { ok: false, why: "error", error: t("分工表中没有其他可用成员") };
+      break;
+    }
+    const m = getMember(ctx, job.who),
+      ses = k.ses.find((x) => x.id === job.ses)!,
+      nat: Native = (s.back.ses[ses.id] ??= { who: job.who, model: ses.model });
+    if (!m) {
+      end = { ok: false, why: "error", error: t("未找到该 agent") };
+      break;
+    }
+    if (held) {
+      held = false;
+      const to = choice && choice.do !== "wait" ? choice : await holdJob(ctx, plan, m, ses.model);
+      choice = undefined;
+      if (to.do === "stop" || l.stop.has(job.id)) {
+        end = {
+          ok: false,
+          why: "quota",
+          error: [t("{name} 额度已用尽", { name: m.name }), to.said ? t("用户说：{text}", { text: to.said }) : ""]
+            .filter(Boolean)
+            .join("\n"),
+        };
+        break;
+      }
+      if (to.do === "move" && !swap(ctx, plan, "quota", true)) {
+        end = { ok: false, why: "quota", error: t("{name} 额度已用尽", { name: m.name }) };
+        break;
+      }
+      // 等待时名额已交还。与尚未启动的活走同一条队列，停止和退出仍可取消。
+      plan.resume = to.do === "go" && nat.id ? "continue" : half();
+      plan.started = false;
+      keep(ctx, plan);
+      pump(ctx);
+      return;
+    }
+    if (plan.again) {
+      delete plan.again;
+      again = [
+        nat.id
+          ? "You may have started this job already: the app was closed in between. Look at what is done, then continue from there."
+          : "",
+        half(),
+      ]
+        .filter(Boolean)
+        .join("\n");
+    }
+    const target = job.dir ? projectAt(ctx, job.dir) : p;
+    const skills = skillList(ctx.skills.selected()),
+      files = skills.refs.map((x) => x.file);
+    if (plan.skillFiles?.some((f, i) => !skills.refs.some((x) => x.file === f && x.name === job.skills?.[i]))) {
+      end = { ok: false, why: "error", error: t("没有这个技能") };
+      break;
+    }
+    const fresh = !nat.id,
+      memo = (target?.memo ?? []).filter((x) => !x.off),
+      parts: string[] = [];
+    const prior = nat.told;
+    const info = projectText(target ?? { ...p, name: path.basename(job.dir ?? p.path), desc: "", path: job.dir ?? p.path });
+    const memory = memoUpdate(memo, fresh ? undefined : prior?.memo);
+    parts.push(skillUpdate(fresh ? undefined : prior, skills));
+    if (fresh) {
+      const before = k.jobs.filter((j) => j !== job && isDone(j) && j.result && j.who === job.who && j.dir === job.dir).slice(-3);
+      parts.push(
+        info,
+        memory.text,
+        before.length
+          ? `<earlier note="what you reported before in this conversation">\n${before.map((j) => `- ${j.title}: ${j.result}`).join("\n")}\n</earlier>`
+          : "",
+      );
+    } else parts.push(prior?.project && prior.project !== info ? info : "", memory.text);
+    if (plan.skillFiles?.length)
+      parts.push(
+        [
+          "Read these SKILL.md files first and follow the parts relevant to this job.",
+          ...plan.skillFiles.map((file) => "- " + file),
+        ].join("\n"),
+      );
+    nat.required = job.skills?.join("\n");
+    nat.told = { lanes: "", skills: skills.text, revision: skills.revision, memo: memory.keys, project: info };
+    const jobPrompt = [
+      `<job title="${job.title}">`,
+      job.task,
+      plan.writes.length && !look ? `You may change only: ${plan.writes.join(", ")}` : "",
+      look ? (plan.writes.length ? OPINION : "Read only. Do not modify files.") : "",
+      "</job>",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    parts.push(again === "continue" ? `${jobPrompt}\n${CONTINUE_PROMPT}` : [jobPrompt, again].filter(Boolean).join("\n"));
+    if (
+      again !== "continue" &&
+      !ctx.store
+        .thread(ses.id)
+        .some((x) => x.t === "say" && x.by && x.at >= job.from && x.text === job.task && job.who === ses.who && !fresh)
+    )
+      ctx.store.item(ses.id, { id: newId("i"), at: Date.now(), t: "say", text: job.task, by: k.boss });
+    scribe = new Scribe(ctx.store, ses.id);
+    const ran = await run(ctx, s, {
+      m,
+      lean: ctx.settings.lean,
+      skillFiles: files,
+      model: ses.model,
+      effort: ses.codexEffort ?? ses.effort,
+      fast: ses.fast,
+      perm: look ? "plan" : (plan.perm ?? k.perm),
+      system: `${WORKER}${m.agent ? `\n\n${m.agent.job}` : ""}`,
+      prompt: parts.filter(Boolean).join("\n\n"),
+      nat,
+      tools: [],
+      scribe,
+      cwd: job.dir ?? p.path,
+      plan,
+      used: (n) => {
+        ses.used = n;
+        if (n >= ses.cap) ses.full = true;
+      },
+      hold: (r) => {
+        l.jobs.set(job.id, r);
+        if (l.stop.has(job.id)) r.stop();
+      },
+    });
+    end = ran;
+    if (!end.ok && !scribe.any) nat.told = prior;
+    l.jobs.delete(job.id);
+    ses.at = Date.now();
+    if (end.ok || end.stopped || end.rejected || l.stop.has(job.id) || ctx.closing) break;
+    const why = end.why ?? "error";
+    // Codex 的失败必须停在原成员上，不能因为网络、登录、启动或模型错误自动换人。
+    // 额度走下面的显式询问路径，其他失败在这里落盘并等用户明确选择。
+    if (why !== "quota" && isCodexJob(ctx, plan)) {
+      if (why === "login") ctx.o.accounts.expired?.(job.who);
+      if (why === "plan") ctx.o.accounts.barred?.(job.who, t("当前套餐不支持此项"));
+      const choice = await codexFailure(ctx, plan, end, scribe?.last);
+      if (choice === "resume") {
+        again = nat.id ? "continue" : half();
+        continue;
+      }
+      if (choice === "move" && swap(ctx, plan, why, true)) {
+        again = half();
+        continue;
+      }
+      break;
+    }
+    // 那边的会话找不到了，或者网断了一下：同一位再来一次
+    if (!end.signal && why === "error" && !scribe.any && !fresh && !nets) {
+      nets++;
+      delete nat.id;
+      again = half();
+      continue;
+    }
+    if (why === "net" && nets++ < 2) {
+      // 退避期间没有引擎进程，停止和退出仍要立刻撤掉重试。
+      let stop!: () => void;
+      const done = new Promise<RunEnd>(resolve => {
+        const timer = setTimeout(() => stop(), 2000 * nets);
+        stop = () => {
+          clearTimeout(timer);
+          resolve({ ok: false });
+        };
+      });
+      l.jobs.set(job.id, { done, say: () => false, stop });
+      await done;
+      l.jobs.delete(job.id);
+      if (nat.id && scribe.any) again = "continue";
+      continue;
+    }
+    if (why === "quota") {
+      if (!ran.quotaStopped) ctx.o.accounts.spent(job.who);
+      choice = ran.quotaChoice;
+      held = true;
+      continue;
+    }
+    if (why === "login") ctx.o.accounts.expired?.(job.who);
+    if (why === "plan") ctx.o.accounts.barred?.(job.who, t("当前套餐不支持此项"));
+    if (!swap(ctx, plan, why)) break;
+    again = half();
+  }
+  finishJob(ctx, s, job, l.stop.has(job.id) ? { ok: false, stopped: true, why: l.stop.get(job.id)! } : end, scribe?.last);
+}
+
+export function finishJob(ctx: PoolState, s: Saved, job: Job, end: RunEnd, last?: string) {
+  const l = lively(ctx, s);
+  ctx.plans.delete(job.id);
+  l.jobs.delete(job.id);
+  l.stop.delete(job.id);
+  delete s.back.held?.[job.id];
+  delete job.blocked;
+  delete job.hold;
+  job.state = "done";
+  job.to = Date.now();
+  const text = last?.trim();
+  if (end.ok) job.result ??= text ? summarize(text, RESULT) : t("已完成，无返回说明");
+  else {
+    job.cut = end.why ?? "error";
+    job.result =
+      clip([end.error, text ? `${t("断开前的最后输出：{text}", { text })}` : ""].filter(Boolean).join("\n"), RESULT) || undefined;
+    if (!job.result) delete job.result;
+    if (job.ses)
+      ctx.store.item(job.ses, { id: newId("i"), at: Date.now(), t: "cut", why: job.cut, text: end.error ?? "", done: true });
+  }
+  if (end.ok)
+    ctx.store.item(job.ses, { id: newId("i"), at: Date.now(), t: "end", ms: job.to - job.from, jobs: 0, files: job.files.length });
+  // 你叫停的不算「做完了」：不为它叫醒总控，等你下次说话时顺带告诉它。总控自己停的它当场就知道了
+  if (job.cut !== "lead") (end.stopped ? (s.back.quiet ??= []) : s.back.inbox).push(job.id);
+  pump(ctx);
+  settle(ctx, s);
+}

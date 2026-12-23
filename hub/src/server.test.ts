@@ -23,6 +23,8 @@ vi.mock("./own", async (load) => {
 
 import { Accounts } from "./accounts/accounts";
 import { harnesses } from "./accounts/subscriptions";
+import { Remote } from "./remote/remote";
+import { pushAsks } from "./pool/parts/approval";
 import { serve, shouldTellBoard } from "./server";
 
 let dir: string;
@@ -125,10 +127,19 @@ it("state 和推送包含 bench，api.bench/settings.set(hidden)/remote.perm 接
   expect(hello.state.bench).toEqual([{ id: "st-1", name: "Stitch Bench" }]);
   expect(hello.state.members.some((m) => m.id === "qwen")).toBe(true);
 
+  const second = new WebSocket(`ws://127.0.0.1:${h.port}/ws`, ["shark", `key.${key}`]);
+  const received: { push: Push; binary: boolean }[] = [];
+  second.on("message", (data, binary) => received.push({ push: JSON.parse(String(data)), binary }));
+  await vi.waitFor(() => expect(received.some(x => x.push.t === "hello")).toBe(true));
+
   // settings.set 移出 qwen 后，马上推送不含 qwen 的成员清单
   msgs.length = 0;
   expect((await post("settings.set", { hidden: ["qwen"] })).status).toBe(200);
   await vi.waitFor(() => expect(msgs.some((m) => m.t === "set" && m.members && !m.members.some((x) => x.id === "qwen"))).toBe(true));
+
+  const update = msgs.find(m => m.t === "set" && m.members && !m.members.some(x => x.id === "qwen"));
+  await vi.waitFor(() => expect(received).toContainEqual({ push: update, binary: false }));
+  second.close();
 
   // api.bench 导入 Stitch，返回 { added: 1, skipped: [] }，密钥不外泄
   const benchRes = await post("api.bench", { ids: ["st-1"] });
@@ -147,4 +158,16 @@ it("state 和推送包含 bench，api.bench/settings.set(hidden)/remote.perm 接
   ws.close();
 });
 
-
+it("选择题也推给手机，手机选的按选项答回去", async () => {
+  const env: NodeJS.ProcessEnv = { HOME: dir, SHARK_HOME: dir, PATH: dir };
+  for (const h of harnesses) env["SHARK_" + h.toUpperCase() + "_BIN"] = path.join(dir, "absent");
+  const told = vi.spyOn(Remote.prototype, "setAsks"), on = vi.spyOn(Remote.prototype, "onAnswer");
+  const h = await serve({ dir, port: 0, key: "test-server-key-0123456789abcdef", root: dir, env, log() {}, fake: { start: () => { throw new Error("unused"); }, accounts: (changed) => new Accounts({ dir, env, log() {}, changed }) } });
+  closeServer = h.close;
+  const answer = vi.spyOn(h.pool, "answer").mockImplementation(() => {}), phone = on.mock.calls[0]![0];
+  h.pool.asks.push({ id: "q", project: "p", talk: "t", who: "claude", at: 1, kind: "choice", title: "放哪儿", options: [{ title: "上面" }, { title: "下面" }] }, { id: "r", project: "p", talk: "t", who: "codex", at: 2, kind: "run", title: "npm test" });
+  pushAsks(h.pool["ctx"]);
+  expect(told.mock.lastCall![0].map((a) => [a.id, a.options?.length, a.desktopOnly])).toEqual([["q", 2, true], ["r", undefined, undefined]]);
+  phone("q", true, ["下面"]); phone("q", false); phone("r", true); phone("r", false);
+  expect(answer.mock.calls.map(([r]) => r)).toEqual([{ id: "q", do: "choose", picks: ["下面"] }, { id: "q", do: "no" }, { id: "r", do: "yes" }, { id: "r", do: "no" }]);
+});

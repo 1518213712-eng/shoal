@@ -8,6 +8,8 @@ export interface AskReq {
   plain?: boolean;
   /** 只有明确的单文件读取才带原始路径，不能从显示文字推断。 */
   readFile?: string;
+  /** Claude 要开一个工作流。它的子 agent 跟着这一轮的权限走，所以「只出方案」时也可以问。 */
+  flow?: boolean;
   /** 它自己的提问工具问上来的（Grok、Codex）。 */
   questions?: { question: string; multi?: boolean; options: { title: string; why?: string }[] }[];
 }
@@ -21,6 +23,8 @@ export interface RunEvents {
   /** 一段话说完了，后面的另起一段。 */
   pause(): void;
   step(id: string, verb: Verb, what: string, file?: string): void;
+  /** 要跑很久的那一步换了进度，还没做完。 */
+  progress?(id: string, what: string): void;
   stepEnd(id: string, ok: boolean, out: string): void;
   /** 这一轮到现在一共用了多少（累计）。 */
   tokens(t: Tokens): void;
@@ -45,13 +49,13 @@ export interface RunOpts {
   session?: string;
   /** 角色说明。每次都要一字不差地带上：变一个字，前面攒的缓存就全作废。 */
   system: string;
-  effort?: Effort; fast?: boolean; mode: Mode;
+  effort?: Effort; fast?: boolean; /** 只有 Claude 订阅认这一项；不给就是不归我们管。 */ ultracode?: boolean; mode: Mode;
   /** 按各家支持的开关精简插件、技能和 MCP。 */
   lean: boolean;
   tools: Tool[];
   on: RunEvents;
 }
-export interface RunEnd { ok: boolean; /** 发送前的配置校验未通过，不自动换会话。 */ rejected?: boolean; stopped?: boolean; why?: Why; error?: string }
+export interface RunEnd { ok: boolean; detail?: string; signal?: NodeJS.Signals; /** 发送前的配置校验未通过，不自动换会话。 */ rejected?: boolean; stopped?: boolean; why?: Why; error?: string }
 export interface Run {
   done: Promise<RunEnd>;
   /** 往正在跑的这一轮里补一句。返回 false 就是这家（或者这会儿）插不进去。 */

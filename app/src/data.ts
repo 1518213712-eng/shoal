@@ -1,5 +1,5 @@
 // 界面看的样子。后台存的是时间戳和记录，这里换算成画面要的：谁、什么颜色、在时间轴的哪儿、还剩多少。
-import { codexOnly, total, type WorkerEffort, type Effort, type Job, type Lane as RawLane, type Lead, type Member, type Memo as RawMemo, type Project as RawProject, type Talk as RawTalk, type Why, type Win } from "../../product/contract";
+import { codexOnly, total, type WorkerSlot, type Effort, type Job, type WorkerLane as RawLane, type Lead, type Member, type Memo as RawMemo, type Project as RawProject, type Talk as RawTalk, type Why, type Win } from "../../product/contract";
 import { lang, t } from "../../product/i18n";
 import type { SharkKind } from "./ascii-sharks/world";
 import { A, call, rev } from "./live";
@@ -104,25 +104,40 @@ export const trayMembers = () => [...here(), ...trayApis().map(m => m.id), ...ag
 
 const tight = (m: Member): Win | undefined => m.wins?.slice().sort((a, b) => a.left - b.left)[0];
 export const tightest = tight;
-/** 还剩多少（0–100）。不知道、没有上限的是 null。 */
+const refused = (m: Member) => (real(m).spent ?? 0) > Date.now();
+/** 官方给的剩余（0–100），几个窗口里取最紧的那个。被官方拒过又没给数字的算 0；不知道、没有上限的是 null。 */
 export function left(id: string): number | null {
   const m = member(id); if (!m) return null;
-  const r = real(m); if ((r.spent ?? 0) > Date.now()) return 0;
-  if (r.money) return r.money.left !== undefined && r.money.left <= 0 ? 0 : null;
-  return tight(r)?.left ?? null;
+  const r = real(m); if (r.money) return r.money.left !== undefined && r.money.left <= 0 ? 0 : null;
+  return tight(r)?.left ?? (refused(m) ? 0 : null);
 }
-/** 这会儿派不了：没登录、连不上，或者见底了。和后台用同一条线（不到 5% 就不派）。 */
-export const down = (id: string) => { const m = member(id); if (!m) return true; const r = real(m); return r.state !== "ready" || (left(id) ?? 100) < 5; };
+/** 见底：剩不到 5%，或者刚被官方以额度为由拒过。和后台用同一条线，见底就不派。 */
+export const dry = (id: string) => { const m = member(id); return !!m && (refused(m) || (left(id) ?? 100) < 5); };
+/** 见底了为什么不派。数字各页都照官方的写，不到 0 就不说「已用尽」。 */
+export const dryWhy = (id: string, win = "") => {
+  const n = left(id) ?? 0;
+  return n <= 0 ? t("已用尽") : n >= 5 ? t("官方刚以额度为由拒绝过") : win ? t("{win}剩不到 5%，先不派活", { win }) : t("剩不到 5%，先不派活");
+};
+/** 百分数各页同一种写法：整数写整数，不然留一位，免得同一份额度这页 41%、那页 41.3%。 */
+export const percent = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1).replace(/\.0$/, ""));
+/** 这会儿派不了：没登录、连不上，或者见底了。 */
+export const down = (id: string) => { const m = member(id); return !m || real(m).state !== "ready" || dry(id); };
 export const resetOf = (id: string) => { const m = member(id); if (!m) return ""; const r = real(m), at = (r.spent ?? 0) > Date.now() ? r.spent : tight(r)?.reset; return at ? until(at) : ""; };
 /** 为什么派不了，一句短的。 */
 export const whyDown = (id: string) => {
   const m = member(id); if (!m) return t("已移除"); const r = real(m);
   if (r.state === "login") return t("未登录"); if (r.state === "missing") return t("未安装"); if (r.state === "off") return r.why ?? t("无法连接"); if (r.state === "checking") return t("正在检查");
-  const at = resetOf(id); return (left(id) ?? 100) < 5 ? (at ? t("{at}恢复", { at }) : t("已用尽")) : "";
+  const at = resetOf(id); return dry(id) ? (at ? t("{at}恢复", { at }) : dryWhy(id)) : "";
 };
 export const WIN = (w: Win) => ({ "2h": t("2 小时"), "5h": t("5 小时"), day: t("今天"), week: t("本周"), month: t("本月") })[w.name];
-export const leftText = (id: string) => { const m = member(id), n = left(id); if (m && real(m).money?.left !== undefined) return money(real(m).money!); return n === null ? "" : `${n}%`; };
-export const money = (m: { left?: number; unit: string }) => (m.left === undefined ? "—" : `${m.unit}${m.left.toFixed(2)}`);
+export const leftText = (id: string) => { const m = member(id), n = left(id); if (m && real(m).money?.left !== undefined) return money(real(m).money!); return n === null ? "" : `${percent(n)}%`; };
+const SIGN: Record<string, string> = { USD: "$", CNY: "¥", RMB: "¥", EUR: "€", GBP: "£" };
+/** 各家给的单位有的是符号，有的是三个字母的代码：认得的换成符号，不认得的和数字隔开一格。 */
+export const money = (m: { left?: number; unit: string }) => {
+  if (m.left === undefined) return "—";
+  const code = m.unit.toUpperCase(), unit = SIGN[code] ?? (/^[A-Z]+$/.test(code) ? `${code} ` : m.unit);
+  return `${m.left < 0 ? "-" : ""}${unit}${Math.abs(m.left).toFixed(2)}`;
+};
 
 // ---------- 时间 ----------
 
@@ -137,20 +152,22 @@ export const ago = (at: number) => { const m = Math.floor((Date.now() - at) / 60
 /** 时间轴上的时刻：不是今天的带上日子。 */
 export const moment = (at: number) => (daysAgo(at) <= 0 ? hm(at) : `${day(at)} ${hm(at)}`);
 export const until = (at: number) => { const m = Math.max(1, Math.round((at - Date.now()) / 60000)); return m < 60 ? t("{n} 分钟后", { n: m }) : m < 360 ? t("{h} 小时 {m} 分后", { h: Math.floor(m / 60), m: m % 60 }) : daysAgo(at) === 0 ? hm(at) : daysAgo(at) === -1 ? t("明天 {at}", { at: hm(at) }) : daysAgo(at) > -7 ? `${WEEK()[new Date(at).getDay()]} ${hm(at)}` : date(at); };
+/** 秒表的样子：在做的和做完的写法一样，一列里对得齐、比得出长短。 */
+export const tick = (ms: number) => { const s = Math.max(0, Math.floor(ms / 1000)), two = (n: number) => String(n).padStart(2, "0"); return `${s < 3600 ? "" : `${Math.floor(s / 3600)}:`}${two(Math.floor((s % 3600) / 60))}:${two(s % 60)}`; };
 export const span = (ms: number) => { const s = Math.round(ms / 1000); return s < 60 ? t("{n} 秒", { n: s }) : s < 3600 ? t("{m} 分 {s} 秒", { m: Math.floor(s / 60), s: s % 60 }) : t("{h} 小时 {m} 分", { h: Math.floor(s / 3600), m: Math.floor((s % 3600) / 60) }); };
 
 // ---------- 分工表 ----------
 
 /** 分工表里的一格：谁、用哪个模型、几档推理强度（不写就是总控每次按难度定）。同一家可以排在好几类里，各用各的模型。 */
-export interface Slot { who: string; model: string; effort?: WorkerEffort; /** 分工表里的速度选择，省略时跟随总控。 */ fast?: boolean }
+export type Slot = WorkerSlot & { model: string };
 export interface Lane extends Omit<RawLane, "team" | "spare"> { team: Slot[]; spare: Slot[] }
 export const MOST = 3;
 export const TABLE: Lane[] = [];
-const fill = (s: { who: string; model?: string; effort?: WorkerEffort; fast?: boolean }): Slot => ({ who: s.who, model: s.model || modelsOf(s.who)[0] || "", ...(s.effort ? { effort: s.effort } : {}), ...(typeof s.fast === "boolean" ? { fast: s.fast } : {}) });
+const fill = (s: WorkerSlot): Slot => ({ who: s.who, model: s.model || modelsOf(s.who)[0] || "", ...(s.effort ? { effort: s.effort } : {}), ...(typeof s.fast === "boolean" ? { fast: s.fast } : {}) });
 /** 后台来的一份分工，换成画面用的：类名翻成当前语言，每一格补上模型。 */
 const dress = (l: RawLane): Lane => ({ ...l, name: t(l.name), hint: t(l.hint), team: l.team.map(fill), spare: l.spare.map(fill) });
 export const slot = (who: string, model?: string): Slot => fill({ who, ...(model ? { model } : {}) });
-let saving = 0;
+let saving = 0, revision = 0;
 /** 名字在屏幕上是翻过的，存回去要还成原文。 */
 const plain = (l: Lane) => { const o = A.lanes.find((x) => x.id === l.id); return o ? { name: o.name, hint: o.hint } : {}; };
 /** 后台推来新的分工表。自己刚改、还没存完的时候不接，免得手里的活跳回去。 */
@@ -168,8 +185,25 @@ let fail = (_: string) => {};
 export const onFail = (f: typeof fail) => { fail = f; };
 export const say = (e: unknown) => { const m = e instanceof Error ? e.message : String(e); fail(m === "offline" ? t("未连接后台服务，请稍后重试") : m === "请求超时" ? t("请求超时") : m); };
 export function saveLanes() {
-  const me = ++saving;
-  setTimeout(() => { if (me !== saving) return; void call("lanes.set", { lanes: TABLE.map((l) => ({ ...l, ...plain(l), team: l.team.map((s) => ({ ...s })), spare: l.spare.map((s) => ({ ...s })) })) }).catch(say).finally(() => { if (me === saving) { saving = 0; lanesIn(); } }); }, 350);
+  const me = saving = ++revision;
+  setTimeout(async () => {
+    if (me !== saving) return;
+    try {
+      await call("lanes.set", { lanes: rawLanes(TABLE) });
+    } catch (error) {
+      if (me !== saving) return;
+      // 保存失败时后台没有新推送，原始快照没换引用也需要还原。
+      saving = 0;
+      lanesWere = undefined;
+      lanesIn();
+      say(error);
+      return;
+    }
+    if (me === saving) {
+      saving = 0;
+      lanesIn();
+    }
+  }, 350);
 }
 /** 这会儿真要派，会派给谁：用不了的跳过，由备选按顺序补上。 */
 export function sends(l: Lane): Slot[] {
@@ -194,7 +228,7 @@ export const uniqueJobs = (jobs: Job[]): Job[] => {
 export interface Mark { at: number; ms: number; kind: "say" | "ask" | "cut"; who: string; text: string; reply?: string; why?: Why; sub?: string }
 export const whyText = (w: Why): string => ({ you: t("已手动停止"), lead: t("由总控停止"), quota: t("额度已用尽"), net: t("网络中断"), quit: t("应用已退出"), login: t("需要重新登录"), error: t("发生错误"), plan: t("当前套餐不支持") })[w];
 export interface Talk {
-  id: string; project: string; title: string; boss: string; mode: "split" | "solo"; model: string; effort: RawTalk["effort"]; fast?: boolean; perm: RawTalk["perm"];
+  id: string; project: string; title: string; boss: string; mode: "split" | "solo"; model: string; effort: RawTalk["effort"]; fast?: boolean; ultracode?: boolean; perm: RawTalk["perm"];
   /** 总控先后用过的模型和推理强度（至少一条，第一条是开头的）。总控是谁一段对话里不换，一直是 boss；model、effort 是下一轮要用的。 */
   leads: Lead[];
   /** 这段对话自己的分工；没有就是照分工表。 */
@@ -247,9 +281,9 @@ function look(k: RawTalk): Talk {
   if (had && had.at === tick && had.seen === rev.members) return had.v;
   const r = ruler(k, now), by = new Map(k.ses.map((s) => [s.id, s])), keyOf = keysOf(k), jobs = uniqueJobs(k.jobs);
   const up = k.from && A.talks.find((x) => x.id === k.from!.id);
-  const mine: Lead = { at: k.at, who: k.boss, model: k.model, effort: k.effort, fast: k.fast }, leads = k.leads?.length ? k.leads : [mine];
+  const mine: Lead = { at: k.at, who: k.boss, model: k.model, effort: k.effort, fast: k.fast, ultracode: k.ultracode }, leads = k.leads?.length ? k.leads : [mine];
   const v: Talk = {
-    id: k.id, project: k.project, title: k.title, boss: k.boss, mode: k.mode, model: k.model, effort: k.effort, fast: k.fast, perm: k.perm,
+    id: k.id, project: k.project, title: k.title, boss: k.boss, mode: k.mode, model: k.model, effort: k.effort, fast: k.fast, ultracode: k.ultracode, perm: k.perm,
     leads, ...(k.lanes ? { lanes: k.lanes.map(dress) } : {}),
     ...(k.from ? { from: { id: k.from.id, at: up ? ruler(up, now).f(k.from.at) : 1 } } : {}), ...(k.gone ? { gone: k.gone } : {}),
     state: k.state, when: k.state === "done" ? ago(k.touched) : t("现在"), at: k.at, touched: k.touched, mins: Math.max(1, Math.round(r.ms / 60000)), ctx: pct(k.used, k.cap),

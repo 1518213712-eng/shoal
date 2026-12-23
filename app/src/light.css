@@ -1,0 +1,21 @@
+/* 玻璃边沿跟着鼠标亮的那一段。变量不往下传，不然鼠标一动整棵侧栏都要重算样式 */
+@property --gx { syntax: "<length>"; inherits: false; initial-value: -400px; }
+@property --gy { syntax: "<length>"; inherits: false; initial-value: -400px; }
+:root { --glint: color-mix(in srgb, var(--w-lit) 96%, transparent); --glint-far: color-mix(in srgb, var(--w-lit) 30%, transparent); }
+:root[data-theme="white"] { --glint: color-mix(in srgb, var(--w-accent) 72%, transparent); --glint-far: color-mix(in srgb, var(--w-mid) 24%, transparent); }
+.glass::before {
+  --gx: inherit; --gy: inherit;
+  background: radial-gradient(190px circle at var(--gx) var(--gy), var(--glint), var(--glint-far) 46%, transparent 100%), var(--edge);
+}
+/* 输入框和弹窗本来没有描边光，只补上跟着鼠标的这一段 */
+#raft #dock::before {
+  --gx: inherit; --gy: inherit; display: block; inset: -1px; padding: 1px; z-index: 3;
+  background: radial-gradient(210px circle at var(--gx) var(--gy), var(--glint), var(--glint-far) 46%, transparent 100%);
+}
+
+/* 发出去的那句话：碎成格子的那一层 */
+#box #text::placeholder { transition: color .3s; }
+#box #text.sent::placeholder { color: transparent; transition: none; }
+.atoms { position: fixed; inset: 0; z-index: 26; width: 100vw; height: 100vh; pointer-events: none; }
+/* 格子染了水色，琥珀小字压在上面差一口气，掺点正文色 */
+[data-theme="white"] #tags .slot small { color: color-mix(in srgb, var(--amber) 78%, var(--ink)); }

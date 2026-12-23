@@ -33,6 +33,12 @@ export class Scribe {
     if (this.steps) this.store.step(this.thread, this.steps, step); else this.store.item(this.thread, { id: (this.steps = newId("i")), at: Date.now(), t: "steps", list: [step] });
     this.open.set(id, { item: this.steps, step });
   };
+  /** 还在做的那一步换了进度，写回原来那一行。 */
+  progress(id: string, what: string) {
+    const x = this.open.get(id); if (!x) return;
+    x.step = { ...x.step, what: clip(what, 400) };
+    this.store.step(this.thread, x.item, x.step);
+  }
   stepEnd: RunEvents["stepEnd"] = (id, ok, out) => {
     const x = this.open.get(id); if (!x) return;
     this.open.delete(id); this.store.step(this.thread, x.item, { ...x.step, ok, ...(out.trim() ? { out: clip(out.trim(), OUT) } : {}) });

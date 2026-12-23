@@ -20,10 +20,11 @@ export function model(id: string): Model {
 const CLAUDE_BUILTIN = ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5"];
 /** 官方写明有快速模式的几版。新版不一定有（Opus 5.6 就没有），所以不按家族猜；命令行报了完整 id 的以它为准。 */
 const CLAUDE_FAST = ["claude-fable-5-2", "claude-opus-5-5"];
-// Haiku 调不了推理强度。
+/** Haiku 从 5.5 起能调推理强度，4.5 和更早的没有这个参数。 */
+const noEffort = (id: string) => /haiku-[1-4](-|$)|-\d-haiku/.test(id);
 const claudeModel = (id: string, efforts?: Effort[], fast = CLAUDE_FAST.includes(id)): Model => ({
   ...model(id),
-  ...(/haiku/.test(id) ? {} : { efforts: efforts?.length ? efforts : [...EFFORTS] }),
+  ...(noEffort(id) ? {} : { efforts: efforts?.length ? efforts : [...EFFORTS] }),
   ...(fast ? { fast: "fast" as const } : {}),
 });
 export const claudeModels: Model[] = CLAUDE_BUILTIN.map((id) => claudeModel(id));

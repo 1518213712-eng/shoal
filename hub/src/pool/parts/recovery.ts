@@ -1,0 +1,230 @@
+import { type Job } from "../../../../product/contract";
+import { type Plan, isDone, lively, PoolState } from "./state";
+import { modelCap } from "./models";
+import { subscription } from "./sync";
+import { cutItem, begin, over } from "./control";
+import { settle, addNote } from "./settle";
+import { pump, launchPlan } from "./jobs";
+import { restoreCodexFailureAsk } from "./quota";
+import { close } from "./approval";
+
+// ---------- 起来和退出 ----------
+
+/**
+ * 上次没做完的。人选了「停止并退出」：标成断了，等人点接着做。
+ * 应用自己没了（闪退、断电、更新）：各家的会话都还在，自动接上；一个回合里连着三次还没做完就不再试，免得一开就崩、没完没了。
+ */
+export function recover(ctx: PoolState) {
+  const quit = !!ctx.store.base.quit;
+  if (quit) {
+    delete ctx.store.base.quit;
+    ctx.store.saveBase();
+  }
+  if (!ctx.store.talks.size) return;
+  // members() 会重算每个账号的额度和模型，恢复整批对话只取一次。
+  const members = new Map(ctx.o.accounts.members().map((m) => [m.id, m]));
+  for (const s of ctx.store.talks.values()) {
+    const k = s.talk,
+      asked = s.back.open && s.back.asked?.id === s.back.open ? s.back.asked : undefined;
+    delete s.back.open;
+    delete s.back.asked;
+    const reopen = () => {
+      if (asked) {
+        s.back.open = asked.id;
+        s.back.asked = asked;
+        ctx.asks.push(asked);
+      }
+    };
+    k.cap = modelCap(members.get(k.boss), k.model);
+    if (k.away && !s.back.round) {
+      k.state = "done";
+      delete k.away;
+      over(s);
+    }
+    const native = s.back.boss?.who === k.boss && subscription(ctx, members.get(k.boss)) ? s.back.boss.id : undefined;
+    if (native !== k.native) {
+      s.back.beforeTurn = { pos: 0 };
+      delete s.back.cursor;
+      delete k.away;
+      if (native) k.native = native;
+      else delete k.native;
+      ctx.store.saveTalk(s, true);
+    }
+    // 送出去了、后面却什么动静都没有的话：它多半没读到，退出前的最后一刻说的
+    if (s.back.sent?.length) {
+      const l = ctx.store.thread(k.id);
+      s.back.queue.unshift(
+        ...s.back.sent.filter((id) => {
+          const i = l.findIndex((x) => x.id === id);
+          return i >= 0 && !s.back.queue.includes(id) && !l.slice(i + 1).some((x) => x.t === "say" || (x.t === "steps" && !x.id.startsWith("diag-")));
+        }),
+      );
+    }
+    delete s.back.sent;
+    if (k.state === "done" && !s.back.queue.length) {
+      if (s.back.inbox.length) lively(ctx, s).halt = "quit";
+      continue;
+    }
+    // 只剩一个问题在等你答：原样摆回来
+    if (asked && !k.away && !s.back.queue.length && !s.back.reply && !s.back.turning && k.jobs.every((j) => j.ext || isDone(j))) {
+      reopen();
+      k.state = "wait";
+      continue;
+    }
+    const held = s.back.held;
+    // 失败待确认、等额度和仍在运行的任务可能同时存在，分别恢复。
+    const unfinished = k.jobs.filter((j) => !j.ext && !isDone(j));
+    const blocked = unfinished.filter(j => j.blocked && held?.[j.id]);
+    const rest = unfinished.filter(j => !blocked.includes(j));
+    for (const job of blocked) {
+      const { tried, ...h } = held![job.id]!;
+      const plan: Plan = { ...h, s, job, tried: new Set(tried), fixed: true, started: true };
+      ctx.plans.set(job.id, plan);
+      restoreCodexFailureAsk(ctx, plan);
+      job.state = "wait";
+    }
+    if (blocked.length && !rest.length && !s.back.queue.length && !s.back.reply && !s.back.inbox.length && !s.back.turning) {
+      reopen();
+      k.state = "wait";
+      ctx.store.saveTalk(s, true);
+      continue;
+    }
+    if (
+      held &&
+      rest.length &&
+      rest.every((j) => j.hold && held[j.id]) &&
+      !rest.some((j) => j.blocked) &&
+      !s.back.queue.length &&
+      !s.back.reply &&
+      !s.back.inbox.length &&
+      !s.back.turning
+    ) {
+      reopen();
+      for (const j of rest) {
+        const { tried, ...h } = held[j.id]!,
+          plan: Plan = { ...h, s, job: j, tried: new Set(tried), started: true, fixed: true };
+        ctx.plans.set(j.id, plan);
+        queueMicrotask(() => launchPlan(ctx, plan, true));
+      }
+      continue;
+    }
+    for (const id of [k.id, ...k.ses.map((x) => x.id)])
+      for (const it of ctx.store.thread(id)) {
+        if (it.t === "say" && it.live) {
+          const { live: _, ...rest } = it;
+          ctx.store.item(id, rest);
+        }
+        if (it.t === "steps") for (const x of it.list) if (x.ok === undefined) ctx.store.step(id, it.id, { ...x, ok: false });
+      }
+    delete s.back.cursor;
+    const turning = s.back.turning,
+      cut = (l: Job[]) => {
+        for (const j of l) {
+          delete j.hold;
+          delete held?.[j.id];
+          Object.assign(j, { state: "done", cut: "quit", to: k.touched });
+          s.back.inbox.push(j.id);
+        }
+      };
+    delete s.back.turning;
+    if (!quit && !k.away && (s.back.falls ?? 0) < 3) {
+      s.back.falls = (s.back.falls ?? 0) + 1;
+      // 出图不重来：那边可能还在生成，再要一次就是再花一次钱
+      cut(rest.filter((j) => !held?.[j.id]));
+      reopen();
+      for (const j of rest)
+        if (!isDone(j)) {
+          const { tried, ...h } = held![j.id]!,
+            plan: Plan = { ...h, s, job: j, tried: new Set(tried), fixed: true, ...(j.hold ? { started: true } : { again: true }) };
+          ctx.plans.set(j.id, plan);
+          if (j.hold) (ctx.parked ??= []).push(() => launchPlan(ctx, plan, true));
+        }
+      if (s.back.speaking) {
+        delete s.back.speaking;
+        s.back.reply = [
+          s.back.reply,
+          "The app was closed while voice clips were being made. Some files may exist. Do not make them again without asking.",
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+      }
+      (ctx.parked ??= []).push(() => {
+        addNote(ctx, k.id, { k: "back" });
+        begin(ctx, s);
+        settle(ctx, s, !!turning && !asked);
+      });
+      k.state = "work";
+      ctx.store.saveTalk(s, true);
+      continue;
+    }
+    cut(rest);
+    if (!blocked.length) delete s.back.held;
+    delete s.back.speaking;
+    lively(ctx, s).halt = "quit";
+    k.state = blocked.length ? "wait" : "done";
+    cutItem(ctx, s, "quit", "");
+    ctx.store.saveTalk(s, true);
+  }
+}
+
+/** 上次剩下的进程清干净了：把没做完的接上。 */
+export function carryOn(ctx: PoolState) {
+  const l = ctx.parked;
+  ctx.parked = undefined;
+  if (!l || ctx.closing) return;
+  for (const fn of l) fn();
+  pump(ctx);
+}
+
+/** 还有没做完的几段，等人点头的也算：外壳没了，后台靠它决定要不要留下。停着等额度、等你答的不算，存着就行。 */
+export function goingCount(ctx: PoolState) {
+  return [...ctx.store.talks.values()].filter((s) => {
+    const l = ctx.live.get(s);
+    return (
+      !!(l?.run || l?.starting || l?.voice) ||
+      (!!ctx.parked && s.talk.state === "work") ||
+      (!s.talk.away && !l?.halt && s.talk.jobs.some((j) => !j.ext && !isDone(j) && !j.hold))
+    );
+  }).length;
+}
+
+/** 正在干活的有几段。 */
+export function busyCount(ctx: PoolState) {
+  return [...ctx.store.talks.values()].filter((s) => {
+    const l = ctx.live.get(s);
+    return (
+      s.talk.state === "work" &&
+      !s.talk.away &&
+      (!!(l?.run || l?.starting || l?.voice) || s.talk.jobs.some((j) => !j.ext && !isDone(j) && !j.hold))
+    );
+  }).length;
+}
+
+/** 这条线是不是真有：主对话，或者某段对话里的子 agent。 */
+export function knownThread(ctx: PoolState, id: string) {
+  return ctx.store.talks.has(id) || [...ctx.store.talks.values()].some((s) => s.talk.ses.some((x) => x.id === id));
+}
+
+/** 退出：先把现在的样子存下来，再停。停的时候陆续回来的「被叫停了」不记，下次打开才知道哪些没做完。quit：是人要停的，下次打开等他点，不自己接着做。 */
+export function shut(ctx: PoolState, quit = true) {
+  if (ctx.closing) return;
+  if (quit) {
+    ctx.store.base.quit = true;
+    ctx.store.saveBase();
+  }
+  ctx.closing = true;
+  clearInterval(ctx.timer);
+  clearTimeout(ctx.spendTimer);
+  ctx.reload?.stop();
+  ctx.scanner.acp?.close();
+  ctx.desktop?.stop();
+  ctx.store.freeze();
+  for (const id of [...ctx.waits.keys()]) close(ctx, id);
+  for (const s of ctx.store.talks.values()) {
+    const l = ctx.live.get(s);
+    if (!l) continue;
+    l.run?.stop();
+    l.voice?.abort();
+    for (const r of l.jobs.values()) r.stop();
+  }
+}

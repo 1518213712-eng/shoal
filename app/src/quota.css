@@ -1,6 +1,6 @@
 /* 额度看板：黑白双主题、无圆角卡片、像素格与细线排版。所有选择器均以 #quota 开头。 */
 #quota {
-  background: var(--bg);
+  background: none;
   color: var(--ink);
   overflow-y: auto;
   overflow-x: hidden;
@@ -19,8 +19,8 @@
   z-index: 4;
   padding-bottom: 18px;
   border-bottom: 1px solid var(--line);
-  background: var(--bg);
 }
+#quota .pg-head::before { content: ""; position: absolute; z-index: -1; inset: 0 calc(var(--pg-gut) * -1) 0; background-image: var(--air); background-position: 100% 0; background-size: 100vw 100vh; background-repeat: no-repeat; pointer-events: none; }
 
 #quota .q-total {
   display: flex;
@@ -245,8 +245,8 @@
   top: 0;
   left: 0;
   border-radius: 12px;
-  background: var(--on);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  background: var(--pick);
+  box-shadow: inset 0 0 0 1px var(--pick-line);
   opacity: 0;
   pointer-events: none;
   transition:
@@ -255,11 +255,6 @@
     width 0.32s var(--silk),
     height 0.32s var(--silk),
     opacity 0.16s;
-}
-
-#quota.q-light .q-glide {
-  background: rgba(255, 255, 255, 0.88);
-  box-shadow: 0 1px 5px rgba(30, 60, 90, 0.14), inset 0 0 0 1px rgba(13, 30, 50, 0.06);
 }
 
 #quota .q-tab {
@@ -730,7 +725,7 @@
 }
 
 /* 选中态用整行底色和滑块表达，避免左侧竖线割裂版面。 */
-#quota .q-sub-row.on { background: var(--on); }
+#quota .q-sub-row.on { background: var(--on); --faint: var(--soft); }
 #quota .q-sub-row.on::before { display: none; }
 #quota .q-api-month { white-space: nowrap; }
 

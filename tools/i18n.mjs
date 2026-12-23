@@ -16,7 +16,7 @@ const add = (k, at) => { if (!keys.has(k)) keys.set(k, at); };
 for (const f of ["app/src", "hub/src", "shell/src", "shared"].flatMap((d) => { try { return walk(d); } catch { return []; } }).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts") && !f.endsWith("shared/en.ts") && !f.endsWith("shell/src/web-parse.ts") /* 里面的中文是别家网页上的字，拿来认的，不显示 */ && !f.endsWith("hub/src/pool/dispatch.ts") /* 写给外面的 Claude 会话读的规则，不是界面文字 */)) {
   const src = ts.createSourceFile(f, readFileSync(path.join(root, f), "utf8"), ts.ScriptTarget.Latest, true);
   const at = (n) => `${f}:${src.getLineAndCharacterOfPosition(n.getStart()).line + 1}`;
-  const quiet = (n) => { for (let p = n.parent; p; p = p.parent) if (ts.isCallExpression(p) && /^(console\.|log$|o\.log$|this\.log$)/.test(p.expression.getText())) return true; return false; };
+  const quiet = (n) => { for (let p = n.parent; p; p = p.parent) if (ts.isCallExpression(p) && /^(console\.|log$|this\.log$)|(^|\.)o\.log$/.test(p.expression.getText())) return true; return false; };
   const see = (n) => {
     if (ts.isTaggedTemplateExpression(n)) return; // String.raw 里是整段脚本，不是给人看的字
     if ((ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) && CJK.test(n.text) && !quiet(n)) add(n.text, at(n));

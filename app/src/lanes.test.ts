@@ -6,57 +6,284 @@ import type { Opt } from "./pick";
 
 vi.mock("./live", () => ({
   call: vi.fn().mockResolvedValue({}),
-  A: { lanes: [], settings: {}, members: [
-    { id: "codex", kind: "sub", name: "GPT", state: "ready", models: [{ id: "gpt-a", name: "GPT A", efforts: ["low", "high"], fast: "fast" }, { id: "gpt-b", name: "GPT B", efforts: ["low", "high"], fast: "fast" }] },
-  ] },
+  A: {
+    lanes: [],
+    settings: {},
+    members: [
+      {
+        id: "codex",
+        kind: "sub",
+        name: "GPT",
+        state: "ready",
+        models: [
+          { id: "gpt-a", name: "GPT A", efforts: ["low", "high"], fast: "fast" },
+          { id: "gpt-b", name: "GPT B", efforts: ["low", "high"], fast: "fast" },
+        ],
+      },
+    ],
+  },
   rev: { members: 1 },
 }));
-vi.mock("./state", () => ({ S: { table: true, side: true }, EFFORT: String }));
+vi.mock("./state", () => ({
+  S: { table: true, side: true },
+  project: () => ({ id: "p" }),
+  chief: () => "codex",
+  EFFORT: String,
+}));
 vi.mock("./water-scroll", () => ({ listenScroll() {}, viewport() {} }));
-vi.mock("./ascii-sharks/renderer", () => ({ AsciiRenderer: class { setFontFamily() {} } }));
+vi.mock("./ascii-sharks/renderer", () => ({
+  AsciiRenderer: class {
+    setFontFamily() {}
+  },
+}));
 vi.mock("./bits", () => ({ esc: String, logo: () => "", toggle: () => "", ic: () => "" }));
-vi.mock("./water", () => ({ add() {}, grid() {}, geo: {}, layout() {}, listenTable() {}, slots: () => [] }));
+vi.mock("./water", () => ({ add() {}, grid() {}, geo: { W: 740 }, layout() {}, listenTable() {}, slots: [] }));
 
-const lane = (model: string, fast?: boolean) => ({ id: "review", name: "审查", hint: "挑错", how: "auto", team: [{ who: "codex", model, ...(fast === undefined ? {} : { fast }) }], spare: [] });
-const el = (model: string) => ({ dataset: { lane: "review", zone: "team", who: "codex", m: model } }) as unknown as HTMLElement;
+const lane = (model: string, fast?: boolean) => ({
+  id: "review",
+  name: "审查",
+  hint: "挑错",
+  how: "auto",
+  team: [{ who: "codex", model, ...(fast === undefined ? {} : { fast }) }],
+  spare: [],
+});
+const el = (model: string) =>
+  ({ dataset: { lane: "review", zone: "team", who: "codex", m: model } }) as unknown as HTMLElement;
 
 it("后台没推新的分工表：每秒重摆时不换掉手里这一份", () => {
-  (A as { lanes: unknown[] }).lanes = [lane("gpt-a")]; lanesIn();
-  const first = TABLE[0]; lanesIn(); lanesIn();
+  (A as { lanes: unknown[] }).lanes = [lane("gpt-a")];
+  lanesIn();
+  const first = TABLE[0];
+  lanesIn();
+  lanesIn();
   expect(TABLE[0]).toBe(first);
-  (A as { lanes: unknown[] }).lanes = [lane("gpt-a")]; lanesIn();
+  (A as { lanes: unknown[] }).lanes = [lane("gpt-a")];
+  lanesIn();
   expect(TABLE[0]).not.toBe(first);
 });
 it("换模型的菜单开着时分工表换成了新一份：点下去照样换上、存回后台", async () => {
   vi.useFakeTimers();
-  (A as { lanes: unknown[] }).lanes = [lane("gpt-a")]; lanesIn();
-  let list: Opt[] = tableMenus.slotm!(el("gpt-a")); menu.open = (_, l) => { list = l; };
+  (A as { lanes: unknown[] }).lanes = [lane("gpt-a")];
+  lanesIn();
+  let list: Opt[] = tableMenus.slotm!(el("gpt-a"));
+  menu.open = (_, l) => {
+    list = l;
+  };
   list.find((o) => o.label === "模型")!.do();
-  (A as { lanes: unknown[] }).lanes = [lane("gpt-a")]; lanesIn();
+  (A as { lanes: unknown[] }).lanes = [lane("gpt-a")];
+  lanesIn();
   list.find((o) => o.label === "GPT B")!.do();
   expect(TABLE[0]!.team[0]!.model).toBe("gpt-b");
   await vi.advanceTimersByTimeAsync(400);
-  expect(vi.mocked(call)).toHaveBeenCalledWith("lanes.set", expect.objectContaining({ lanes: [expect.objectContaining({ team: [{ who: "codex", model: "gpt-b" }] })] }));
+  expect(vi.mocked(call)).toHaveBeenCalledWith(
+    "lanes.set",
+    expect.objectContaining({ lanes: [expect.objectContaining({ team: [{ who: "codex", model: "gpt-b" }] })] }),
+  );
   vi.useRealTimers();
 });
 it("分工表保存并重新接收时保留快速模式", async () => {
   vi.useFakeTimers();
-  (A as { lanes: unknown[] }).lanes = [lane("gpt-a", true)]; lanesIn();
+  (A as { lanes: unknown[] }).lanes = [lane("gpt-a", true)];
+  lanesIn();
   saveLanes();
   await vi.advanceTimersByTimeAsync(400);
-  expect(vi.mocked(call)).toHaveBeenCalledWith("lanes.set", expect.objectContaining({ lanes: [expect.objectContaining({ team: [{ who: "codex", model: "gpt-a", fast: true }] })] }));
-  (A as { lanes: unknown[] }).lanes = [lane("gpt-a", true)]; lanesIn();
+  expect(vi.mocked(call)).toHaveBeenCalledWith(
+    "lanes.set",
+    expect.objectContaining({ lanes: [expect.objectContaining({ team: [{ who: "codex", model: "gpt-a", fast: true }] })] }),
+  );
+  (A as { lanes: unknown[] }).lanes = [lane("gpt-a", true)];
+  lanesIn();
   expect(TABLE[0]!.team[0]!.fast).toBe(true);
   vi.useRealTimers();
 });
-it("添加成员：选厂商、选模型、选推理强度，三步走完才放进去；用过的模型点不了", () => {
-  (A as { lanes: unknown[] }).lanes = [lane("gpt-a")]; lanesIn();
-  let list: Opt[] = tableMenus.add!(el("")); menu.open = (_, l) => { list = l; };
+it("添加成员：选厂商、选模型、选推理强度，三步走完才放进去；用过的模型点不了", async () => {
+  vi.useFakeTimers();
+  (A as { lanes: unknown[] }).lanes = [lane("gpt-a")];
+  lanesIn();
+  let list: Opt[] = tableMenus.add!(el(""));
+  menu.open = (_, l) => {
+    list = l;
+  };
   const tap = (label: string) => list.find((o) => o.label === label)!.do();
   tap("GPT");
   expect(list.find((o) => o.label === "GPT A")!.disabled).toBe(true);
   tap("GPT B");
   expect(TABLE[0]!.team).toHaveLength(1);
-  tap("返回"); tap("GPT B"); tap("high");
+  tap("返回");
+  tap("GPT B");
+  tap("high");
   expect(TABLE[0]!.team[1]).toEqual({ who: "codex", model: "gpt-b", effort: "high" });
+  await vi.advanceTimersByTimeAsync(400);
+  vi.useRealTimers();
+});
+
+vi.mock("./act", () => ({ target: () => ({ kind: "new" }) }));
+
+it("未设和不支持的档位都由总控决定，只有全局指定的有效档位显示来源", async () => {
+  const { planHtml, planMenu, startPlan } = await import("./plan");
+  const entry = lane("gpt-a");
+  A.lanes = [{ ...entry, how: "auto" }];
+  lanesIn();
+  const initial = startPlan();
+  const html = planHtml(initial, "");
+  expect(html).toContain('aria-valuenow="0" aria-valuetext="由总控决定"');
+  expect(html).not.toContain('class="y"');
+  expect(html).not.toContain("来自分工表");
+  const slot = initial.lanes[0]!.team[0]!;
+  slot.effort = "max";
+  expect(planHtml(initial, "")).toContain('aria-valuenow="0" aria-valuetext="由总控决定"');
+  const menu = planMenu(initial.lanes[0]!, 0, vi.fn(), vi.fn());
+  expect(menu[0]!.label).toBe("返回");
+  const option = menu.find((o) => o.label === "由总控决定")!;
+  expect(option.on).toBe(true);
+  option.do();
+  expect(slot).not.toHaveProperty("effort");
+  TABLE[0]!.team[0]!.effort = "high";
+  expect(planHtml(startPlan(), "")).toContain("来自分工表");
+  slot.effort = "low";
+  expect(planHtml(initial, "")).not.toContain("来自分工表");
+});
+
+it("清除单项或全部强度后能跨后台刷新撤销，不碰速度", async () => {
+  const { clearEfforts } = await import("./table");
+  vi.useFakeTimers();
+  const data = {
+    ...lane("gpt-a", false),
+    how: "auto" as const,
+    spare: [{ who: "codex", model: "gpt-b", effort: "low" as const }],
+  };
+  A.lanes = [data];
+  lanesIn();
+  TABLE[0]!.team[0]!.effort = "high";
+  const one = clearEfforts(el("gpt-a"))!;
+  expect(TABLE[0]!.team[0]).toEqual({ who: "codex", model: "gpt-a", fast: false });
+  expect(TABLE[0]!.spare[0]!.effort).toBe("low");
+  one();
+  const undo = clearEfforts()!;
+  expect(TABLE[0]!.spare[0]).not.toHaveProperty("effort");
+  A.lanes = [{ ...data, spare: [{ who: "codex", model: "gpt-b" }] }];
+  await vi.advanceTimersByTimeAsync(400);
+  undo();
+  expect(TABLE[0]!.team[0]).toMatchObject({ effort: "high", fast: false });
+  expect(TABLE[0]!.spare[0]!.effort).toBe("low");
+  await vi.advanceTimersByTimeAsync(400);
+  vi.useRealTimers();
+});
+
+it("速度在沿用、快速、标准之间切换，回到沿用时删除字段", async () => {
+  const { planHtml, startPlan, cycleSpeed } = await import("./plan");
+  const m = A.members[0]!;
+  const before = m.harness;
+  try {
+    m.harness = "codex";
+    A.lanes = [{ ...lane("gpt-a"), how: "auto" }];
+    lanesIn();
+    const p = startPlan(),
+      s = p.lanes[0]!.team[0]!;
+    for (const [speed, pressed] of [
+      [undefined, "mixed"],
+      [true, "true"],
+      [false, "false"],
+    ] as const) {
+      expect(s.fast).toBe(speed);
+      expect(planHtml(p, "")).toContain(`aria-pressed="${pressed}"`);
+      cycleSpeed(s);
+    }
+    expect(s).not.toHaveProperty("fast");
+    expect(planHtml(p, "")).toContain('data-act="applyPlan" disabled');
+  } finally {
+    m.harness = before;
+  }
+});
+
+it("强度改回原值时，字段顺序变化不会被当成已调整", async () => {
+  const { planHtml, startPlan } = await import("./plan");
+  TABLE[0]!.team = [{ who: "codex", model: "gpt-a", effort: "high", fast: false }];
+  const p = startPlan(),
+    s = p.lanes[0]!.team[0]!;
+  delete s.effort;
+  expect(planHtml(p, "")).not.toContain('data-act="applyPlan" disabled');
+  s.effort = "high";
+  expect(planHtml(p, "")).toContain('data-act="applyPlan" disabled');
+});
+
+it("分工表的首选和备选都显示可点的强度，清空后移除全部重置按钮，没变化不重写", async () => {
+  const { drawTable } = await import("./table");
+  vi.stubGlobal("document", { querySelector: () => null });
+  let html = "",
+    writes = 0;
+  const host = {
+    classList: { toggle() {} },
+    querySelector: () => null,
+    firstChild: {},
+    set innerHTML(value: string) {
+      writes++;
+      html = value;
+    },
+  } as unknown as HTMLElement;
+  try {
+    TABLE[0]!.team = [{ who: "codex", model: "gpt-a", effort: "persistent" }];
+    TABLE[0]!.spare = [{ who: "codex", model: "gpt-b", effort: "low" }];
+    drawTable(host);
+    expect(html).toContain(">persistent</button>");
+    expect(html.match(/data-act="clearEffort"/g)).toHaveLength(2);
+    expect(html).toContain("全部改回由总控决定");
+    drawTable(host);
+    expect(writes).toBe(1);
+    delete TABLE[0]!.team[0]!.effort;
+    delete TABLE[0]!.spare[0]!.effort;
+    drawTable(host);
+    expect(html).not.toContain("全部改回由总控决定");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("保存分工失败且后台没有新推送时，还原上一次的强度和速度", async () => {
+  vi.useFakeTimers();
+  try {
+    A.lanes = [{ ...lane("gpt-a"), how: "auto", team: [{ who: "codex", model: "gpt-a", effort: "low" }] }];
+    lanesIn();
+    vi.mocked(call).mockRejectedValueOnce(new Error("offline"));
+    delete TABLE[0]!.team[0]!.effort;
+    TABLE[0]!.team[0]!.fast = true;
+    saveLanes();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(TABLE[0]!.team[0]).toEqual({ who: "codex", model: "gpt-a", effort: "low" });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+vi.mock("./parts/loop", () => ({ go() {} }));
+vi.mock("./parts/panels", () => ({ openPop: vi.fn() }));
+
+it("单项任务换到支持快速的新模型时保留明确指定的标准速度", async () => {
+  const { taskSettingsMenu } = await import("./parts/workers");
+  const { openPop } = await import("./parts/panels");
+  const member = A.members[0]!,
+    before = member.harness;
+  try {
+    member.harness = "codex";
+    const anchor = {} as HTMLElement;
+    const opts = taskSettingsMenu(
+      anchor,
+      { id: "talk" } as import("./data").Talk,
+      {
+        id: "job",
+        who: "codex",
+        model: "gpt-a",
+        job: { worker: { fast: false } },
+      } as import("./data").Sub,
+    );
+    opts.find((x) => x.label === "模型")!.do();
+    const models = vi.mocked(openPop).mock.calls.at(-1)![1];
+    models.find((x) => x.label === "GPT B")!.do();
+    expect(vi.mocked(call)).toHaveBeenLastCalledWith("talk.plan", {
+      talk: "talk",
+      jobs: [{ job: "job", model: "gpt-b", effort: null }],
+    });
+  } finally {
+    member.harness = before;
+  }
 });

@@ -19,6 +19,7 @@ import {
   unb64,
   utf8,
 } from "../../shared/secure";
+import { isWater, type Water } from "../../shared/waters";
 import type { Lang } from "./text";
 
 export type ClientPhase =
@@ -44,6 +45,10 @@ export interface ClientSnapshot {
   usingDevice: boolean;
   home?: boolean;
   codeExpired?: boolean;
+  /** 连着好几次都没连上了：光说「正在重连」不够，要告诉人还能怎么办。 */
+  stuck?: boolean;
+  /** 电脑上选的水色。 */
+  water?: Water;
   mac: string;
   lang?: Lang;
   displays: Display[];
@@ -64,6 +69,8 @@ export interface ClientCallbacks {
   onState: (snap: ClientSnapshot) => void;
   /** 画面要换一路了，旧的还没断：先把眼前这一帧留住。 */
   onSwap?: () => void;
+  /** 页面看不见了，画面停掉：留住最后一帧，回来时先看见它，不是一块黑。 */
+  onRest?: () => void;
   onStream: (stream: MediaStream | null, ready?: () => void) => void;
   onJpeg: (jpeg: Uint8Array, ack: () => void) => void;
   /** 电脑上鼠标真在哪（0–1）。 */
@@ -77,6 +84,11 @@ const RELAY_TIMEOUT_MS = 800;
 const FIRST_RETRY_MS = 450;
 const PING_INTERVAL_MS = 3000;
 const MAX_BACKOFF_MS = 10_000;
+/** 电脑等人点「允许」最多 60 秒。这期间它什么都不回（没允许之前不理手机），不能拿平时的 2 秒当断线。 */
+const WAIT_MS = 65_000;
+/** 连上过以后又被直接踢断，几次算口令真的不认了。比头一回多给几次，免得换网络时误判。 */
+const REJECTS_AFTER_LIVE = 4;
+const STUCK_AFTER = 5;
 
 interface StoredDevice {
   id: string;
@@ -162,6 +174,7 @@ export class RemoteClient {
   private handshaked = false;
   private everHandshaked = false;
   private handshakeRejects = 0;
+  private misses = 0;
   private stopped = false;
 
   private pc: RTCPeerConnection | null = null;
@@ -196,6 +209,7 @@ export class RemoteClient {
   private sleeping = false;
   private deadline:number | null = null;
   private lastPicture = 0;
+  private sentAnswers = new Set<string>();
   private watchingTalkId: string | null = null;
 
   private snap: ClientSnapshot = {
@@ -279,9 +293,10 @@ export class RemoteClient {
     this.sendJson({ t: "look", display: this.snap.display || undefined, quality });
   }
 
-  answerAsk(id: string, ok: boolean): void {
-    if (this.snap.phase !== "live" || this.sleeping || !this.connected() || !this.snap.asks.some(a=>a.id===id && !(ok && a.desktopOnly))) return;
-    this.sendJson({ t: "answer", id, ok });
+  answerAsk(id: string, ok: boolean, picks?: string[]): void {
+    if (this.snap.phase !== "live" || this.sleeping || document.hidden || !this.connected() || !this.snap.asks.some(a=>a.id===id && !(ok && a.desktopOnly && !(a.options && picks?.length)))) return;
+    this.sentAnswers.add(id);
+    this.sendJson({ t: "answer", id, ok, ...(picks ? { picks } : {}) });
     this.setSnap({ asks: this.snap.asks.filter((a) => a.id !== id) });
   }
 
@@ -328,10 +343,10 @@ export class RemoteClient {
     this.stopped = false;
     this.handshaked = false;
     this.everHandshaked = false;
-    this.handshakeRejects = 0;
+    this.handshakeRejects = this.misses = 0;
     this.backoffMs = FIRST_RETRY_MS;
     this.loadSecret();
-    this.setSnap({ usingDevice: this.invalidScan ? readDevice() !== null : this.deviceId !== null });
+    this.setSnap({ usingDevice: this.invalidScan ? readDevice() !== null : this.deviceId !== null, stuck: false });
     if (this.invalidScan) {
       this.setSnap({ phase: "invalid-qr", link: null, rttMs: null });
       return;
@@ -431,9 +446,11 @@ export class RemoteClient {
     this.sleeping = true;
     this.clearAllTimers();
     if (this.connected() && this.snap.phase === "live") {
+      this.setSnap({ asks: [] });
       this.sendJson({ t: "rest" });
       this.closePeer();
-      this.cb.onStream(null);
+      if (this.cb.onRest) this.cb.onRest();
+      else this.cb.onStream(null);
     } else if (!this.handshaked) this.closeSocket();
   }
 
@@ -452,6 +469,8 @@ export class RemoteClient {
       this.startPing();
       this.armRelayFallback();
       this.sendJson({ t: "look", quality:this.snap.quality });
+    } else if (this.snap.phase === "wait") {
+      return this.armDeadline(ws, WAIT_MS);
     } else this.sendJson({ t: "ping", at: Date.now() });
     // 移动网络切换后 OPEN 可能是旧状态。尽快探测，不等浏览器的 TCP 超时。
     this.armDeadline(ws, Math.min(4800, Math.max(1800, (this.snap.rttMs ?? 0)*4)));
@@ -511,7 +530,9 @@ export class RemoteClient {
       const old = isDevice ? null : readDevice();
       if (old) hello.was = old.id;
       const sealed = sealHello(psk, "phone", mine, hello);
-      const wire = deviceId ? { ...sealed, d: deviceId } : sealed;
+      // 设备号是公开的，换掉旧记录要用旧钥匙证明它属于这个扫码会话。
+      const wire = deviceId ? { ...sealed, d: deviceId } : old && !old.pending
+        ? { ...sealed, previous: sealHello(unb64(old.key)!, "phone", mine, old.id) } : sealed;
       sentHello = true;
       ws.send(JSON.stringify(wire));
     };
@@ -561,6 +582,7 @@ export class RemoteClient {
       this.cb.onStream(null);
       if (this.stopped) return;
 
+      if (!this.handshaked) this.misses++;
       if (isDevice) {
         // 记住的手机连不上或握手前就断开时，不判口令失效，提示可能原因并持续自动重试
         const nextPhase = this.handshaked ? "reconnecting" : "away";
@@ -569,10 +591,10 @@ export class RemoteClient {
         return;
       }
 
-      // 刚发完 Hello 就被直接踢断且从未握手成功，连续两次视为口令失效
-      if (sentHello && !this.handshaked && !this.everHandshaked) {
+      // 刚发完 Hello 就被直接踢断：口令解不开。连上过的也要数，电脑重开、换了码以后旧口令永远接不回来
+      if (sentHello && !this.handshaked) {
         this.handshakeRejects++;
-        if (this.handshakeRejects >= 2) {
+        if (this.handshakeRejects >= (this.everHandshaked ? REJECTS_AFTER_LIVE : 2)) {
           this.stopped = true;
           writeStorage(KEY_PSK, null);
           writeStorage(KEY_TOKEN, null);
@@ -607,7 +629,7 @@ export class RemoteClient {
     }
 
     if (
-      parsed &&
+      isDevice && parsed &&
       typeof parsed === "object" &&
       (parsed as { no?: unknown }).no === "forgotten"
     ) {
@@ -625,13 +647,14 @@ export class RemoteClient {
     this.channel = new Channel("phone", psk, mine, res.key);
     this.handshaked = true;
     this.everHandshaked = true;
-    this.handshakeRejects = 0;
+    this.handshakeRejects = this.misses = 0;
     this.backoffMs = FIRST_RETRY_MS;
     // 电脑收到第一帧密文后才确认客户端真有钥匙，防止别人重放 Hello 触发连接
     this.sendJson({ t: "ping", at: Date.now() });
   }
 
   private failDeviceHandshake(): void {
+    this.misses++;
     this.closeSocket();
     this.setSnap({ phase: "away", link: null, rttMs: null });
     this.scheduleReconnect();
@@ -642,8 +665,10 @@ export class RemoteClient {
     this.clearAllTimers();
     this.closePeer();
     this.closeSocket();
-    const codeExpired = readDevice()?.pending === true;
-    writeDevice(null);
+    // 另一标签页可能已经用同一设备号领到了新钥匙。
+    const saved = readDevice();
+    const codeExpired = saved?.pending === true;
+    if (saved && saved.id === this.deviceId && this.psk && saved.key === b64(this.psk)) writeDevice(null);
     this.deviceId = null;
     this.psk = null;
     this.token = null;
@@ -675,9 +700,11 @@ export class RemoteClient {
         this.cb.onHomeCode?.(msg.code);
         break;
       case "wait":
-        this.setSnap({ phase: "wait" });
+        this.setSnap({ phase: "wait", stuck: false });
+        if (this.ws) this.armDeadline(this.ws, WAIT_MS);
         break;
       case "ok": {
+        this.sentAnswers.clear();
         if (!this.deviceId) {
           this.token = msg.token;
           writeStorage(KEY_TOKEN, msg.token);
@@ -687,11 +714,13 @@ export class RemoteClient {
           const decoded = unb64(msg.keep.key);
           if (decoded && decoded.length === 32) {
             writeDevice({ id: msg.keep.id, key: msg.keep.key });
-            // 主屏幕领完码立刻换钥匙，断网自动重连也不能再用剪贴板里那把。
-            if (this.deviceId) {
-              this.deviceId = msg.keep.id;
-              this.psk = decoded;
-            }
+            // 立刻换成记住的钥匙。主屏幕那把剪贴板里的码只能用一次；扫码来的也一样：
+            // 记住的手机一断开，电脑就把那张二维码作废了，再拿它重连永远接不上。
+            this.deviceId = msg.keep.id;
+            this.psk = decoded;
+            this.token = null;
+            writeStorage(KEY_PSK, null);
+            writeStorage(KEY_TOKEN, null);
             this.snap.usingDevice = true;
           }
         }
@@ -701,6 +730,10 @@ export class RemoteClient {
         const active = msg.displays.find((d) => d.id === msg.display) ?? msg.displays[0];
         this.setSnap({
           phase: "live",
+          stuck: false,
+          // 断线前那几条不算数了，等电脑重新给；免得对着已经处理过的按下去
+          asks: [],
+          ...(isWater(msg.water) ? { water: msg.water } : {}),
           home: msg.home === true,
           mac: msg.mac,
           lang: msg.lang,
@@ -771,7 +804,9 @@ export class RemoteClient {
         if (typeof msg.x === "number" && typeof msg.y === "number" && msg.x >= 0 && msg.x <= 1 && msg.y >= 0 && msg.y <= 1) this.cb.onCursor?.(msg.x, msg.y);
         break;
       case "asks":
-        this.setSnap({ asks: msg.list });
+        // 发出后可能还有旧列表在路上，等网关把这一版移走再取消屏蔽。
+        for (const id of this.sentAnswers) if (!msg.list.some(a => a.id === id)) this.sentAnswers.delete(id);
+        if (!this.sleeping) this.setSnap({ asks: msg.list.filter(a => !this.sentAnswers.has(a.id)) });
         break;
       case "board":
         this.setSnap({ talks: msg.talks });
@@ -950,6 +985,7 @@ export class RemoteClient {
 
   private scheduleReconnect(): void {
     if (this.stopped || this.sleeping || this.reconnectTimer !== null) return;
+    if (this.misses >= STUCK_AFTER && !this.snap.stuck) this.setSnap({ stuck: true });
     const delay = this.backoffMs;
     this.backoffMs = Math.min(MAX_BACKOFF_MS, this.backoffMs * 2);
     this.reconnectTimer = window.setTimeout(() => {

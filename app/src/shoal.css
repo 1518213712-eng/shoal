@@ -1,0 +1,37 @@
+/* ultracode：面板里一块会动的点阵水箱，收起来以后在模型名旁边留一小队 */
+#pop .ultra {
+  position: relative; display: grid; gap: 9px; width: calc(100% - 20px); margin: 10px 10px 6px; padding: 11px 0 0;
+  border-top: 1px solid var(--hair); color: var(--desk-soft); outline-offset: 5px;
+}
+#pop .ultra-h { display: flex; align-items: center; justify-content: space-between; }
+#pop .ultra-h b { font: 600 13px/20px var(--mono); letter-spacing: -.01em; color: var(--desk-ink); }
+#pop .ultra .sw.on { background: var(--who); }
+#pop .ultra .shoal {
+  display: block; width: 264px; max-width: 100%; aspect-ratio: 264 / 54; color: var(--desk-ink);
+  image-rendering: pixelated; transition: opacity .2s;
+}
+#pop .ultra small { font: 12px/1.55 var(--sans); color: var(--desk-dim); text-wrap: pretty; }
+#pop .ultra:hover:not(:disabled) .shoal { filter: brightness(1.18); }
+#pop .ultra[aria-checked="true"] b { color: var(--who); }
+#pop .ultra:disabled { cursor: default; }
+#pop .ultra:disabled :is(.shoal, .sw) { opacity: .4; }
+
+.shoal-mark { width: 16px; height: 12px; flex: none; fill: currentColor; }
+#box #model .ultra-tag {
+  display: inline-flex; align-items: center; gap: 5px; flex: none; font: 600 11.5px/1 var(--mono); letter-spacing: -.02em;
+  color: color-mix(in oklab, var(--who) 78%, var(--desk-ink));
+}
+@container (max-width: 645px) { #box #model .ultra-tag span { display: none; } }
+
+/* 打开的那一下，一段光沿着输入框的边跑一圈；之后只剩边框的颜色 */
+@property --orbit { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+#raft #dock.ultra-on::after {
+  content: ""; display: block; position: absolute; inset: -1px; z-index: 3; padding: 2px; border-radius: inherit; pointer-events: none;
+  background: conic-gradient(from var(--orbit) at 50% 50%, transparent 0 74%, var(--ultra, #d97757) 92%, var(--ultra-tip, #fff1e6) 99%, transparent);
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  opacity: 0; animation: orbit 1.2s cubic-bezier(.42,.08,.3,1) backwards;
+}
+[data-theme="white"] #raft #dock { --ultra-tip: #a83a17; }
+@keyframes orbit { from { --orbit: -90deg; opacity: 1; } 78% { opacity: 1; } to { --orbit: 270deg; opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { #raft #dock.ultra-on::after { animation: none; opacity: 0; } }
+#raft #dock.ultra-on { border-color: color-mix(in srgb, var(--ultra, #d97757) 46%, var(--edge-quiet)); }

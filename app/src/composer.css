@@ -1,32 +1,35 @@
 /* 输入区是一张不透底的便笺。收件人始终在第一行，权限和发送按钮不参与挤压。 */
 :root {
-  --sheet: #1c2528; --sheet-top: #212e31; --desk: #111a1e;
-  --desk-ink: #f0f3ef; --desk-soft: #c0ccca; --desk-dim: #a5b4b3;
-  --hair: #ffffff18; --edge-quiet: #ffffff24;
-  --coral: #f49675; --send-fill: #e47c57; --lagoon: #86c5b7;
-  --desk-shadow: 0 2px 4px #0002, 0 14px 45px -15px #000a;
+  --sheet: color-mix(in srgb, var(--w-panel) 86%, var(--w-mid)); --sheet-top: color-mix(in srgb, var(--w-panel) 74%, var(--w-mid)); --desk: var(--w-deep);
+  --desk-ink: var(--ink); --desk-soft: var(--soft); --desk-dim: var(--faint);
+  --hair: color-mix(in srgb, var(--w-mid) 40%, transparent); --edge-quiet: color-mix(in srgb, var(--w-mid) 66%, transparent);
+  --coral: var(--w-accent); --send-fill: var(--w-accent); --lagoon: var(--w-accent);
+  --desk-shadow: 0 2px 4px #0002, 0 16px 48px -14px color-mix(in srgb, var(--w-bg) 50%, #000);
 }
 :root[data-theme="white"] {
-  --sheet: #fffefa; --sheet-top: #f8f7f2; --desk: #f8f8f5;
-  --desk-ink: #252723; --desk-soft: #535a55; --desk-dim: #6d736e;
-  --hair: #3a352718; --edge-quiet: #4c49392b;
-  --coral: #ac472a; --send-fill: #c45a38; --lagoon: #266e60;
-  --desk-shadow: 0 2px 4px #47403309, 0 12px 36px -16px #44382735;
+  --sheet: var(--w-panel); --sheet-top: color-mix(in srgb, var(--w-panel) 90%, var(--w-mid)); --desk: color-mix(in srgb, var(--w-deep) 52%, var(--w-panel));
+  --desk-shadow: 0 2px 4px color-mix(in srgb, var(--w-mid) 12%, transparent), 0 14px 38px -14px color-mix(in srgb, var(--w-mid) 64%, transparent);
 }
+:root[data-hue="ink"] { --sheet: #1c2528; --sheet-top: #212e31; --desk: #111a1e; --hair: #ffffff1c; --edge-quiet: #ffffff2c; }
+:root[data-hue="ink"][data-theme="white"] { --sheet: #fffefa; --sheet-top: #f8f7f2; --desk: #f8f8f5; --hair: #3a35271c; --edge-quiet: #4c493933; }
+/* 字背后只轻轻压一层，水还看得见；抬头那一条是水面，不压 */
 #work::before {
   content: ""; position: absolute; inset: 0 -10px; z-index: -1; pointer-events: none;
-  background: linear-gradient(90deg,transparent,var(--desk) 5% 95%,transparent); opacity: .90;
+  background: var(--desk); mask: linear-gradient(90deg,transparent,#000 6% 94%,transparent), linear-gradient(transparent 60px,#000 150px); mask-composite: intersect; opacity: .6;
 }
-[data-view=home] #work::before { right: var(--pool); opacity: .80; }
+[data-view=home] #work::before { right: var(--pool); opacity: .2; }
+[data-hue="ink"] #work::before { opacity: .84; } [data-hue="ink"] [data-view=home] #work::before { opacity: .66; }
 #work #chat { color: var(--desk-ink); }
 #work #raft { max-width: 748px; }
 #raft #dock {
   background: var(--sheet); color: var(--desk-ink); border: 1px solid var(--edge-quiet);
   border-radius: 23px; box-shadow: var(--desk-shadow);
   transition: border-color .2s, box-shadow .2s;
+  /* 裁到边框外沿：hidden 只裁到内沿，画在边上的光会整圈不见 */
+  overflow: clip; overflow-clip-margin: border-box;
 }
 #raft #dock::before, #raft #dock::after { display: none; }
-#raft #dock:focus-within { border-color: color-mix(in srgb,var(--desk-ink) 34%, transparent); }
+#raft #dock:focus-within { border-color: var(--w-accent); }
 #raft #dock.hot { border-color: color-mix(in srgb,var(--amber) 43%, var(--hair)); }
 #raft #dock.take { border-color: var(--lagoon); box-shadow: 0 0 0 3px color-mix(in srgb,var(--lagoon) 24%, transparent),var(--desk-shadow); }
 #dock #box { min-width: 0; padding: 0; --route: var(--coral); }
@@ -45,6 +48,7 @@
   display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 6px; font: 500 12px/1.65 var(--sans);
   background: color-mix(in srgb,var(--route) 9%, transparent); color: var(--route);
 }
+#who[aria-expanded=true] .delivery { background: var(--sheet); }
 #recipient #to .dest-brief { display: none; }
 #who .delivery .ic { opacity: 1; width: 13px; height: 13px; }
 #recipient #to { display:flex; flex: 1; gap: 8px; padding: 0; min-width: 0; font-size: 12.5px; }
@@ -53,6 +57,7 @@
 #recipient #to [data-pop=to] { margin-left: -6px; flex: none; }
 #recipient #to .bag { margin-left: auto; font-size: 12px; gap: 4px; }
 #recipient #to .bag:hover { color: var(--ink); }
+#recipient #to .aside { margin-left: auto; font-size: 12px; color: var(--soft); overflow: hidden; text-overflow: ellipsis; }
 #recipient #expandDraft { width: 30px; height: 30px; border-radius: 8px; }
 #expandDraft .ic { width: 14px; height: 14px; }
 #routeWarning { font: 13px/1.55 var(--sans); color: var(--amber); padding: 9px 20px 0; overflow-wrap: anywhere; }
@@ -78,13 +83,14 @@
 #speed .ic { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.55; stroke-linejoin:round; }
 #box .bar #speed.on { color:var(--lagoon); background:color-mix(in srgb,var(--lagoon) 12%,transparent); }
 #speed.on .ic { fill:currentColor; }
+#box .bar #speed.off { color: var(--desk-dim); } #speed.off :is(.ic, span) { opacity: .55; }
 #box button:focus-visible { outline:2px solid var(--route); outline-offset:1px; }
 #box .bar #mode.hot { color: var(--coral); background: color-mix(in srgb,var(--coral) 9%, transparent); }
 #mode .ic.guard { width: 15px; height: 15px; opacity: 1; }
 #box #use { color: var(--desk-dim); font-size: 12px; font-variant-numeric: tabular-nums; }
 #box #use i { opacity: .86; }
 #draftHelp { font-size: 12px; color: var(--desk-dim); white-space: nowrap; }
-#box #send { width: 36px; height: 36px; margin-left: 6px; background: var(--send-fill); color: #fff; transition: background .18s,transform .2s var(--silk); }
+#box #send { width: 36px; height: 36px; margin-left: 6px; background: var(--send-fill); color: var(--w-on); transition: background .18s,transform .2s var(--silk); }
 #send .ic { stroke-width: 1.8; width: 18px; height: 18px; }
 #box #send.halt { background: var(--desk-ink); color: var(--sheet); }
 #box #send:disabled { cursor: default; background: var(--hair); color: var(--desk-dim); }
@@ -103,7 +109,7 @@
 #dock .rows { margin: 0; border-top: 1px solid var(--hair); border-color: var(--hair); }
 #dock .rows .glide { background: color-mix(in srgb,var(--who) 9%, transparent); }
 #dock .rows .glide::before { width: 3px; animation: none; mask: none; background: var(--who); }
-#dock .rows button:focus-visible { box-shadow: inset 0 0 0 2px var(--rail); }
+#dock .rows button:focus-visible { box-shadow: inset 0 0 0 2px var(--w-accent); }
 #work .me { border-radius: 17px 17px 5px 17px; background: var(--sheet); box-shadow: inset 0 0 0 1px var(--edge-quiet); padding: 11px 16px; }
 #work .me > p.say { font: 14.5px/1.75 var(--sans); }
 #talk .say a { color: var(--lagoon); text-decoration-color: color-mix(in srgb,var(--lagoon) 36%, transparent); }
@@ -117,6 +123,7 @@
   #box #who { max-width: calc(100% - 139px); }
   #who .roster-note { font-size: 0; width: 5px; height: 5px; border-radius: 50%; background: currentColor; flex: none; }
   #recipient #to .dest-brief { display: inline; }
+  #recipient #to .aside { display: none; }
   #recipient #to .dest-long { display: none; }
   #box #speed span, #recipient #to .bag span, #box .bar #model .lv { display: none; }
   #box .bar .pk { padding-inline: 6px; }
@@ -160,11 +167,13 @@
   background: linear-gradient(90deg,color-mix(in srgb,var(--desk) 88%,transparent),color-mix(in srgb,var(--desk) 65%,transparent) 74%,transparent);
   padding: 1px 8px; margin-left: -8px; border-radius: 6px; color: var(--desk-soft);
 }
-#side.glass { background: color-mix(in srgb,var(--desk) 87%,transparent); }
+#side.glass { background: linear-gradient(color-mix(in srgb,var(--w-panel) 72%,transparent),color-mix(in srgb,var(--w-panel) 90%,transparent) 60%); }
 #work #head, #work #crew { color: var(--desk-ink); }
 #work #crew { padding-top: 6px; padding-bottom: 6px; }
-#work #crew button.on { background: var(--sheet); box-shadow: inset 0 0 0 1px var(--hair),0 2px 5px #0000000a; }
+#work #crew button.on { background: var(--pick); box-shadow: inset 0 0 0 1px var(--pick-line); }
 #work #crew button { border-radius: 10px; }
+/* 成员这一排正好横在水面最亮的那一条上，自己垫一层底，字才看得清 */
+#work #crew { width: fit-content; max-width: calc(100% - 20px); margin: 4px 10px 0; padding: 4px 6px; border-radius: 15px; background: color-mix(in srgb, var(--w-panel) 84%, transparent); box-shadow: inset 0 0 0 1px var(--hair); }
 #work .say a[data-href] { overflow-wrap: anywhere; }
 #work .say a[data-href] .link-host { color: var(--desk-dim); }
 #work .got { gap: 7px; margin-top: 10px; container-type: inline-size; }
@@ -307,8 +316,8 @@
 #work #talk .receipt + .me { margin-top: 32px; }
 #work #talk .me:not(.left) {
   padding: 11px 16px; border-radius: 20px 20px 5px 20px;
-  background: color-mix(in srgb, var(--lagoon) 8%, var(--sheet));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lagoon) 14%,transparent);
+  background: color-mix(in srgb, var(--w-mid) 16%, var(--sheet));
+  box-shadow: inset 0 0 0 1px var(--hair);
 }
 #work #talk .me .say { font: 14.5px/1.7 var(--sans); }
 #work #talk .steps > .sum-btn { color: var(--desk-dim); }
@@ -356,7 +365,9 @@
 #ask .permission .rows button:hover {background:var(--hover);}
 #ask .permission .rows button:is(:focus-visible,.on) {outline:2px solid var(--lagoon);outline-offset:-2px;}
 #ask .permission kbd { border:1px solid var(--line); border-radius:5px; color:var(--soft); font-size:11px; padding:1px 4px; }
+#ask .permission .rows:has([data-act=mine]) { grid-template-columns:repeat(4,minmax(0,1fr)); }
 @container (max-width:625px) {
+  #ask .permission .rows:has([data-act=mine]) { grid-template-columns:repeat(2,minmax(0,1fr)); }
   #ask .permission .rows button { padding:6px; gap:4px; justify-content:center; }
   #ask .permission .rows :is(kbd,small) { display:none; }
   #ask .permission .rows b { font-size:13px; text-align:center; }

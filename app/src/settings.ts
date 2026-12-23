@@ -4,13 +4,21 @@ import { t } from "../../product/i18n";
 import { REACH } from "../../shared/reach";
 import { isSite } from "../../shared/web";
 import { A, call, rev, shell } from "./live";
-import { agents, ago, ai, apis, baseOf, day, down, effortsOf, modelsOf, money, nameOfModel, PROJECTS, say, subs, until, vendorLook, WIN, whyDown } from "./data";
+import { agents, ago, ai, apis, baseOf, day, down, dry, dryWhy, effortsOf, modelsOf, money, nameOfModel, percent, PROJECTS, say, subs, until, vendorLook, WIN, whyDown } from "./data";
 import { closePop, openWith, popOpen } from "./pop";
 import { EFFORT, S, themeMode } from "./state";
 import { esc, ic, logo, pageHead, rewrite, seg, toggle } from "./bits";
 import { headSrc } from "./person";
+import { hueOf, isWater, tintOf, WATER_NAMES, WATERS, type Water } from "../../shared/waters";
+import { peekWater } from "./tint";
+import { pickWater } from "./water";
 import { redraw } from "./act";
 import "./settings.css";
+
+/** 开屏动画放不放，只记在这台电脑上；opening.ts 读同一个键。 */
+const openingOn = () => { try { return localStorage.getItem("shark-opening") !== "off"; } catch { return true; } };
+/** 一小块水样：上面是光，下面是水，两个颜色都看得见。跟着时间走的那块，四个时段各占一条。 */
+export const waterChip = (w: Water) => `<i class="water-chip" aria-hidden="true">${(w === "tide" ? (["dawn", "reef", "ember", "abyss"] as const) : [w]).map((h) => { const c = tintOf(h, S.night); return `<i style="--mid:${c.mid};--lit:${c.lit};--deep:${c.deep}"></i>`; }).join("")}</i>`;
 
 let importing = false;
 type ApiMember = Member & { hasMgmt?: boolean; mgmtFailure?: { n: number; text: string } };
@@ -26,7 +34,7 @@ type RouteSnapshot = {
 };
 let routeSnapshot: RouteSnapshot | null = null;
 
-/** 设置页不改变当前草稿，离开时恢复整条路由，避免异步收页把空草稿落回项目默认总控。 */
+/** 设置页不改变当前草稿，离开时恢复整条路由，避免把空草稿落回项目默认总控。 */
 const copyRoute = (): RouteSnapshot => ({
   project: S.project, who: S.who, solo: S.solo, to: S.to, mode: S.mode,
   draft: S.draft && {
@@ -37,7 +45,8 @@ const copyRoute = (): RouteSnapshot => ({
   own: S.own && { ...S.own, pick: { ...S.own.pick } },
   picks: Object.fromEntries(Object.entries(S.picks).map(([id, pick]) => [id, { ...pick }])),
 });
-const restoreRoute = () => {
+/** 要赶在去别处之前还：等淡出完再还，会盖掉刚点进去的那段对话的收件人。 */
+export const restoreRoute = () => {
   const r = routeSnapshot; if (!r) return;
   routeSnapshot = null;
   if (S.project !== r.project) return;
@@ -49,15 +58,10 @@ let open = "", vendor = "custom", sure = "", edit = "", sending = false, apiErro
 let of = "claude", model = "", effort: WorkerEffort = "medium";
 let section: SettingsSection = "account", missingOpen = false;
 const expandedSubs = new Set<string>();
-const SECTION_KEY = "shark.settings.section";
 const SECTIONS = ["account", "api", "agent", "token", "appearance"] as const;
 type SettingsSection = (typeof SECTIONS)[number];
 const validSection = (value: string): value is SettingsSection => (SECTIONS as readonly string[]).includes(value);
 const sectionFor = (value: string): SettingsSection => value === "subscriptions" ? "account" : validSection(value) ? value : "account";
-const rememberedSection = () => {
-  try { const value = localStorage.getItem(SECTION_KEY) ?? ""; return validSection(value) ? value : "account"; } catch { return "account"; }
-};
-const rememberSection = (value: SettingsSection) => { section = value; try { localStorage.setItem(SECTION_KEY, value); } catch { /* 私有窗口可能禁用存储 */ } };
 /** 点了登录、还没等到结果的。 */
 const busy = new Map<string, number>();
 
@@ -95,7 +99,7 @@ const runnerMenu = (m: Member) => {
   return choose("runner-" + m.id, list.map((id) => [id, t("在 {name} 中运行", { name: ai(id).name }), !installed(id)]), m.harness, m.id);
 };
 
-const row = (id: string, name: string, sub: string, right: string, menu = "") => `<div class="mem api${flashApi === id ? " flash" : ""}">${logo(id, 24)}<span><b>${esc(name)}</b><span class="api-meta"><small>${esc(sub)}</small>${menu}</span></span><div class="qc">${right}</div>${cut(id)}</div>`;
+const row = (id: string, name: string, meta: string, right: string) => `<div class="mem api${flashApi === id ? " flash" : ""}">${logo(id, 24)}<span><b>${esc(name)}</b>${meta}</span><div class="qc">${right}</div>${cut(id)}</div>`;
 /** API 是「断开」（密钥跟着删），自建 agent 是「删除」：两回事，话要分开说。 */
 const own = (id: string) => A.members.find((m) => m.id === id)?.kind === "agent";
 const cut = (id: string) => `<button type="button" class="ib" data-set="cut" data-id="${id}" aria-label="${esc(own(id) ? t("删除 {name}", { name: ai(id).name }) : t("断开 {name}", { name: ai(id).name }))}" title="${own(id) ? t("删除 {name}", { name: ai(id).name }) : t("断开 {name}", { name: ai(id).name })}">${ic("close")}</button>`;
@@ -144,7 +148,7 @@ const quotaCell = (m: Member) => {
   let numbers = false, recover = false;
   if (wins.length) {
     numbers = true;
-    lines.push(`<span class="qline">${wins.map((w) => `<span class="qw">${esc(WIN(w))} <em class="${w.left < 10 ? "amber" : ""}">${Math.round(w.left)}%</em></span>`).join("")}</span>`);
+    lines.push(`<span class="qline">${wins.map((w) => `<span class="qw">${esc(WIN(w))} <em class="${w.left < 10 ? "amber" : ""}">${percent(w.left)}%</em></span>`).join("")}</span>`);
     const zero = wins.find((w) => w.left <= 0 && w.reset);
     if (zero) { recover = true; notes.push(`<small>${esc(t("{at}恢复", { at: until(zero.reset!) }))}</small>`); }
   }
@@ -160,9 +164,9 @@ const quotaCell = (m: Member) => {
       if (q.page) notes.push(`<small>${link("key", q.page, t("在官网查看"))}</small>`);
     }
     else if (q?.page) lines.push(link("key", q.page, t("在官网查看")));
-    else lines.push(`<span class="qline"><span class="qw">${m.kind === "sub" ? t("官方未提供") : "—"}</span></span>`);
+    else lines.push(`<span class="qline"><span class="qw">${m.kind === "sub" ? t("官方未提供") : m.tool ? "" : "—"}</span></span>`);
   } else if (q?.via === "web" && q.at) notes.push(`<small>${esc(t("{at}读取", { at: ago(q.at) }))}${shell?.web && site ? ` ${link("web", site, t("重新读取"))}` : ""}</small>`);
-  const why = numbers && !recover && down(m.id) && m.state === "ready" ? whyDown(m.id) : "";
+  const back = whyDown(m.id), why = numbers && !recover && down(m.id) && m.state === "ready" ? [...new Set([dry(m.id) ? dryWhy(m.id) : "", back])].filter(Boolean).join(t("，")) : "";
   if (why) notes.unshift(`<small class="amber">${esc(why)}</small>`);
   const tip = wins.filter((w) => w.reset).map((w) => t("{name}：{at}恢复", { name: WIN(w), at: until(w.reset!) })).join("\n");
   return `<i class="quota"${tip ? ` title="${esc(tip)}"` : ""}>${lines.join("")}${notes.join("")}</i>`;
@@ -180,7 +184,9 @@ const gauge = (m: Member, end = "") => {
 
 function apiRow(m: ApiMember) {
   if (sure === m.id) return asking(m.id, t("确认断开 {name}？密钥将从本机删除", { name: m.name }));
-  let right = gauge(m), form = "";
+  // 连不上时，原因可能很长，写在名字下面那一列；右边只留按钮
+  const off = m.state === "off" && !busy.has(m.id);
+  let right = off ? `<button type="button" class="btn" data-set="check">${t("重试")}</button>` : gauge(m), form = "";
   // 只有 xAI 预设会带这个标记，自填地址即使图标也是 Grok 也不能填管理密钥。
   if (m.hasMgmt) {
     right += `<small>${t("已用管理密钥读取")} ${link("unmanage", m.id, t("移除管理密钥"))}</small>`;
@@ -193,8 +199,9 @@ function apiRow(m: ApiMember) {
       <button type="button" class="lk" data-set="manage"${validating ? " disabled" : ""}>${t("取消")}</button>
     </form></div>`;
   }
-  return row(m.id, m.name, m.tool ? t("出图工具") : m.plan && m.plan !== m.name ? m.plan : t("按量计费"), right,
-    (m.tool && m.note ? `<small>${esc(m.note)}</small>` : runnerMenu(m))) + form;
+  const note = (text: string, tone = "") => `<small class="api-note${tone}" title="${esc(text)}">${esc(text)}</small>`;
+  const meta = m.tool ? note(m.note ?? t("出图工具")) : `<span class="api-meta"><small>${esc(m.plan && m.plan !== m.name ? m.plan : t("按量计费"))}</small>${runnerMenu(m)}</span>`;
+  return row(m.id, m.name, meta + (off ? note(m.why ? t(m.why) : t("无法连接"), " amber") : ""), right) + form;
 }
 
 const MIN = 60000;
@@ -223,7 +230,7 @@ const subscriptionStatus = (m: Member) => {
     const reset = (m.wins ?? []).find((w) => w.left <= 0 && w.reset);
     return reset?.reset ? t("等恢复 {at}", { at: until(reset.reset) }) : t("等恢复");
   }
-  const spent = m.state === "ready" ? whyDown(m.id) : ""; if (spent) return spent; // 跟分工表、额度页一个说法：剩不到 5% 就算用完
+  const spent = m.state === "ready" ? whyDown(m.id) : ""; if (spent) return spent; // 跟分工表、额度页一个说法：剩不到 5% 就先不派
   if ((m.wins ?? []).some((w) => w.left > 0 && w.left < 10)) return t("额度紧张");
   return m.state === "ready" ? t("可用") : t("无法连接");
 };
@@ -237,7 +244,7 @@ const accountAction = (m: Member) => {
 /** 收起时只说最紧的那条额度，全部的在展开里。 */
 const tightest = (m: Member) => {
   const w = [...(m.wins ?? [])].sort((a, b) => a.left - b.left)[0];
-  if (w) return `<span class="qmin" style="--v:${Math.max(0, Math.min(100, w.left))}%;--who:${ai(m.id).color}"${w.left < 10 ? ' data-low' : ""}><small>${esc(WIN(w))}</small><i></i><em>${Math.round(w.left)}%</em></span>`;
+  if (w) return `<span class="qmin" style="--v:${Math.max(0, Math.min(100, w.left))}%;--who:${ai(m.id).color}"${w.left < 10 ? ' data-low' : ""}><small>${esc(WIN(w))}</small><i></i><em>${percent(w.left)}%</em></span>`;
   return m.money?.left !== undefined ? `<span class="qmin"><small>${t("余额")}</small><em>${esc(money(m.money))}</em></span>` : "";
 };
 const tone = (m: Member) => m.state === "login" || m.state === "off" || (m.wins ?? []).some((w) => w.left < 10) ? "warn" : m.state === "ready" ? "ok" : "";
@@ -279,7 +286,6 @@ export function redrawSettings() {
   const models = modelsOf(of); if (!models.includes(model)) model = models[0] ?? "";
   const can = effortsOf(of, model)?.filter(workerEffort) ?? []; if (can.length && !can.includes(effort)) effort = can.includes("medium") ? "medium" : can[0]!;
   const s = A.settings;
-  if (!validSection(section)) section = rememberedSection();
   const accountMembers = subs().filter((m) => !missing(m)).sort((a, b) => Number(subscriptionStatus(a) === t("可用")) - Number(subscriptionStatus(b) === t("可用")) || a.name.localeCompare(b.name));
   const missingMembers = subs().filter(missing).sort((a, b) => a.name.localeCompare(b.name));
   const sectionNames: Record<SettingsSection, string> = { account: t("账号"), api: t("第三方接口"), agent: t("自建 agent"), token: t("派活与 token"), appearance: t("外观与语言") };
@@ -317,6 +323,9 @@ export function redrawSettings() {
   <section ${active("appearance")}><div class="sh"><div><h3>${t("外观与语言")}</h3></div></div>
     <div class="srow"><div class="srow-l"><b class="srow-name">${t("主题")}</b></div><div class="srow-r">${seg([[t("深色"), themeMode() === "dark", 'data-act="dark"'], [t("浅色"), themeMode() === "light", 'data-act="light"'], [t("跟随系统"), themeMode() === "auto", 'data-set="autoTheme"']])}</div></div>
     <div class="srow"><div class="srow-l"><b class="srow-name">${t("头像")}</b></div><div class="srow-r"><div class="avpick" role="radiogroup" aria-label="${t("头像")}">${([["a", t("透明面罩")], ["b", t("深色面罩")]] as const).map(([id, name]) => `<button type="button" role="radio" aria-checked="${S.avatar === id}" data-act="avatar" data-id="${id}" aria-label="${esc(name)}" title="${esc(name)}"><img class="person" src="${headSrc(id)}" width="34" height="34" alt=""></button>`).join("")}</div></div></div>
+    <div class="srow water-row"><div class="srow-l"><b class="srow-name">${t("水色")}</b><p class="srow-desc">${(s.water ?? "tide") === "tide" ? t("现在是{name}，清晨、白天、傍晚、夜里各一种", { name: t(WATER_NAMES[hueOf("tide")]) }) : t("水、光和按钮的颜色；各家鲨鱼的颜色不变")}</p></div>
+      <div class="waters" role="radiogroup" aria-label="${esc(t("水色"))}">${WATERS.map((w) => { const on = (s.water ?? "tide") === w; return `<button type="button" role="radio" aria-checked="${on}" tabindex="${on ? 0 : -1}" data-id="${w}">${waterChip(w)}<span>${esc(t(WATER_NAMES[w]))}</span></button>`; }).join("")}</div></div>
+    <div class="srow"><div class="srow-l"><b class="srow-name">${t("开屏动画")}</b><p class="srow-desc">${t("打开群游时先放一小段，只对这台电脑有效")}</p></div><div class="srow-r">${toggle(openingOn(), "", 'data-set="opening"', t("开屏动画"))}</div></div>
     <div class="srow font-row"><div class="srow-l"><b class="srow-name">${t("字体")}</b><p class="srow-desc">${t("回复正文可以用衬线；选「系统」则全部换成苹方")}</p><div class="font-preview"><span class="fp-lbl">${t("对话预览")}</span><span class="fp-txt fp-serif">${t("衬线示例：阅读长段回复")}</span><span class="fp-txt fp-sans">${t("无衬线示例：设置与按钮")}</span></div></div><div class="srow-r">${seg([[t("衬线正文"), (s.font ?? "serif") === "serif", 'data-set="font" data-id="serif"'], [t("无衬线"), s.font === "sans", 'data-set="font" data-id="sans"'], [t("系统"), s.font === "system", 'data-set="font" data-id="system"']])}</div></div>
     <div class="srow"><div class="srow-l"><b class="srow-name">${t("语言")}</b><p class="srow-desc">${t("仅更改界面语言，AI 仍按提问语言回复")}</p></div><div class="srow-r">${seg([["中文", s.lang === "zh", 'data-set="lang" data-id="zh"'], ["English", s.lang === "en", 'data-set="lang" data-id="en"']])}</div></div>
     <button type="button" class="sfoot" data-set="openWelcome"><span class="sfoot-l"><b>${t("重新打开新手引导")}</b><small>${t("从上次停下的步骤继续")}</small></span><span class="sfoot-arr" aria-hidden="true">›</span></button>
@@ -341,7 +350,7 @@ const updateApiWarning = () => {
 const ACT: Record<string, (id: string) => void> = {
   category: (id) => {
     if (!validSection(id) || section === id) return;
-    rememberSection(id);
+    section = id;
     redrawSettings();
     const panel = host?.querySelector<HTMLElement>(".settings-panels"); if (panel) panel.scrollTop = 0;
     const tab = host?.querySelector<HTMLElement>(`.settings-nav [data-id="${CSS.escape(id)}"]`);
@@ -402,18 +411,42 @@ const ACT: Record<string, (id: string) => void> = {
   sync: (id) => { const [who, mode] = id.split(":"); if (who && (mode === "auto" || mode === "manual")) void call("settings.set", { sync: { [who]: mode } }).catch(say); },
   syncnow: (who) => { void call("sync.run", { who }).catch(say); },
   web: (site) => { shell?.web?.(site); },
+  opening: () => { try { if (openingOn()) localStorage.setItem("shark-opening", "off"); else localStorage.removeItem("shark-opening"); } catch { /* 私有窗口存不住，这次就不改 */ } redrawSettings(); },
   autoTheme: () => { window.dispatchEvent(new CustomEvent("shoal-theme", { detail: "auto" })); redrawSettings(); },
   font: (id) => { const font = id === "sans" || id === "system" ? id : "serif"; A.settings.font = font; document.documentElement.dataset.font = font; void call("settings.set", { font }).catch(say); redrawSettings(); },
   preferReuse: () => { void call("settings.set", { preferReuse: !A.settings.preferReuse }).catch(say); },
   lean: () => { void call("settings.set", { lean: !A.settings.lean }).catch(say); }, lang: (id) => { void call("settings.set", { lang: id === "en" ? "en" : "zh" }).catch(say); },
   openWelcome: () => reopenWelcome(),
 };
+/** 键盘和点一样：选了就存、就漫开。点完整页会重画，焦点放回选中的那一块。 */
+const chooseWater = (b: HTMLElement) => {
+  const w = b.dataset.id; if (!isWater(w)) return;
+  if (w === (A.settings.water ?? "tide")) { peekWater(); return; }
+  const r = b.getBoundingClientRect(); pickWater(w, { x: r.left + r.width / 2, y: r.top + r.height / 2 }); redrawSettings();
+  host?.querySelector<HTMLElement>(`.waters [data-id="${w}"]`)?.focus({ preventScroll: true });
+};
+/** 指着哪一块就先看哪一种，离开这一排就还原。触摸没有「指着」，不预览。 */
+const hoverWater = (e: Event) => {
+  if ((e as PointerEvent).pointerType === "touch") return;
+  const w = (e.target as HTMLElement).closest<HTMLElement>(".waters [data-id]")?.dataset.id;
+  clearTimeout(peeking);
+  // 从一排上面扫过去不算想看，停一下才换
+  peeking = window.setTimeout(() => peekWater(isWater(w) ? w : undefined), 90);
+};
+let peeking = 0;
 const click = (e: Event) => {
+  const swatch = (e.target as HTMLElement).closest<HTMLElement>(".waters [data-id]");
+  if (swatch) { clearTimeout(peeking); return chooseWater(swatch); }
   const menu = (e.target as HTMLElement).closest<HTMLElement>(".picklist");
   if (menu) { e.stopPropagation(); return pick(menu); }
   const b = (e.target as HTMLElement).closest<HTMLElement>("[data-set]"); if (b) ACT[b.dataset.set!]?.(b.dataset.id ?? ""); };
 const input = (e: Event) => { if ((e.target as HTMLInputElement).id === "apiurl") updateApiWarning(); };
 const keydown = (e: Event) => {
+  const swatch = (e.target as HTMLElement).closest<HTMLElement>(".waters [data-id]"), way = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[(e as KeyboardEvent).key];
+  if (swatch && way) {
+    const all = [...swatch.parentElement!.querySelectorAll<HTMLElement>("[data-id]")];
+    e.preventDefault(); chooseWater(all[(all.indexOf(swatch) + way + all.length) % all.length]!); return;
+  }
   const k = e as KeyboardEvent, b = (k.target as HTMLElement).closest<HTMLElement>(".settings-nav [role=tab]");
   if (!b || !host) return;
   const list = [...host.querySelectorAll<HTMLElement>(".settings-nav [role=tab]")], i = list.indexOf(b);
@@ -452,16 +485,16 @@ const submit = (e: Event) => {
   const was = edit, done = () => { open = edit = ""; clear("agname", "agjob"); toast(was ? t("已保存，下次派活时生效") : t("已创建「{name}」并加入备选池", { name })); redrawSettings(); };
   void (was ? call("agent.set", { id: was, name, job, model, effort }) : call("agent.add", { name, of, model, effort, job })).then(done, say);
 };
-const WIRE = [["click", click], ["submit", submit], ["keydown", keydown], ["input", input]] as const;
+const WIRE = [["click", click], ["submit", submit], ["keydown", keydown], ["input", input], ["pointerover", hoverWater], ["pointerleave", hoverWater]] as const;
 export function openSettings(h: HTMLElement, say: typeof toast, at = "") {
   if (host !== h) routeSnapshot = copyRoute();
-  host = h; toast = say; open = at; sure = edit = ""; section = sectionFor(at || section || rememberedSection()); rememberSection(section);
+  host = h; toast = say; open = at; sure = edit = ""; section = sectionFor(at || section);
   if (document.visibilityState === "visible") void call("member.check", { soft: true }).catch(() => {});
   delete h.dataset.h; redrawSettings(); for (const [k, f] of WIRE) h.addEventListener(k, f);
 }
 export function closeSettings() {
   if (!host) return;
+  clearTimeout(peeking); peekWater();
   for (const [k, f] of WIRE) host.removeEventListener(k, f);
   delete host.dataset.h; host.innerHTML = ""; host = null; validating = management = open = sure = edit = "";
-  restoreRoute();
 }

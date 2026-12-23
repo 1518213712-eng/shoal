@@ -1,80 +1,66 @@
-import type { MobileReview as PhoneAsk } from "../../product/phone";
-import { findMatchingAsk } from "./review";
 import { FrameQueue } from "./frames";
+import { Arrival } from "./arrive";
+import { AskDeck } from "./asks";
 import { RemoteClient, type ClientSnapshot } from "./client";
 import { DemoClient, drawDemoDesktop, isDemoMode, type ClientLike } from "./demo";
+import { pinPage, pressFeel } from "./feel";
 import { StageController, type ControlMode } from "./gesture";
 import { KeyboardController } from "./keyboard";
+import { Pop } from "./pop";
 import { ProgressController } from "./progress";
+import { findMatchingAsk } from "./review";
+import { statusOf, type Status } from "./status";
 import { TEXT, detectPhoneLang, type Lang, type TextPack } from "./text";
+import { calm, paintTheme } from "./theme";
+import { busyFaces, PadWater } from "./water";
 
 function byId<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
   if (!el) throw new Error(`missing element #${id}`);
   return el as T;
 }
+/** 状态一秒来好几次，字没变就不碰页面。 */
+const say = (el: HTMLElement, text: string): void => { if (el.textContent !== text) el.textContent = text; };
 
-const appRoot = byId<HTMLDivElement>("app");
-const topbar = byId<HTMLElement>("topbar");
-const macNameEl = byId<HTMLSpanElement>("mac-name");
-const linkMetaEl = byId<HTMLSpanElement>("link-meta");
+const appRoot = byId("app");
+const topbar = byId("topbar");
+const btnMac = byId<HTMLButtonElement>("btn-mac");
+const btnMore = byId<HTMLButtonElement>("btn-more");
 const btnDisplay = byId<HTMLButtonElement>("btn-display");
-const displayLabelEl = byId<HTMLSpanElement>("display-label");
 const btnDisconnect = byId<HTMLButtonElement>("btn-disconnect");
 const standalone = matchMedia("(display-mode: standalone)").matches || (navigator as Navigator & { standalone?: boolean }).standalone === true;
 const appleMobile = /iPhone|iPad|iPod/i.test(navigator.userAgent) || (/Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 const btnHome = byId<HTMLButtonElement>("btn-home");
-const homeLayer = byId<HTMLElement>("home-layer");
 const btnHomeCopy = byId<HTMLButtonElement>("btn-home-copy");
-const btnHomeClose = byId<HTMLButtonElement>("btn-home-close");
 const homeForm = byId<HTMLFormElement>("home-form");
 const homeInput = byId<HTMLInputElement>("home-code");
-const homeError = byId<HTMLElement>("home-error");
+const homeError = byId("home-error");
 let homeCode = "";
-const displayPicker = byId<HTMLDivElement>("display-picker");
+const displayPicker = byId("display-picker");
+const askPeek = byId<HTMLButtonElement>("ask-peek");
+const permNotice = byId("perm-notice");
 
-const askBar = byId<HTMLElement>("ask-bar");
-const askTagEl = byId<HTMLSpanElement>("ask-tag");
-const askWhoEl = byId<HTMLSpanElement>("ask-who");
-const askCountEl = byId<HTMLButtonElement>("ask-count");
-const askProject = byId<HTMLSpanElement>("ask-project");
-const askWhy = byId<HTMLDivElement>("ask-why");
-const askFold = byId<HTMLButtonElement>("ask-fold");
-const askTitleEl = byId<HTMLDivElement>("ask-title");
-const askDetailEl = byId<HTMLDivElement>("ask-detail");
-const btnAskAllow = byId<HTMLButtonElement>("btn-ask-allow");
-const btnAskDeny = byId<HTMLButtonElement>("btn-ask-deny");
-
-const permNotice = byId<HTMLDivElement>("perm-notice");
-
-const stageEl = byId<HTMLElement>("stage");
-const surfaceEl = byId<HTMLDivElement>("surface");
+const stageEl = byId("stage");
+const surfaceEl = byId("surface");
 const videoEl = byId<HTMLVideoElement>("video");
 const holdCanvas = byId<HTMLCanvasElement>("hold-canvas");
 const relayCanvas = byId<HTMLCanvasElement>("relay-canvas");
-const relayCtx = relayCanvas.getContext("2d")!;
-const padEl = byId<HTMLElement>("pad");
-const padHintEl = byId<HTMLElement>("pad-hint");
-const pointerEl = byId<HTMLDivElement>("pointer");
-const tapFxEl = byId<HTMLDivElement>("tap-fx");
-const turnHint = byId<HTMLDivElement>("turn-hint");
-const dragPillEl = byId<HTMLDivElement>("drag-pill");
+const padEl = byId("pad");
+const padHintEl = byId("pad-hint");
+const pointerEl = byId("pointer");
+const tapFxEl = byId("tap-fx");
+const turnHint = byId("turn-hint");
+const dragPillEl = byId("drag-pill");
 
-const statusLayer = byId<HTMLElement>("status-layer");
-const statusLineEl = byId<HTMLDivElement>("status-line");
-const statusTitleEl = byId<HTMLHeadingElement>("status-title");
-const statusDescEl = byId<HTMLParagraphElement>("status-desc");
+const statusSteps = byId("status-steps");
+const rescanSteps = byId("rescan-steps");
 const btnStatusAction = byId<HTMLButtonElement>("btn-status-action");
 
-const bottombar = byId<HTMLElement>("bottombar");
+const bottombar = byId("bottombar");
 const btnQuality = byId<HTMLButtonElement>("btn-quality");
 const btnZoom = byId<HTMLButtonElement>("btn-zoom");
 const btnKb = byId<HTMLButtonElement>("btn-kb");
-const kbLabelEl = byId<HTMLSpanElement>("kb-label");
-
-const keybar = byId<HTMLDivElement>("keybar");
-const btnKbHide = byId<HTMLButtonElement>("btn-kb-hide");
-const btnCmdSpace = byId<HTMLButtonElement>("btn-cmd-space");
+const keybar = byId("keybar");
 const imeInput = byId<HTMLTextAreaElement>("ime-input");
 
 const demoMode = isDemoMode();
@@ -82,40 +68,48 @@ if (demoMode) {
   surfaceEl.dataset.demo = "true";
   drawDemoDesktop(surfaceEl);
 }
+paintTheme();
+pinPage();
+pressFeel();
 
 let lang: Lang = detectPhoneLang();
 let t: TextPack = TEXT[lang];
 let hasDirectFrame = false;
 let hasRelayFrame = false;
-let everHadFrame = false;
-let pickerOpen = false;
-let wakeLock: WakeLockSentinel | null = null;
-let currentAskId: string | null = null;
-let pinnedAskId: string | null = null;
-let videoEpoch = 0;
+let videoEpoch = 0, pendingFrame: number | undefined;
+function resetVideo(): number {
+  if (pendingFrame !== undefined) videoEl.cancelVideoFrameCallback?.(pendingFrame);
+  pendingFrame = undefined;
+  directReady = undefined;
+  return ++videoEpoch;
+}
 let directReady: (() => void) | undefined;
 let latestSnap: ClientSnapshot;
+let status: Status | null = null;
+
+const arrival = new Arrival(byId("status-layer"), byId<HTMLCanvasElement>("status-water"));
+const water = new PadWater(padEl, byId<HTMLCanvasElement>("pad-water"));
 
 // 横着画面占满，直接点；竖着下半屏空着，正好当触控板。跟着手机的方向走，不用人选
-const sideways = matchMedia("(orientation: landscape)");
-const topActions = byId("topbar-actions");
-const railTop = byId("rail-top");
-const currentMode = (): ControlMode => (sideways.matches ? "direct" : "trackpad");
+const sideQuery = matchMedia("(orientation: landscape)");
+let side = sideQuery.matches, sideWidth = innerWidth;
+const currentMode = (): ControlMode => (side ? "direct" : "trackpad");
 function applyMode(): void {
-  const mode = currentMode();
-  appRoot.dataset.mode = mode;
-  // 横屏没有顶栏：切屏和断开挪到右边那列，不压着电脑画面
-  if (sideways.matches) railTop.prepend(btnDisconnect, btnDisplay);
-  else { topActions.prepend(btnDisplay); topActions.append(btnDisconnect); }
-  closePicker();
-  stage.setMode(mode);
+  appRoot.dataset.mode = currentMode();
+  appRoot.dataset.side = String(side);
+  menu.close();
+  stage.setMode(currentMode());
   render(latestSnap);
   stage.layout();
 }
-
-function closePicker(): void {
-  pickerOpen = false;
-  displayPicker.hidden = true;
+function turn(): void {
+  // 老一点的安卓弹出键盘会把窗口压得比宽还矮：宽没变就不是转屏
+  if (sideQuery.matches === side || (kb.isOpen() && innerWidth === sideWidth)) return;
+  asks.reveal();
+  side = sideQuery.matches;
+  sideWidth = innerWidth;
+  applyMode();
+  if (latestSnap.phase === "live" && !kb.isOpen()) flash(side ? t.nowDirect : t.nowTrackpad);
 }
 
 let hintTimer = 0;
@@ -132,7 +126,7 @@ function applyStaticLabels(): void {
   document.title = t.appName;
   btnDisconnect.textContent = t.disconnect;
   btnHome.textContent = byId("home-heading").textContent = t.addHome;
-  btnHomeClose.textContent = t.closeSheet;
+  byId("btn-home-close").textContent = t.closeSheet;
   byId("home-steps").hidden = !appleMobile;
   byId("home-share").textContent = t.homeShare;
   byId("home-open").textContent = t.homeOpen;
@@ -141,14 +135,18 @@ function applyStaticLabels(): void {
   homeInput.setAttribute("aria-label", t.homePaste);
   byId("btn-home-connect").textContent = t.homeConnect;
   padHintEl.textContent = t.padHint;
-  kbLabelEl.textContent = t.keyboard;
-  btnKbHide.textContent = t.hideKeyboard;
-  btnCmdSpace.textContent = t.spaceKey;
-  askTagEl.textContent = t.askLabel;
-  btnAskAllow.textContent = t.askAllowOnce;
-  btnAskDeny.textContent = t.askDeny;
+  byId("kb-label").textContent = t.keyboard;
+  imeInput.setAttribute("aria-label", t.keyboard);
+  keybar.querySelectorAll(".key-strip button").forEach((b, i) => b.setAttribute("aria-label", t.keyNames[i]!));
+  byId("more-label").textContent = t.more;
+  byId("btn-kb-hide").textContent = t.hideKeyboard;
+  byId("btn-cmd-space").textContent = t.spaceKey;
+  byId("mac-menu").setAttribute("aria-label", t.menuLabel);
+  byId("ask-track").setAttribute("aria-label", t.askList);
   dragPillEl.textContent = t.dragActive;
   permNotice.textContent = t.permInputNotice;
+  [t.stepLink, t.stepAllow, t.stepLive].forEach((x, i) => { statusSteps.children[i]!.textContent = x; });
+  [t.rescan1, t.rescan2, t.rescan3].forEach((x, i) => { rescanSteps.children[i]!.textContent = x; });
 }
 
 function hasActiveFrame(): boolean {
@@ -161,63 +159,78 @@ function relayShown(link: ClientSnapshot["link"]): boolean {
 }
 
 const HOLD_MAX_MS = 4000;
-let holdTimer: number | null = null;
+let holdTimer = 0;
 /** 把眼前这一帧垫在上面，新画面来了再撤，中间不露黑底。 */
 function holdFrame(): void {
-  if (!hasActiveFrame() || demoMode) return;
-  const relay = relayShown(latestSnap.link);
-  const w = relay ? relayCanvas.width : videoEl.videoWidth;
-  const h = relay ? relayCanvas.height : videoEl.videoHeight;
+  if (demoMode) return;
   // 已经垫着的不重画：这时底下可能正黑着
   if (holdCanvas.hidden) {
+    if (!hasActiveFrame()) return;
+    const relay = relayShown(latestSnap.link), w = relay ? relayCanvas.width : videoEl.videoWidth, h = relay ? relayCanvas.height : videoEl.videoHeight;
     if (w <= 0 || h <= 0) return;
-    const scale = Math.min(1, 1440 / Math.max(w,h));
-    holdCanvas.width = Math.max(1, Math.round(w*scale));
-    holdCanvas.height = Math.max(1, Math.round(h*scale));
+    const scale = Math.min(1, 1440 / Math.max(w, h));
+    holdCanvas.width = Math.max(1, Math.round(w * scale));
+    holdCanvas.height = Math.max(1, Math.round(h * scale));
     try {
-      holdCanvas.getContext("2d")?.drawImage(relay ? relayCanvas : videoEl, 0, 0, holdCanvas.width, holdCanvas.height);
+      const ctx = holdCanvas.getContext("2d");
+      if (!ctx) return dropHold();
+      ctx.drawImage(relay ? relayCanvas : videoEl, 0, 0, holdCanvas.width, holdCanvas.height);
       holdCanvas.hidden = false;
-    } catch { return; }
+    } catch { return dropHold(); }
   }
-  if (holdTimer !== null) window.clearTimeout(holdTimer);
+  armHold();
+}
+/** 等太久了就撤：别让人对着一张不动的旧图操作。在后台时不计时，回来再等。 */
+function armHold(): void {
+  window.clearTimeout(holdTimer);
+  if (holdCanvas.hidden || document.hidden) return;
   holdTimer = window.setTimeout(() => {
-    // 等太久了：别让人对着一张不动的旧图操作
     dropHold();
-    hasDirectFrame = false;
-    hasRelayFrame = false;
+    hasDirectFrame = hasRelayFrame = false;
     render(latestSnap);
   }, HOLD_MAX_MS);
 }
 function dropHold(): void {
-  if (holdTimer !== null) window.clearTimeout(holdTimer);
-  holdTimer = null;
+  window.clearTimeout(holdTimer);
   holdCanvas.hidden = true;
   if (holdCanvas.width) holdCanvas.width = holdCanvas.height = 0;
 }
+/** 这一路没了：画布的内存马上还回去，几百万像素不该等系统来收。 */
+function dropPicture(): void {
+  hasDirectFrame = hasRelayFrame = false;
+  resetVideo();
+  videoEl.pause();
+  videoEl.srcObject = null;
+  jpeg.reset();
+  relayCanvas.hidden = true;
+  if (relayCanvas.width) relayCanvas.width = relayCanvas.height = 0;
+}
 
+let wakeLock: WakeLockSentinel | null = null, locking = false;
 async function syncWakeLock(): Promise<void> {
-  const want = latestSnap.phase === "live" && document.visibilityState === "visible";
-  if (!want) {
-    if (wakeLock) {
-      try {
-        await wakeLock.release();
-      } catch {}
-      wakeLock = null;
-    }
+  const want = () => latestSnap.phase === "live" && !document.hidden;
+  if (!want()) {
+    const held = wakeLock;
+    wakeLock = null;
+    await held?.release().catch(() => {});
     return;
   }
-  if (wakeLock || !("wakeLock" in navigator) || !navigator.wakeLock?.request) return;
+  // 状态一秒来好几次，上一次还没批下来就再申请的话，多出来的那几个没人放，屏幕会一直亮着
+  if (wakeLock || locking || !navigator.wakeLock?.request) return;
+  locking = true;
   try {
-    wakeLock = await navigator.wakeLock.request("screen");
-    wakeLock.addEventListener("release", () => {
-      wakeLock = null;
-    });
+    const got = await navigator.wakeLock.request("screen");
+    if (!want()) return void got.release().catch(() => {});
+    wakeLock = got;
+    got.addEventListener("release", () => { if (wakeLock === got) wakeLock = null; });
   } catch {
     // 非 HTTPS 或系统省电模式拿不到就算了
-  }
+  } finally { locking = false; }
 }
 
 function showTapFeedback(x: number, y: number, kind: "left" | "right" | "drag"): void {
+  // 触控板上的反馈就是水里的一圈；直接点画面、不要动态效果的，还是手指底下画个环
+  if (currentMode() === "trackpad" && !calm()) return water.ring(x, y, kind);
   tapFxEl.style.setProperty("--tx", `${Math.round(x)}px`);
   tapFxEl.style.setProperty("--ty", `${Math.round(y)}px`);
   tapFxEl.removeAttribute("data-show");
@@ -226,11 +239,13 @@ function showTapFeedback(x: number, y: number, kind: "left" | "right" | "drag"):
 }
 
 const jpeg = new FrameQueue<Uint8Array>(async (bytes, current) => {
-  const blob = new Blob([new Uint8Array(bytes)], { type: "image/jpeg" });
+  const blob = new Blob([bytes as Uint8Array<ArrayBuffer>], { type: "image/jpeg" });
   let img: ImageBitmap | HTMLImageElement | undefined, url: string | undefined;
   try {
-    if (typeof createImageBitmap === "function") img = await createImageBitmap(blob);
-    else {
+    if (typeof createImageBitmap === "function") {
+      try { img = await createImageBitmap(blob); } catch { /* 旧 Safari 能力不全，改用图片元素解码 */ }
+    }
+    if (!img && current()) {
       url = URL.createObjectURL(blob);
       img = new Image();
       const element = img;
@@ -238,295 +253,86 @@ const jpeg = new FrameQueue<Uint8Array>(async (bytes, current) => {
         element.onload = () => ok(); element.onerror = fail; element.src = url!;
       });
     }
-    if (!current()) return;
-    const w = img.width, h = img.height;
-    if (w <= 0 || h <= 0) return;
+    if (!img || !current()) return;
+    const fullW = img.width, fullH = img.height;
+    if (fullW <= 0 || fullH <= 0) return;
+    // 比手机屏幕的真实像素还大就白占内存
+    const most = Math.max(screen.width, screen.height) * (devicePixelRatio || 1), scale = Math.min(1, most / Math.max(fullW, fullH));
+    const w = Math.round(fullW * scale), h = Math.round(fullH * scale);
     if (relayCanvas.width !== w || relayCanvas.height !== h) {
       relayCanvas.width = w;
       relayCanvas.height = h;
     }
-    relayCtx.drawImage(img, 0, 0);
+    const ctx = relayCanvas.getContext("2d");
+    if (!ctx) return;
+    ctx.drawImage(img, 0, 0, w, h);
     // 稳态下只画布，不触发任务列表、批准卡和工具栏的布局。
     if (!hasRelayFrame || !holdCanvas.hidden || relayCanvas.hidden) {
-      hasRelayFrame = everHadFrame = true;
+      hasRelayFrame = true;
       dropHold();
       renderLayers(latestSnap);
       renderStatus(latestSnap);
     }
-    if (!latestSnap.screenW || !latestSnap.screenH) setScreenSize(w, h);
+    if (!latestSnap.screenW || !latestSnap.screenH) setScreenSize(fullW, fullH);
   } finally {
     if (img && "close" in img) img.close();
     if (url) URL.revokeObjectURL(url);
   }
 });
 
-function renderDisplayPicker(snap: ClientSnapshot): void {
-  if (snap.displays.length <= 1) {
-    btnDisplay.hidden = true;
-    pickerOpen = false;
-    displayPicker.hidden = true;
-    return;
-  }
-  btnDisplay.hidden = false;
-  const idx = Math.max(0, snap.displays.findIndex((d) => d.id === snap.display));
-  displayLabelEl.textContent = `${idx + 1}/${snap.displays.length}`;
-  displayPicker.hidden = !pickerOpen;
-  if (!pickerOpen) return;
-
-  displayPicker.textContent = "";
-  for (const d of snap.displays) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "display-opt";
-    btn.dataset.active = d.id === snap.display ? "true" : "false";
-
-    const nameSpan = document.createElement("span");
-    nameSpan.textContent = d.name;
-    const resSpan = document.createElement("span");
-    resSpan.className = "display-res";
-    resSpan.textContent = `${d.w}×${d.h}`;
-    btn.append(nameSpan, resSpan);
-
-    btn.addEventListener("click", () => {
-      pickerOpen = false;
-      displayPicker.hidden = true;
-      client.selectDisplay(d.id);
-    });
-    displayPicker.append(btn);
-  }
-}
-
-function orderedAsks(list: PhoneAsk[]): PhoneAsk[] {
-  if (!pinnedAskId || list.length <= 1) return list;
-  const idx = list.findIndex((a) => a.id === pinnedAskId);
-  if (idx <= 0) {
-    if (idx === -1) pinnedAskId = null;
-    return list;
-  }
-  const target = list[idx]!;
-  return [target, ...list.slice(0, idx), ...list.slice(idx + 1)];
-}
-
-let expanded = false;
-let displayed: PhoneAsk | undefined;
-let lastAnswer = -Infinity;
-let lastReview = -Infinity;
-let lastPress: string | null = null;
-let askCount = 0;
-let askLanguage:Lang|undefined;
-
-function needsReview() {
-  if (expanded) return false;
-  return [askTitleEl,askDetailEl,askWhy,askProject,askWhoEl].some(el=>!el.hidden &&
-    (!el.clientHeight || el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1));
-}
-function measureReview() {
-  if (askBar.hidden || !displayed) return;
-  const label = displayed.desktopOnly ? t.askOnMac : needsReview() ? t.askReview : t.askAllowOnce;
-  if (label !== btnAskAllow.textContent) btnAskAllow.textContent = label;
-  btnAskAllow.disabled = !!displayed.desktopOnly;
-}
-function expandReview(next:boolean) {
-  expanded = next;
-  askBar.dataset.expanded = String(next);
-  askFold.setAttribute("aria-expanded", String(next));
-  askFold.textContent = next ? t.askFold : t.askMore;
-  askBar.querySelector(".ask-body")!.scrollTop = 0;
-  if (next) { lastReview = performance.now(); stage.interrupt(); }
-  measureReview();
-}
-function renderAsks(snap: ClientSnapshot): void {
-  const asks = orderedAsks(snap.asks);
-  const first = asks[0];
-  if (snap.phase !== "live" || !first) {
-    currentAskId = pinnedAskId = null;
-    displayed = undefined;
-    askBar.hidden = true;
-    return;
-  }
-  if (first === displayed && askCount === asks.length && askLanguage === lang) return;
-  const keep = expanded && first.id === currentAskId && displayed?.title === first.title && displayed?.detail === first.detail;
-  currentAskId = first.id;
-  displayed = first;
-  askCount = asks.length;
-  askLanguage = lang;
-  askBar.hidden = false;
-  askWhoEl.textContent = first.who;
-    askWhoEl.title = first.who;
-  askProject.hidden = !first.project;
-  askProject.textContent = first.project ?? "";
-    askProject.title = first.project ?? "";
-  askTitleEl.textContent = first.title;
-    askTitleEl.title = first.title;
-  askDetailEl.hidden = !first.detail && !first.desktopOnly;
-  askDetailEl.textContent = first.desktopOnly ? t.askDesktop : first.detail ?? "";
-    askDetailEl.title = first.desktopOnly ? t.askDesktop : first.detail ?? "";
-  askWhy.hidden = !first.why;
-  askWhy.textContent = first.why ?? "";
-    askWhy.title = first.why ?? "";
-  askCountEl.hidden = asks.length < 2;
-  askCountEl.textContent = t.askNext + "  " + (snap.asks.indexOf(first)+1) + "/" + asks.length;
-  askFold.hidden = false;
-  expandReview(keep);
-}
-
-askFold.onclick = () => expandReview(!expanded);
-askCountEl.onclick = () => {
-  const list = latestSnap.asks;
-  if (list.length<2) return;
-  pinnedAskId = list[(list.findIndex(a=>a.id===currentAskId)+1)%list.length]!.id;
-  renderAsks(latestSnap);
-};
-new ResizeObserver(measureReview).observe(askBar);
-
-function answerReview(event: MouseEvent, ok:boolean) {
-  const id = currentAskId;
-  // 按下到抬起之间请求可能已撤回，防止第二次点击落到下一条。
-  const stale = event.detail > 0 && lastPress !== id;
-  lastPress = null;
-  if (stale || !id || !displayed || performance.now() - lastAnswer < 460) return;
-  if (ok && (displayed.desktopOnly || performance.now()-lastReview < 280)) return;
-  if (ok && needsReview()) { expandReview(true); return; }
-  lastAnswer = performance.now();
-  if (pinnedAskId === id) pinnedAskId = null;
-  client.answerAsk(id,ok);
+let pickerSig = "";
+function renderDisplays(snap: ClientSnapshot): void {
+  const { displays, display } = snap, many = displays.length > 1;
+  btnDisplay.hidden = displayPicker.hidden = !many;
+  if (!many) return;
+  say(byId("display-label"), `${t.displays} ${Math.max(0, displays.findIndex((d) => d.id === display)) + 1}/${displays.length}`);
+  const sig = JSON.stringify([displays, display]);
+  if (sig === pickerSig) return;
+  pickerSig = sig;
+  displayPicker.replaceChildren(...displays.map((d) => {
+    const row = document.createElement("button"), name = document.createElement("span"), size = document.createElement("span");
+    row.type = "button"; row.className = "menu-row display-opt";
+    row.dataset.active = String(d.id === display);
+    row.setAttribute("aria-pressed", String(d.id === display));
+    name.textContent = d.name; size.textContent = `${d.w}×${d.h}`; size.className = "menu-value";
+    row.append(name, size);
+    row.addEventListener("click", () => { menu.close(); if (d.id !== latestSnap.display) { client.selectDisplay(d.id); flash(d.name); } });
+    return row;
+  }));
 }
 
 /** 触控板模式下画面区正好是电脑屏幕的形状，剩下的高度都给触控板。 */
-let knownW=0, knownH=0;
+let knownW = 0, knownH = 0;
 function setScreenSize(w: number, h: number): void {
-  if (w===knownW && h===knownH) return;
-  knownW=w; knownH=h;
+  if (w === knownW && h === knownH) return;
+  knownW = w; knownH = h;
   appRoot.style.setProperty("--screen-ratio", String(w / h));
   stage.setScreenSize(w, h);
 }
 
+/** 刚断的这一小会儿先不换屏：多数断线一两秒就接上了，盖一下又掀开反而晃眼。 */
+const BLINK_MS = 1200;
+let lostAt = -Infinity;
+const blinking = (snap: ClientSnapshot): boolean => snap.phase === "reconnecting" && !holdCanvas.hidden && performance.now() - lostAt < BLINK_MS;
+
 function renderStatus(snap: ClientSnapshot): void {
-  const live = snap.phase === "live";
-  const missingScreen = live && !snap.perms.screen;
-  const waitingFirstFrame = live && snap.perms.screen && !hasActiveFrame() && holdCanvas.hidden;
-
-  if (live && !missingScreen && !waitingFirstFrame) {
-    statusLayer.hidden = true;
-    return;
-  }
-
-  let title = "";
-  let desc = "";
-  let busy = false;
-  let actionLabel: string | null = null;
-  let translucent = false;
-
-  const pairing = standalone && (snap.phase === "no-secret" || snap.phase === "forgotten");
+  const was = status;
+  status = blinking(snap) ? null : statusOf(snap, hasActiveFrame() || !holdCanvas.hidden, standalone, t);
+  if (!status) return arrival.hide();
+  const { title, desc, busy, step, action, pairing, rescan } = status;
+  say(byId("status-title"), title);
+  say(byId("status-desc"), desc);
+  statusSteps.hidden = !step;
+  if (step) Array.from(statusSteps.children).forEach((li, i) => { (li as HTMLElement).dataset.state = i + 1 < step ? "done" : i + 1 === step ? "now" : "next"; });
+  if (!rescan || was?.title !== title) rescanSteps.hidden = true;
+  btnStatusAction.hidden = !action || !rescanSteps.hidden;
+  if (action) say(btnStatusAction, action);
   homeForm.hidden = !pairing;
-  if (pairing) {
-    title = t.homeTitle;
-    desc = t.homeHint;
+  if (pairing && !was?.pairing) {
     homeError.hidden = snap.phase !== "forgotten";
     homeError.textContent = snap.codeExpired ? t.homeExpired : t.stateForgottenTitle;
-  } else if (missingScreen) {
-    if (!snap.perms.input) {
-      title = t.permBothTitle;
-      desc = t.permBothDesc;
-    } else {
-      title = t.permScreenTitle;
-      desc = t.permScreenDesc;
-    }
-  } else if (waitingFirstFrame) {
-    title = t.stateLoadingVideoTitle;
-    desc = t.stateLoadingVideoDesc;
-    busy = true;
-  } else {
-    switch (snap.phase) {
-      case "no-secret":
-        title = t.stateNoSecretTitle;
-        desc = t.stateNoSecretDesc;
-        break;
-      case "invalid-qr":
-        title = t.stateInvalidQrTitle;
-        desc = t.stateInvalidQrDesc;
-        actionLabel = snap.usingDevice ? t.connectRemembered : null;
-        break;
-      case "bad-secret":
-        title = t.stateBadSecretTitle;
-        desc = t.stateBadSecretDesc;
-        break;
-      case "connecting":
-        title = t.stateConnectingTitle;
-        desc = t.stateConnectingDesc;
-        busy = true;
-        break;
-      case "unsupported":
-        title = t.stateUnsupportedTitle;
-        desc = t.stateUnsupportedDesc;
-        break;
-      case "wait":
-        title = t.stateWaitTitle;
-        desc = t.stateWaitDesc;
-        busy = true;
-        break;
-      case "reconnecting":
-        title = t.stateReconnectingTitle;
-        desc = t.stateReconnectingDesc;
-        busy = true;
-        actionLabel = t.reconnectNow;
-        translucent = everHadFrame;
-        break;
-      case "away":
-        title = t.stateAwayTitle;
-        desc = t.stateAwayDesc;
-        busy = true;
-        actionLabel = t.reconnectNow;
-        translucent = everHadFrame;
-        break;
-      case "forgotten":
-        title = t.stateForgottenTitle;
-        desc = t.stateForgottenDesc;
-        break;
-      case "denied":
-        title = t.stateDeniedTitle;
-        desc = t.stateDeniedDesc;
-        break;
-      case "used":
-        title = t.stateUsedTitle;
-        desc = t.stateUsedDesc;
-        break;
-      case "expired":
-        title = t.stateExpiredTitle;
-        desc = t.stateExpiredDesc;
-        break;
-      case "busy":
-        title = t.stateBusyTitle;
-        desc = t.stateBusyDesc;
-        actionLabel = t.retry;
-        break;
-      case "closed":
-        title = t.stateClosedTitle;
-        // 记住的手机：电脑那边只是结束了这一次，随时能再连
-        desc = snap.usingDevice ? t.stateDisconnectedDeviceDesc : t.stateClosedDesc;
-        actionLabel = snap.usingDevice ? t.retry : null;
-        break;
-      case "disconnected":
-        title = t.stateDisconnectedTitle;
-        desc = snap.usingDevice ? t.stateDisconnectedDeviceDesc : t.stateDisconnectedDesc;
-        actionLabel = snap.usingDevice ? t.retry : null;
-        break;
-      case "live":
-        break;
-    }
   }
-
-  statusLayer.hidden = false;
-  statusLayer.dataset.translucent = translucent ? "true" : "false";
-  statusLineEl.dataset.busy = busy ? "true" : "false";
-  statusTitleEl.textContent = title;
-  statusDescEl.textContent = desc;
-  if (actionLabel) {
-    btnStatusAction.hidden = false;
-    btnStatusAction.textContent = actionLabel;
-  } else {
-    btnStatusAction.hidden = true;
-  }
+  arrival.show(busy);
 }
 
 function renderLayers(snap:ClientSnapshot) {
@@ -536,68 +342,74 @@ function renderLayers(snap:ClientSnapshot) {
   } else {
     const showRelay = relayShown(snap.link);
     // 直连的画面接上了，中转那张就作废，下次切过去要等新的
-    if (snap.link === "direct" && hasDirectFrame) hasRelayFrame = false;
+    if (snap.link === "direct" && hasDirectFrame && hasRelayFrame) {
+      hasRelayFrame = false;
+      relayCanvas.width = relayCanvas.height = 0;
+    }
     relayCanvas.hidden = !showRelay;
     videoEl.hidden = showRelay;
   }
 }
 
+/** 水只在看得见触控板的时候动。 */
+function syncWater(): void {
+  water.show(!padEl.hidden && !status && !progress.isOpen() && !menu.isOpen() && !home.isOpen());
+}
+
 function render(snap: ClientSnapshot): void {
-  if (snap.phase !== "live" || snap.link === "direct" || (latestSnap && (latestSnap.display !== snap.display || latestSnap.quality !== snap.quality))) jpeg.reset();
-  if (latestSnap && latestSnap.phase === "live" && (snap.phase !== "live" || !snap.perms.screen || !snap.perms.input)) stage.interrupt();
+  const was = latestSnap;
+  if (snap.phase !== "live" || snap.link === "direct" || was.display !== snap.display || was.quality !== snap.quality) jpeg.reset();
+  if (was.phase === "live" && (snap.phase !== "live" || !snap.perms.screen || !snap.perms.input)) stage.interrupt();
+  if (was.phase === "live" && snap.phase === "reconnecting") {
+    lostAt = performance.now();
+    if (!holdCanvas.hidden) flash(t.stateReconnectingTitle);
+    window.setTimeout(() => render(latestSnap), BLINK_MS + 20);
+  }
   latestSnap = snap;
+  if (snap.phase !== "live" && snap.phase !== "reconnecting") dropHold();
   if (snap.lang && snap.lang !== lang) {
     lang = snap.lang;
     t = TEXT[lang];
     applyStaticLabels();
     progress.setTextPack(t);
   }
+  paintTheme(snap.water);
 
-  const live = snap.phase === "live";
-  topbar.hidden = !live;
-  padEl.hidden = !live || currentMode() !== "trackpad";
+  const live = snap.phase === "live", up = live || blinking(snap), lost = snap.phase === "reconnecting" || snap.phase === "away";
+  topbar.hidden = !up;
+  padEl.hidden = !up || currentMode() !== "trackpad";
   btnHome.hidden = !live || !snap.home || standalone;
-  if (btnHome.hidden && !homeLayer.hidden) closeHome();
-  bottombar.hidden = !live || kb.isOpen();
+  if (btnHome.hidden) home.close();
+  if (!up) menu.close();
+  if (!live && was.phase === "live") stage.interrupt();
+  if (!live && kb.isOpen()) kb.close();
+  bottombar.hidden = !up || kb.isOpen();
   keybar.hidden = !live || !kb.isOpen();
-  if (!live && kb.isOpen()) {
-    kb.close();
-  }
-  if (!live && progress.isOpen()) {
-    progress.close();
-  }
+  // 断一下网面板不关：接上以后还在原来那一段
+  if (!live && !lost) progress.close();
 
   if (live) {
-    macNameEl.textContent = snap.mac || t.appName;
-    macNameEl.title = snap.mac || t.appName;
-    const parts: string[] = [];
-    if (snap.link === "direct") parts.push(t.linkDirect);
-    else if (snap.link === "relay") parts.push(t.linkRelay);
-    if (snap.rttMs !== null) parts.push(`${snap.rttMs} ms`);
-    linkMetaEl.textContent = parts.join(" · ");
-    linkMetaEl.title = linkMetaEl.textContent;
-    const sharp = snap.quality === "sharp";
-    byId("quality-label").textContent = sharp ? t.qualitySharp : t.qualitySmooth;
-    btnQuality.setAttribute("aria-label",lang === "zh" ? (sharp ? "切换到流畅画质" : "切换到清晰画质") : (sharp ? "Switch to smooth" : "Switch to sharp"));
+    const mac = snap.mac || t.appName, link = [snap.link === "direct" ? t.linkDirect : snap.link === "relay" ? t.linkRelay : "", snap.rttMs === null ? "" : `${snap.rttMs} ms`].filter(Boolean).join(" · ");
+    say(byId("mac-name"), mac); say(byId("menu-mac"), mac);
+    say(byId("link-meta"), link); say(byId("menu-link"), link);
+    btnMac.setAttribute("aria-label", `${mac}, ${t.menuOpen}`);
     topbar.dataset.link = snap.link ?? "";
+    const sharp = snap.quality === "sharp";
+    say(byId("quality-name"), `${t.quality} · ${sharp ? t.qualitySharp : t.qualitySmooth}`);
+    say(byId("quality-label"), sharp ? t.qualityToSmooth : t.qualityToSharp);
   }
 
-  if (snap.screenW > 0 && snap.screenH > 0) {
-    setScreenSize(snap.screenW, snap.screenH);
-  }
-
+  if (snap.screenW > 0 && snap.screenH > 0) setScreenSize(snap.screenW, snap.screenH);
   renderLayers(snap);
-
-  permNotice.hidden = !(live && snap.perms.screen && !snap.perms.input && snap.asks.length === 0);
-
-  if (snap.asks.length > 0 && pickerOpen) {
-    pickerOpen = false;
-    displayPicker.hidden = true;
-  }
-  progress.update(snap.talks, snap.detail);
-  renderDisplayPicker(snap);
-  renderAsks(snap);
+  permNotice.hidden = !(live && snap.perms.screen && !snap.perms.input && !snap.asks.length);
+  asks.update(snap.asks, live, t);
+  say(askPeek, t.askPeek.replace("{n}", String(snap.asks.length)));
+  progress.update(snap.talks, snap.detail, lost);
+  progress.refresh();
+  renderDisplays(snap);
   renderStatus(snap);
+  water.crew(busyFaces(live ? snap.talks : []));
+  syncWater();
   void syncWakeLock();
 }
 
@@ -607,7 +419,7 @@ const client: ClientLike = demoMode
     })
   : new RemoteClient({
       onHomeCode(code) {
-        if (homeLayer.hidden || !appleMobile) return;
+        if (!home.isOpen() || !appleMobile) return;
         homeCode = code;
         btnHomeCopy.disabled = false;
         btnHomeCopy.textContent = t.homeCopy;
@@ -618,21 +430,23 @@ const client: ClientLike = demoMode
       onSwap() {
         stage.interrupt();
         holdFrame(); jpeg.reset();
-        hasDirectFrame = false; hasRelayFrame = false; directReady = undefined; videoEpoch++;
+        hasDirectFrame = false; hasRelayFrame = false; resetVideo();
+      },
+      // 快速切出去时只留一帧，页面隐藏后立即释放。
+      onRest() {
+        if (document.hidden) dropHold();
+        else holdFrame();
+        dropPicture();
       },
       onStream(stream, ready) {
-        const epoch = ++videoEpoch;
-        directReady = undefined;
         if (!stream) {
-          dropHold();
-          hasDirectFrame = false;
-          hasRelayFrame = false;
-          videoEl.srcObject = null;
-          return;
+          holdFrame();
+          return dropPicture();
         }
+        const epoch = resetVideo();
         if (videoEl.srcObject !== stream) videoEl.srcObject = stream;
-        const seen = () => { if (epoch === videoEpoch && videoEl.srcObject === stream) { onVideoReady(); ready?.(); } };
-        if (typeof videoEl.requestVideoFrameCallback === "function") videoEl.requestVideoFrameCallback(seen);
+        const seen = () => { if (epoch === videoEpoch && videoEl.srcObject === stream) { pendingFrame = undefined; onVideoReady(); ready?.(); } };
+        if (typeof videoEl.requestVideoFrameCallback === "function") pendingFrame = videoEl.requestVideoFrameCallback(seen);
         else directReady = seen;
         void videoEl.play().catch(() => {});
       },
@@ -643,44 +457,58 @@ const client: ClientLike = demoMode
         stage.syncCursor(x, y);
       },
     });
+latestSnap = client.snapshot();
 
+/** 开了一层：手上正做的手势先停，键盘先收。 */
+function covered(open: boolean): void {
+  asks.reveal();
+  if (open) {
+    stage.interrupt();
+    if (kb.isOpen()) kb.close();
+  }
+  syncWater();
+}
+const menu = new Pop(byId("menu-layer"), byId("mac-menu"), byId("menu-backdrop"), (open) => {
+  for (const b of [btnMac, btnMore]) b.setAttribute("aria-expanded", String(open));
+  covered(open);
+});
+const home = new Pop(byId("home-layer"), byId("home-panel"), byId("home-backdrop"), (open) => {
+  if (!open) homeCode = "";
+  covered(open);
+});
 const progress = new ProgressController(t, {
   onWatch(talkId) {
     client.watchTalk(talkId);
   },
+  canApprove: (talk) => latestSnap.phase === "live" && !!findMatchingAsk(latestSnap.asks, talk),
   onGoApprove(talk) {
     const matched = findMatchingAsk(latestSnap.asks, talk);
-    if (!matched) return false;
-    pinnedAskId = matched.id;
-    renderAsks(latestSnap);
-    return true;
+    return !!matched && asks.go(matched.id);
   },
-  onOpenChange(open) {
-    if (open) {
-      stage.interrupt();
-      if (kb.isOpen()) kb.close();
-      if (pickerOpen) {
-        pickerOpen = false;
-        displayPicker.hidden = true;
-      }
-    }
-  },
+  onOpenChange: covered,
+  sideways: () => side,
+});
+const asks = new AskDeck(byId("ask-bar"), byId("ask-track"), t, {
+  answer: (id, ok, picks) => client.answerAsk(id, ok, picks),
+  onExpand: () => stage.interrupt(),
+  onGone: () => flash(t.askGone),
 });
 
-latestSnap = client.snapshot();
+// 手势说明看过几次就不再占地方
+const HINT_KEY = "sp_pad_hint";
+let hintSeen = 0;
+try { hintSeen = demoMode ? 0 : Number(localStorage.getItem(HINT_KEY)) || 0; } catch { /* 无痕窗口不给存 */ }
+padHintEl.hidden = hintSeen >= 3;
 
+const canControl = (): boolean => hasActiveFrame() && holdCanvas.hidden && latestSnap.perms.screen && latestSnap.perms.input;
 const stage = new StageController(stageEl, padEl, surfaceEl, {
   onInput(msg) {
-    if (msg.k !== "up" && (progress.isOpen() || !hasActiveFrame() || !holdCanvas.hidden || !latestSnap.perms.screen || !latestSnap.perms.input)) return;
+    if (msg.k !== "up" && (progress.isOpen() || !canControl())) return;
     client.sendInput(msg);
   },
   onZoomChange(zoom) {
-    if (zoom > 1.05) {
-      btnZoom.hidden = false;
-      btnZoom.textContent = `${zoom.toFixed(1)}×`;
-    } else {
-      btnZoom.hidden = true;
-    }
+    btnZoom.hidden = zoom <= 1.05;
+    if (!btnZoom.hidden) say(btnZoom, `${t.resetZoom} ${zoom.toFixed(1)}×`);
   },
   onDragChange(dragging) {
     dragPillEl.hidden = !dragging;
@@ -693,74 +521,62 @@ const stage = new StageController(stageEl, padEl, surfaceEl, {
     if (at) pointerEl.style.transform = `translate3d(${at.x}px, ${at.y}px, 0)`;
   },
   onActivity() {
-    if (currentMode() === "trackpad") padHintEl.dataset.seen = "true";
-    if (pickerOpen) {
-      pickerOpen = false;
-      displayPicker.hidden = true;
-    }
+    if (currentMode() !== "trackpad" || padHintEl.dataset.seen) return;
+    padHintEl.dataset.seen = "true";
+    try { if (!demoMode) localStorage.setItem(HINT_KEY, String(hintSeen + 1)); } catch { /* 同上 */ }
   },
 });
 
 const kb = new KeyboardController(imeInput, keybar, appRoot, {
   onInput(msg) {
-    if (!hasActiveFrame() || !holdCanvas.hidden || !latestSnap.perms.screen || !latestSnap.perms.input) return;
-    client.sendInput(msg);
+    if (canControl()) client.sendInput(msg);
   },
   onVisibilityChange(open) {
-    appRoot.dataset.kb = open ? "true" : "false";
-    if (open) {
-      pickerOpen = false;
-      displayPicker.hidden = true;
-      if (progress.isOpen()) {
-        progress.close();
-      }
-    }
+    appRoot.dataset.kb = String(open);
+    if (open) { menu.close(); progress.close(); }
     render(latestSnap);
     stage.layout();
+    stage.setTyping(open);
+    if (!open) turn();
   },
   onViewportChange() {
     stage.layout();
   },
 });
 
+for (const b of [btnMac, btnMore]) b.addEventListener("click", () => (menu.isOpen() ? menu.close() : menu.open()));
 btnDisplay.addEventListener("click", () => {
   const { displays, display } = latestSnap;
-  // 竖着又有三块以上才列单子；其余点一下就换到下一块，不在画面上展开东西
-  if (!sideways.matches && displays.length > 2) {
-    pickerOpen = !pickerOpen;
-    renderDisplayPicker(latestSnap);
-    return;
-  }
-  const next = displays[(displays.findIndex((d) => d.id === display) + 1) % displays.length];
+  // 两块屏点一下就换；三块以上列出来挑
+  if (displays.length > 2) return menu.open();
+  const next = displays.find((d) => d.id !== display);
   if (!next) return;
   client.selectDisplay(next.id);
   flash(next.name);
 });
-
-function closeHome(): void {
-  homeCode = "";
-  homeLayer.hidden = true;
-  if (!btnHome.hidden) btnHome.focus();
-}
+btnQuality.addEventListener("click", () => client.setQuality(latestSnap.quality === "sharp" ? "smooth" : "sharp"));
+btnDisconnect.addEventListener("click", () => {
+  menu.close();
+  dropHold();
+  client.disconnect();
+  dropPicture();
+  dropHold();
+});
+askPeek.addEventListener("click", () => kb.close());
+btnZoom.addEventListener("click", () => stage.resetZoom());
+btnKb.addEventListener("click", () => kb.toggleFromClick());
 
 btnHome.addEventListener("click", () => {
   if (btnHome.hidden || !(client instanceof RemoteClient)) return;
-  if (kb.isOpen()) kb.close();
-  pickerOpen = false;
-  displayPicker.hidden = true;
-  homeLayer.hidden = false;
-  btnHomeClose.focus();
+  menu.close();
+  home.open();
   if (appleMobile) {
     btnHomeCopy.textContent = t.homePreparing;
     btnHomeCopy.disabled = true;
     client.requestHome();
   }
 });
-btnHomeClose.addEventListener("click", closeHome);
-byId("home-backdrop").addEventListener("click", closeHome);
-homeLayer.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") closeHome();
-});
+byId("btn-home-close").addEventListener("click", () => home.close());
 btnHomeCopy.addEventListener("click", async () => {
   const code = homeCode;
   if (!code) return;
@@ -789,43 +605,18 @@ homeForm.addEventListener("submit", (event) => {
   homeInput.blur();
 });
 
-btnDisconnect.addEventListener("click", () => {
-  hasDirectFrame = false;
-  hasRelayFrame = false;
-  everHadFrame = false;
-  dropHold();
-  client.disconnect();
-});
-
-for (const btn of [btnAskAllow,btnAskDeny]) btn.addEventListener("pointerdown",()=>{lastPress=currentAskId;});
-btnAskAllow.addEventListener("click",e=>answerReview(e,true));
-btnAskDeny.addEventListener("click",e=>answerReview(e,false));
-
 btnStatusAction.addEventListener("click", () => {
-  if (latestSnap.phase === "invalid-qr" || latestSnap.phase === "disconnected" || latestSnap.phase === "closed") {
-    client.restart();
-  } else {
-    client.reconnectNow();
-  }
-});
-
-btnQuality.addEventListener("click", () => {
-  const next = latestSnap.quality === "sharp" ? "smooth" : "sharp";
-  client.setQuality(next);
-});
-
-btnZoom.addEventListener("click", () => {
-  stage.resetZoom();
-});
-
-btnKb.addEventListener("click", () => {
-  kb.toggleFromClick();
+  if (status?.rescan) {
+    rescanSteps.hidden = false;
+    btnStatusAction.hidden = true;
+    byId("status-inner").scrollTop = 1e4;
+  } else if (latestSnap.phase === "invalid-qr" || latestSnap.phase === "disconnected" || latestSnap.phase === "closed") client.restart();
+  else client.reconnectNow();
 });
 
 const onVideoReady = () => {
-  if (videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+  if (videoEl.srcObject && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
     hasDirectFrame = true;
-    everHadFrame = true;
     dropHold();
     setScreenSize(videoEl.videoWidth, videoEl.videoHeight);
     render(latestSnap);
@@ -839,17 +630,16 @@ videoEl.addEventListener("playing", () => {
 videoEl.addEventListener("resize", onVideoReady);
 
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) { stage.interrupt(); jpeg.reset(); }
+  if (document.hidden) { stage.interrupt(); jpeg.reset(); dropHold(); kb.close(); }
+  asks.update(latestSnap.asks, latestSnap.phase === "live", t);
+  armHold();
   void syncWakeLock();
 });
 
 // 转屏时画面区跟着变（横屏底栏挪到右边），电脑画面要重新算放多大
 new ResizeObserver(() => stage.layout()).observe(stageEl);
-
-sideways.addEventListener("change", () => {
-  applyMode();
-  if (latestSnap.phase === "live" && !kb.isOpen()) flash(sideways.matches ? t.nowDirect : t.nowTrackpad);
-});
+window.addEventListener("blur", () => stage.interrupt());
+sideQuery.addEventListener("change", turn);
 
 applyStaticLabels();
 applyMode();

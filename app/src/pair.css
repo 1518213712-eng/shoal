@@ -3,7 +3,7 @@
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-width: none;
-  background: var(--bg);
+  background: none;
   color: var(--ink);
   font: 400 14px/1.6 var(--sans);
 }
@@ -47,7 +47,7 @@
   background: var(--ink);
   animation: pair-blink 1.1s steps(2) infinite;
 }
-#pair .pair-badge[data-stage="ready"]::before { background: var(--ink); }
+#pair .pair-badge[data-stage="ready"]::before { background: var(--w-accent); }
 #pair .pair-badge[data-stage="error"]::before { background: var(--amber); }
 #pair .pair-badge[data-stage="connected"] {
   color: var(--ink);
@@ -76,7 +76,7 @@
 #pair .pair-advanced > summary { cursor: pointer; color: var(--soft); font-size: 13px; }
 #pair .pair-advanced > summary::marker { color: var(--faint); }
 #pair .pair-stage-in {
-  animation: pair-enter 0.36s var(--silk) both;
+  animation: pair-enter 0.36s var(--silk) backwards;
 }
 
 /* 状态 1：等扫码 */
@@ -126,7 +126,7 @@
 #pair .pair-qr-flip {
   transform-box: fill-box;
   transform-origin: center;
-  animation: pair-qr-cell-flip 0.44s var(--silk) var(--d, 0ms) both;
+  animation: pair-qr-cell-flip 0.44s var(--silk) var(--d, 0ms) backwards;
 }
 #pair .pair-qr-meta {
   margin-top: 16px;
@@ -265,7 +265,7 @@
   border-radius: 1px;
   background: color-mix(in srgb, var(--ink) 28%, transparent);
 }
-#pair .pair-ep-px.live { background: var(--ink); }
+#pair .pair-ep-px.live { background: var(--w-accent); }
 #pair .pair-tunnel-canvas {
   display: block;
   width: 100%;
@@ -432,7 +432,7 @@ dialog.danger-confirm {
   margin: auto;
   padding: 22px;
   color: var(--ink);
-  background: var(--bg);
+  background: var(--sheet);
   border: 1px solid var(--line);
   border-radius: 16px;
   box-shadow: var(--drop);

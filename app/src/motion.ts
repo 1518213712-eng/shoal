@@ -5,7 +5,8 @@ import { t as tr } from "../../shared/i18n";
 import { ai } from "./data";
 import { Pool, enterLane, type Rect } from "./pool";
 import { S } from "./state";
-import { colorOf, drawFin, drawFish, drawFishGlyph } from "./water";
+import { tint } from "./tint";
+import { colorOf, drawFin, drawFish, drawFishGlyph, soak } from "./water";
 
 interface Scene { name: string; when: string; how: string; cast: [id: string, size: number][]; loop: number; play: (t: number, a: Act, fresh: boolean) => void }
 interface Act { r: Rect; w: number; h: number; key: (id: string) => string; shark: (id: string) => NonNullable<ReturnType<Pool["get"]>>; look: (id: string, alpha: number, amount?: number) => void; once: (t: number, at: number, fn: () => void) => void; fin: (on: boolean) => void }
@@ -45,6 +46,7 @@ export function openMotion(host: HTMLElement) {
   host.innerHTML = `<header><h2>${tr("动作说明")}</h2><p>${tr("水面待确认，中层正在做，右侧已交回，池底没参与")}</p><button class="btn" type="button" data-act="motion">${tr("关闭")}</button></header><div class="tanks"><canvas></canvas>${SCENES.map((s, i) => `<article data-i="${i}"><div class="tank"><canvas class="fin1" hidden></canvas></div><h3>${s.name}<small>${s.when}</small></h3><p>${s.how}</p></article>`).join("")}</div>`;
   const grid = host.querySelector<HTMLElement>(".tanks")!, canvas = grid.querySelector("canvas")!;
   const pool = new Pool(), paint = new AsciiRenderer(canvas);
+  soak(paint);
   paint.setFontFamily('"SF Mono", ui-monospace, Menlo, monospace');
   paint.setTheme(S.night ? "dark" : "light");
   const W = grid.clientWidth, H = grid.scrollHeight;
@@ -66,7 +68,7 @@ export function openMotion(host: HTMLElement) {
     g.font = '700 9px "SF Mono", ui-monospace, Menlo, monospace'; g.textAlign = "left"; g.textBaseline = "middle";
     for (const [k, n] of st.eaten) { const a = st.acts[Number(k.split("#")[1])]; for (let i = 0; i < n; i++) drawFishGlyph(g, a.r.x0 + 14 + i * 22, a.r.y1 - 12, 1, colorOf(k.split("#")[0]), 0.52, 0.76); }
     // 缸外面不是水：整张盖住，只挖出九个圆角的缸
-    g.fillStyle = S.night ? "#08090b" : "#f8fafc"; g.beginPath(); g.rect(-1, -1, W + 2, H + 2);
+    g.fillStyle = tint.bg; g.beginPath(); g.rect(-1, -1, W + 2, H + 2);
     for (const a of st.acts) g.roundRect(a.r.x0, a.r.y0, a.w, a.h, 20);
     g.fill("evenodd");
   };

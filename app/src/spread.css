@@ -88,3 +88,6 @@
     overflow-wrap: anywhere;
   }
 }
+
+/* 成员游过时也要读得清分工说明。 */
+#tags .lane > small, #tags.stack .lane h3 small, #tags .lane .now:not(.amber) { color: var(--soft); }

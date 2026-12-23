@@ -1,16 +1,16 @@
 // 额度看板：汇总本机所有订阅与 API 剩余额度，用鲨鱼身体点亮比例直观看余量。
 import "./quota.css";
 import { total, type Member } from "../../product/contract";
-import { t } from "../../shared/i18n";
+import { t } from "../../product/i18n";
 import { AsciiRenderer, type SharkLook } from "./ascii-sharks/renderer";
 import { SHARK_NODES, type World } from "./ascii-sharks/world";
 import { esc, pageHead } from "./bits";
 import { dayName, kilo } from "./charts";
-import { ai, apis, dayKey, DAYS as DAYS_N, down, left, modelsOf, money, nameOfModel, subs, tightest, until, whyDown, WIN } from "./data";
+import { ai, apis, dayKey, DAYS as DAYS_N, down, dry, dryWhy, left, modelsOf, money, nameOfModel, percent, resetOf, subs, tightest, until, whyDown, WIN } from "./data";
 import { A } from "./live";
 import { Pool, type Swimmer } from "./pool";
 import { S } from "./state";
-import { colorOf } from "./water";
+import { colorOf, soak } from "./water";
 
 const rgb = (hex: string): [number, number, number] => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as [number, number, number];
 /** 不知道剩多少的，整条都亮着，数字写「—」。 */
@@ -28,10 +28,8 @@ function gather() {
 const stamp = () => JSON.stringify([A.settings.lang, A.members.map((m) => [m.id, m.state, m.wins, m.money, m.spent]), A.days]);
 const dayLabel = (i: number) => dayName(DAYS_N - 1 - i);
 const back = (at: number) => t("{at}恢复", { at: until(at) });
-/** 保留一位小数，避免后台给出小数时界面假装精确到整数或直接露出长尾。 */
-const pct = (n: number) => Number.isInteger(n) ? String(n) : n.toFixed(1).replace(/\.0$/, "");
-const pctText = (c: Channel) => (c.left === null ? "—" : `${pct(c.left)}%`);
-const low = (c: Channel) => c.left !== null && c.left < 20;
+const pctText = (c: Channel) => (c.left === null ? "—" : `${percent(c.left)}%`);
+const low = (c: Channel) => dry(c.id) || (c.left !== null && c.left < 20);
 
 function sparkHtml(c: Channel) {
   const peak = Math.max(1, ...c.days);
@@ -160,11 +158,11 @@ function renderHeroInfo(st: QuotaState) {
   const c = SUBS.find((x) => x.id === st.selectedId) ?? SUBS[0], info = st.host.querySelector<HTMLElement>(".q-info");
   if (!info || !c) return;
   const a = ai(c.id), w = tightest(c.m), bad = low(c) || c.m.state !== "ready";
-  const now = c.m.state !== "ready" ? whyDown(c.id) : (c.m.spent ?? 0) > Date.now() ? `${t("已用尽")}${t("，")}${back(c.m.spent!)}` : w ? `${WIN(w)}${w.reset ? `${t("，")}${back(w.reset)}` : ""}${w.guess ? `${t("，")}${t("估算")}` : ""}` : t("官方未提供剩余额度");
+  const now = c.m.state !== "ready" ? whyDown(c.id) : dry(c.id) ? [dryWhy(c.id, w && WIN(w)), resetOf(c.id) && t("{at}恢复", { at: resetOf(c.id) })].filter(Boolean).join(t("，")) : w ? `${WIN(w)}${w.reset ? `${t("，")}${back(w.reset)}` : ""}${w.guess ? `${t("，")}${t("估算")}` : ""}` : t("官方未提供剩余额度");
   info.style.setProperty("--who", colorOf(c.id, st.night));
   info.innerHTML = `<div class="q-hero-top"><h2 class="q-hero-name">${esc(a.name)}</h2><span class="q-hero-pct${low(c) ? " low" : ""}">${pctText(c)}</span></div>
     <p class="q-hero-state${bad ? " low" : ""}">${esc(now)}</p>
-    <p class="q-hero-sub">${[c.plan, a.fishName].filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join("")}${(c.m.wins ?? []).filter((x) => x !== w).map((o) => `<span>${WIN(o)} <b>${Math.round(o.left)}%</b></span>`).join("")}</p>`;
+    <p class="q-hero-sub">${[c.plan, a.fishName].filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join("")}${(c.m.wins ?? []).filter((x) => x !== w).map((o) => `<span>${WIN(o)} <b>${percent(o.left)}%</b></span>`).join("")}</p>`;
 }
 
 function updateTotalReadout(st: QuotaState) {
@@ -293,7 +291,7 @@ function buildMarkup(night: boolean, selectedId: string) {
   const icon = (id: string, n: number) => `<img class="logo" data-ai="${ai(id) && esc(A.members.find((m) => m.id === id)?.base ?? id)}" src="${esc(ai(id).icon)}" width="${n}" height="${n}" alt="">`;
   const tabs = SUBS.map((c) => { const on = c.id === selectedId; return `<button type="button" role="tab" class="q-tab${on ? " on" : ""}" data-sub="${c.id}" aria-selected="${on}">${icon(c.id, 16)}<span class="q-sw-name">${esc(ai(c.id).name)}</span><span class="q-sw-pct${low(c) ? " low" : ""}">${pctText(c)}</span></button>`; }).join("");
   const rows = SUBS.map((c) => {
-    const wins = (c.m.wins ?? []).map((w) => `<div class="q-win"><span class="q-win-name">${WIN(w)}</span><div class="q-meter${w.left < 20 ? " low" : ""}" aria-hidden="true"><i style="width:${w.left}%"></i></div><span class="q-win-pct${w.left < 20 ? " low" : ""}">${pct(w.left)}%</span><span class="q-win-reset${w.left < 5 ? " low" : ""}">${w.reset ? esc(back(w.reset)) : t("未使用")}</span></div>`).join("");
+    const wins = (c.m.wins ?? []).map((w) => `<div class="q-win"><span class="q-win-name">${WIN(w)}</span><div class="q-meter${w.left < 20 ? " low" : ""}" aria-hidden="true"><i style="width:${w.left}%"></i></div><span class="q-win-pct${w.left < 20 ? " low" : ""}">${percent(w.left)}%</span><span class="q-win-reset${w.left < 5 ? " low" : ""}">${w.reset ? esc(back(w.reset)) : t("未使用")}</span></div>`).join("");
     return `<button type="button" class="q-sub-row${c.id === selectedId ? " on" : ""}" data-sub="${c.id}" data-color-ai="${c.id}" style="--who:${colorOf(c.id, night)}"><span class="q-who">${icon(c.id, 20)}<span class="q-who-text"><span class="q-who-name">${esc(ai(c.id).name)}</span><span class="q-who-plan">${esc(c.plan)}</span></span></span><span class="q-wins">${wins || `<span class="q-win-name q-none">${esc(c.m.state === "ready" ? t("官方未提供剩余额度") : whyDown(c.id))}</span>`}</span>${sparkHtml(c)}</button>`;
   }).join("");
   const bills = APIS.map((c) => {
@@ -312,14 +310,14 @@ function buildMarkup(night: boolean, selectedId: string) {
 export function redrawQuota(): void { if (!state || stamp() === seen) return; const { host, selectedId } = state, top = host.scrollTop; openQuota(host, selectedId); host.scrollTop = top; }
 export function openQuota(host: HTMLElement, keep = ""): void {
   closeQuota(); gather(); seen = stamp();
-  const initialId = (SUBS.find((c) => c.id === keep) ?? SUBS.find((c) => c.left && c.m.state === "ready") ?? SUBS[0])?.id ?? "";
+  const initialId = (SUBS.find((c) => c.id === keep) ?? SUBS.find((c) => c.left !== null && !down(c.id)) ?? SUBS[0])?.id ?? "";
   host.classList.toggle("q-light", !S.night);
   host.innerHTML = buildMarkup(S.night, initialId);
 
   const tank = host.querySelector<HTMLElement>(".q-tank")!;
   const canvas = tank.querySelector("canvas")!;
   const pool = new Pool();
-  const paint = new AsciiRenderer(canvas);
+  const paint = new AsciiRenderer(canvas); soak(paint);
   paint.setFontFamily('"SF Mono", ui-monospace, Menlo, monospace');
   paint.setTheme(S.night ? "dark" : "light");
 

@@ -1,5 +1,13 @@
 // 英文词典：键是代码里的中文原文，一字不差。{n:file|files} 会写成 1 file、3 files。tools/i18n.mjs 会查漏的和多余的。
 export const EN: Record<string, string> = {
+  // 水色（shared/waters.ts）
+  "水色": "Water",
+  "跟随时间": "Follow the day",
+  "破晓": "Dawn",
+  "珊瑚礁": "Reef",
+  "落日": "Sunset",
+  "深海": "Deep sea",
+  "墨": "Ink",
   // 动作说明（app/src/act.ts）
   "任务已中断": "Task interrupted",
   "已完成": "Finished",
@@ -464,6 +472,11 @@ export const EN: Record<string, string> = {
   "恢复默认": "Restore default",
   "应用": "Apply",
   "由总控决定": "Lead decides",
+  "推理强度已改为由总控决定": "The lead now decides reasoning effort",
+  "全部改回由总控决定": "Let the lead decide for everyone",
+  "来自分工表": "From Roster",
+  "沿用总控": "Same as lead",
+  "标准": "Standard",
   "移出此分类": "Remove from this lane",
   "余额 {n}": "Balance {n}",
   "{n} 段待确认": "{n:needs you|need you}",
@@ -899,6 +912,8 @@ export const EN: Record<string, string> = {
   "{name} 服务繁忙，请稍后重试": "{name} service is busy. Retry later",
   "无法连接 {name}，请检查网络后重试": "Cannot reach {name}. Check network and retry",
   "{name} 意外退出（{code}）": "{name} quit unexpectedly ({code})",
+  "{name} 的进程被外部结束了": "The {name} process was ended from outside",
+  "{name} 的进程详情": "{name} process details",
 
   // 活的类别与提示（hub/src/pool/pool.ts）
   "简单改动": "Simple edits",

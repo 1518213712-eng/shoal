@@ -7,7 +7,7 @@ import { ai } from "./data";
 import { esc } from "./md";
 import { Pool } from "./pool";
 import { S } from "./state";
-import { colorOf } from "./water";
+import { colorOf, soak } from "./water";
 import { canContinue, dismissWelcome, nextWelcomeStep, previousWelcomeStep, savedWelcomeStep, saveWelcomeStep, WELCOME_STEPS, type WelcomeAccount, type WelcomeActions, type WelcomeData, type WelcomeLang } from "./welcome";
 import "./welcome.css";
 
@@ -79,7 +79,7 @@ class Tank {
   private calm = matchMedia("(prefers-reduced-motion: reduce)");
   private wake = () => { cancelAnimationFrame(this.raf); this.last = 0; if (!document.hidden) this.raf = requestAnimationFrame(this.tick); };
   constructor(private canvas: HTMLCanvasElement) {
-    this.paint = new AsciiRenderer(canvas); this.paint.setFontFamily('"SF Mono", ui-monospace, Menlo, monospace'); this.paint.deep = true;
+    this.paint = new AsciiRenderer(canvas); soak(this.paint); this.paint.setFontFamily('"SF Mono", ui-monospace, Menlo, monospace'); this.paint.deep = true;
     this.paint.over = (g) => this.names(g);
     this.watch.observe(canvas); document.addEventListener("visibilitychange", this.wake); this.calm.addEventListener("change", this.wake);
     this.size(); this.wake();
@@ -103,7 +103,7 @@ class Tank {
     this.pool.sort(); if (this.calm.matches) this.wake();
   }
   private names(g: CanvasRenderingContext2D) {
-    g.font = '12px "SF Mono", ui-monospace, Menlo, monospace'; g.textAlign = "center"; g.fillStyle = S.night ? "#b4bcc6" : "#47505b";
+    g.font = '12px "SF Mono", ui-monospace, Menlo, monospace'; g.textAlign = "center"; g.fillStyle = S.night ? "#ced5dc" : "#38414b";
     for (const s of this.pool.sharks) if (s.key) g.fillText(ai(s.key).name, s.nodes[0]! - s.length / 2, Math.min(this.H - 12, s.nodes[1]! + s.length * 0.24 + 18));
   }
   private tick = (now: number) => {

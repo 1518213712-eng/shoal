@@ -1,10 +1,11 @@
 // 各家的工具调用 → 界面上的一步、一张批准卡；各家的报错 → 断在这里的原因和一句人话。
 // 安全上的要点：命令和参数要原样给人看。控制字符、Unicode 方向控制符必须先处理掉，
 // 不让「看起来是这条命令、实际是另一条」出现在批准卡上。
+import { stripVTControlCharacters } from "node:util";
 import fs from "node:fs";
 import path from "node:path";
 import type { Verb, Why } from "../../../shared/contract";
-import { t } from "../../../shared/i18n";
+import { t } from "../../../product/i18n";
 
 export const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 export const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
@@ -58,12 +59,22 @@ export function kindOf(tool: string): "run" | "edit" | "read" | "search" | "web"
   return RUN.has(n) ? "run" : EDIT.has(n) ? "edit" : READ.has(n) ? "read" : SEARCH.has(n) ? "search" : WEB.has(n) ? "web" : "tool";
 }
 
+/** Claude 的工作流：一段脚本，名字和说明写在开头的 meta 里；也可能只给一个存好的名字。 */
+export const FLOW = "Workflow";
+export function flowOf(a: Record<string, unknown>): { title: string; why?: string } {
+  const script = (str(a.script) ?? "").slice(0, 4000);
+  const meta = (key: string) => new RegExp(`\\b${key}\\s*:\\s*(["'\`])((?:\\\\.|(?!\\1)[^\\\\])*)\\1`).exec(script)?.[2]?.replace(/\\(.)/g, "$1");
+  const name = clip(firstLine(str(a.name) ?? meta("name") ?? ""), 60), why = clip(firstLine(meta("description") ?? ""), 200);
+  return { title: name ? t("工作流：{name}", { name }) : t("工作流"), ...(why ? { why } : {}) };
+}
+
 /** 一步：动词 + 对象。file 是它改的文件，数「改了几个文件」用。 */
 export function stepOf(tool: string, input: unknown, cwd: string): { verb: Verb; what: string; file?: string } {
   const a = isObj(input) ? input : {}, kind = kindOf(tool), file = fileOf(a);
   if (kind === "run") return { verb: "run", what: clip(firstLine(commandOf(a)) || tool, 160) };
   if (kind === "edit" || kind === "read") return { verb: kind, what: file ? showPath(file, cwd) : tool, ...(kind === "edit" && file ? { file: path.resolve(cwd, file) } : {}) };
   if (kind === "search" || kind === "web") return { verb: kind, what: clip(firstLine(str(a.pattern) ?? str(a.query) ?? str(a.Query) ?? str(a.url) ?? str(a.Url) ?? file ?? tool), 120) };
+  if (tool === FLOW) return { verb: "tool", what: flowOf(a).title };
   return { verb: "tool", what: clip(firstLine(tool), 80) };
 }
 
@@ -85,6 +96,11 @@ export function cardOf(tool: string, input: unknown, cwd: string): Card {
     const detail = was !== undefined ? `${minus(was)}\n${plus(to ?? "")}` : to !== undefined ? plus(to) : pretty(a.edits ?? a.changes ?? a);
     const extra = rest(a, ["file_path", "filePath", "path", "file", "old_string", "oldText", "new_string", "newText", "content", "new_source", "edits", "changes"]);
     return { kind: "edit", title: file ? showPath(file, cwd) : t("（未指定文件）"), ...(detail ? { detail: long(detail, DETAIL) } : {}), ...(extra ? { extra } : {}) };
+  }
+  if (tool === FLOW) {
+    // 脚本单独摊开给人看：塞在 JSON 里换行全成了 \n，没法读
+    const script = str(a.script), extra = rest(a, ["script"]);
+    return { kind: "tool", ...flowOf(a), ...(script ? { detail: long(sanitize(script), DETAIL) } : {}), ...(extra ? { extra } : {}) };
   }
   const detail = Object.keys(a).length ? long(pretty(a), DETAIL) : undefined;
   return { kind: "tool", title: clip(firstLine(tool) || t("工具"), 120), ...(detail ? { detail } : {}) };
@@ -123,13 +139,13 @@ const NET = /enotfound|econnrefused|econnreset|etimedout|epipe|network|fetch fai
 /** 有的命令行额度没了照样报正常结束，只在最后留一句「⚠ …balance is too low」（Antigravity，2026-12-19 撞到的）。只认单独一句带警示号的，正文里谈到额度的不算。 */
 export const broke = (last: string) => { const s = last.trim(); return /^⚠/.test(s) && s.length < 300 && !s.includes("\n") && QUOTA.test(s) ? s : undefined; };
 /** 各家的报错 → 为什么断的，和一句给人看的话。 */
-export function reason(name: string, raw: string, code: number | null = 1): { why: Why; text: string } {
-  const s = sanitize(raw);
+export function reason(name: string, raw: string, code: number | null = 1, diagnostic = false): { why: Why; text: string } {
+  const s = sanitize(stripVTControlCharacters(raw));
   if (PLAN.test(s)) return { why: "plan", text: t("{name} 当前套餐不支持此项，请前往服务商处续费或升级", { name }) };
   if (AUTH.test(s)) return { why: "login", text: t("{name} 登录已过期，请重新登录后继续", { name }) };
   if (QUOTA.test(s)) return { why: "quota", text: t("{name} 额度已用尽", { name }) };
   if (/overloaded|\b529\b|\b503\b|service unavailable/i.test(s)) return { why: "net", text: t("{name} 服务繁忙，请稍后重试", { name }) };
   if (NET.test(s)) return { why: "net", text: t("无法连接 {name}，请检查网络后重试", { name }) };
-  const last = s.trim().split("\n").map((l) => l.trim()).filter(Boolean).at(-1);
+  const last = !diagnostic && s.trim().split("\n").map((l) => l.trim()).filter(Boolean).at(-1);
   return { why: "error", text: last ? clip(`${name}: ${last}`, 200) : t("{name} 意外退出（{code}）", { name, code: code ?? "-" }) };
 }

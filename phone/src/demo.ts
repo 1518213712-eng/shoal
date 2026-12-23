@@ -1,11 +1,12 @@
 import type {
   InputMsg,
-  PhoneAsk,
   PhoneDetail,
   PhoneJob,
   PhoneStep,
   PhoneTalk,
 } from "../../shared/remote";
+import type { MobileReview } from "../../product/phone";
+import { isWater } from "../../shared/waters";
 import type { ClientSnapshot } from "./client";
 import type { Lang } from "./text";
 
@@ -15,7 +16,7 @@ export interface ClientLike {
   sendInput(e: InputMsg): void;
   selectDisplay(displayId: string): void;
   setQuality(quality: "smooth" | "sharp"): void;
-  answerAsk(id: string, ok: boolean): void;
+  answerAsk(id: string, ok: boolean, picks?: string[]): void;
   watchTalk(talkId: string | null): void;
   reconnectNow(): void;
   restart(): void;
@@ -47,6 +48,14 @@ export function isDemoMode(): boolean {
   }
 }
 
+const demoQuestion = (multi: boolean, en: boolean): MobileReview => ({
+  id: "demo-ask-3", talk: "demo-talk-1", who: "Claude", project: en ? "Weather" : "天气小站", question: true, desktopOnly: true, ...(multi ? { multi: true } : {}),
+  title: multi ? (en ? "Which parts of the week view should ship first?" : "七天预报先上哪几样？") : en ? "Where should the seven-day card go?" : "七天的卡片放在哪儿？",
+  options: multi
+    ? [{ title: en ? "Highs and lows" : "最高最低温" }, { title: en ? "Chance of rain" : "下雨概率", why: en ? "The API already returns it" : "接口里已经有了" }, { title: en ? "Wind" : "风力" }]
+    : [{ title: en ? "Top of the home page" : "首页最上面", why: en ? "Visible right away. Today moves down" : "一打开就看到，当天的往下挪", best: true }, { title: en ? "Below today" : "当天天气下面", why: en ? "Keeps the current layout" : "不动现在的布局" }, { title: en ? "Its own page" : "单独一页", why: en ? "The home page links to it" : "首页放一个入口" }],
+});
+
 export class DemoClient implements ClientLike {
   private readonly onState: (snap: ClientSnapshot) => void;
   private watchingId: string | null = null;
@@ -58,6 +67,7 @@ export class DemoClient implements ClientLike {
   private allJobsMap: Map<string, (PhoneJob & { result?: string })[]>;
   private lastReplyMap: Map<string, string>;
   private snap: ClientSnapshot;
+  private flow = false;
 
   constructor(onState: (snap: ClientSnapshot) => void) {
     this.onState = onState;
@@ -317,7 +327,7 @@ export class DemoClient implements ClientLike {
       ],
     ]);
 
-    const asks: PhoneAsk[] = [
+    const asks: MobileReview[] = [
       {
         id: "demo-ask-1", talk:"demo-talk-1",
         who: "Codex",
@@ -332,14 +342,29 @@ export class DemoClient implements ClientLike {
       },
     ];
 
+    // ?demo=choice：看选择题的样子。不放进默认的演示，官网的录像按那两条走
+    const kind = new URLSearchParams(location.search).get("demo");
+    if (kind === "choice" || kind === "multi") asks.unshift(demoQuestion(kind === "multi", demoLang === "en"));
+    // 看各种样子用的：&water=ember &state=wait &asks=0|long &talks=0 &screens=3；&state=flow 从头走一遍连接
+    const q = new URLSearchParams(location.search), water = q.get("water"), state = q.get("state");
+    if (q.get("asks") === "0") asks.length = 0;
+    if (q.get("asks") === "long") Object.assign(asks[0]!, {
+      why: demoLang === "en" ? "The preview needs a fresh build, and the old files get in the way." : "预览要用新的构建，旧文件会挡着。",
+      detail: "rm -rf dist .cache/preview && \\\n  npm run build -- --mode preview --out dist/preview && \\\n  rsync -az --delete --exclude node_modules dist/preview/ weather@staging.example.com:/srv/www/weather/preview/ && \\\n  ssh weather@staging.example.com 'cd /srv/www/weather && ./bin/reload --only preview && tail -n 40 logs/preview.log' && \\\n  curl -fsS https://staging.example.com/preview/health | jq .status",
+    });
+    if (q.get("talks") === "0") this.talks = [];
+    this.flow = state === "flow";
+
     this.snap = {
-      phase: "live",
-      usingDevice: true,
+      phase: this.flow ? "connecting" : ((state ?? "live") as ClientSnapshot["phase"]),
+      usingDevice: !state || state === "flow",
+      ...(isWater(water) ? { water } : {}),
       mac: "MacBook Pro",
       lang: demoLang,
       displays: [
         { id: "1", name: "内建视网膜显示器", w: 1440, h: 900 },
         { id: "2", name: "Studio Display", w: 2560, h: 1440 },
+        ...(q.get("screens") === "3" ? [{ id: "3", name: "Sidecar", w: 1366, h: 1024 }] : []),
       ],
       display: "1",
       screenW: 1440,
@@ -356,6 +381,11 @@ export class DemoClient implements ClientLike {
 
   start(): void {
     this.emit();
+    if (this.flow) {
+      this.flow = false;
+      window.setTimeout(() => { this.snap = { ...this.snap, phase: "wait" }; this.emit(); }, 1400);
+      window.setTimeout(() => { this.snap = { ...this.snap, phase: "live" }; this.emit(); }, 3000);
+    }
     if (this.tickTimer !== null) window.clearInterval(this.tickTimer);
     this.tickTimer = window.setInterval(() => this.tick(), 1500);
   }

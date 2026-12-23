@@ -1,0 +1,9 @@
+/* 断线时，重连提示仍然在水面上。 */
+#opening {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 34;
+  pointer-events: none;
+}

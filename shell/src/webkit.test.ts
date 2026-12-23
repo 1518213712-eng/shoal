@@ -31,7 +31,9 @@ else if (mode === "login") say({ t: "at", host: "accounts.google.com" });
 else if (mode === "closed") { say({ t: "closed" }); process.exit(0); }
 else say({ t: "at", host: "elsewhere.example" });
 setInterval(() => {}, 1000);
-process.stdin.on("data", (d) => { if (String(d).includes("quit")) process.exit(0); });
+process.stdin.on("data", (d) => {
+  if (String(d).includes("front")) fs.appendFileSync(process.env.FAKE_LOG, "front\n");
+  if (String(d).includes("quit")) process.exit(0); });
 process.stdin.resume();
 `);
 
@@ -86,21 +88,27 @@ test("用户关了窗口还没读到：报 out", async () => {
 
 test("静默重读：存储里一条 cookie 都没有就不起进程", async () => {
   const { web, reports, log } = await fresh("in", "0");
+  const kit = await import("./webkit");
+  const count = vi.spyOn(kit, "countCookies"), open = vi.spyOn(kit, "openWebKit");
   web.askWeb(["google"]);
-  await new Promise((r) => setTimeout(r, 400));
+  await vi.waitFor(() => expect(count).toHaveBeenCalledOnce());
+  await expect(count.mock.results[0]!.value).resolves.toBe(0);
+  expect(open).not.toHaveBeenCalled();
+  count.mockRestore();
+  open.mockRestore();
   expect(reports).toEqual([]);
   expect(ran(log)).toEqual(["count"]);
   web.closeWeb();
-});
+}, 12000);
 
 test("同一站点已经开着就不再开第二个", async () => {
   const { web, log } = await fresh("login");
   web.openWeb("google");
   web.openWeb("google");
-  await new Promise((r) => setTimeout(r, 300));
+  await vi.waitFor(() => expect(ran(log)).toContain("front"), { timeout: 8000 });
   expect(ran(log).filter((c) => c === "open")).toHaveLength(1);
   web.closeWeb();
-});
+}, 10000);
 
 test("存储的 UUID：同一输入固定，换数据目录就变", async () => {
   const { storeId } = await import("./webkit");

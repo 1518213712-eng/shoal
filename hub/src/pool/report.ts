@@ -9,9 +9,17 @@ export function verification(text: string) {
   return /^(?:PASS\b|验收通过|测试通过)/im.test(text) ? "PASS" : "UNVERIFIED";
 }
 export function summarize(text: string, limit: number): string {
+  // 合规报告的首段已经是结论。详情留给 report，但不能漏掉后文的失败或未验项。
+  const split = text.search(/\r?\n[ \t]*\r?\n/);
+  if (split > 0 && split <= limit) {
+    const summary = text.slice(0, split);
+    if (/^PASS\b[\s:：-]*[\p{L}\p{N}]/iu.test(summary) && verification(text) === "PASS") return summary;
+  }
   if (text.length <= limit) return text;
   const clean = checkedText(text);
   const reason = failed.exec(clean) ?? unverified.exec(clean);
+  // 失败在开头时，前后拼接会重复同一段，还会挤掉后面的信息。
+  if (reason && reason.index + 116 <= limit) return text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, "");
   const tail = reason ? text.slice(Math.max(0, reason.index - 40), reason.index + 116) : text.slice(-90);
   const result = limit <= tail.length + 2 ? tail.slice(0,limit) : text.slice(0, limit - tail.length - 2).replace(/[\uD800-\uDBFF]$/, "") + "…\n" + tail;
   return result.replace(/[\uD800-\uDBFF]$/, "");

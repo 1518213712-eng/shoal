@@ -1,5 +1,6 @@
 import type { MobileReview } from "../../../product/phone";
 import type { RemoteInstall } from "../../../shared/contract";
+import type { Water } from "../../../shared/waters";
 import { spawn } from "node:child_process";
 import { hire, plainEnv } from "../own";
 import { timingSafeEqual } from "node:crypto";
@@ -25,6 +26,7 @@ import { Fixed } from "./fixed";
 import { reach } from "./reach";
 import { findTunnel, tunnel } from "./tunnel";
 import { installCloudflared } from "./install";
+import { accepts } from "./reviews";
 import { host, lanAddress, object, parse } from "./validate";
 
 export interface RemoteDeps {
@@ -32,6 +34,8 @@ export interface RemoteDeps {
   helper: string;
   cloudflared?: () => string | undefined;
   lang: () => "zh" | "en";
+  /** 电脑上选的水色，连上时带给手机。 */
+  water?: () => Water;
   log: (line: string) => void;
   now?: () => number;
   board?: () => PhoneTalk[];
@@ -88,12 +92,13 @@ export class Remote {
   private now: () => number;
   private find: () => string | undefined;
   private change = new Set<(s: RemoteState) => void>();
-  private answer?: (id: string, ok: boolean) => void;
+  private answer?: (id: string, ok: boolean, picks?: string[]) => void;
   private board: PhoneTalk[] = [];
   private watching: string | null = null;
   private detailTimer?: NodeJS.Timeout;
   private detailAt = 0;
   private asks: MobileReview[] = [];
+  private reviews = new Map<string, { id: string; content: string; answered: boolean }>();
   private gate?: ReturnType<typeof gateway>;
   private link?: ReturnType<typeof tunnel>;
   private timer?: NodeJS.Timeout;
@@ -158,18 +163,18 @@ export class Remote {
   private emit() {
     for (const fn of this.change) fn(this.state());
   }
-  onAnswer(fn: (id: string, ok: boolean) => void) {
+  onAnswer(fn: (id: string, ok: boolean, picks?: string[]) => void) {
     this.answer = fn;
   }
   setBoard(talks: PhoneTalk[]) {
     if (JSON.stringify(talks) === JSON.stringify(this.board)) return;
     this.board = structuredClone(talks);
-    if (this.s.stage === "live") this.peer?.send({ t: "board", talks: this.board });
+    if (this.s.stage === "live" && !this.s.phone?.idle) this.peer?.send({ t: "board", talks: this.board });
   }
 
   private sendDetail() {
     this.detailTimer = undefined;
-    if (!this.watching || this.s.stage !== "live") return;
+    if (!this.watching || this.s.stage !== "live" || this.s.phone?.idle) return;
     const talk = this.deps.detail?.(this.watching);
     this.detailAt = this.now();
     if (talk) this.peer?.send({ t: "detail", talk });
@@ -182,15 +187,25 @@ export class Remote {
   }
 
   changed(talkId?: string) {
-    if (!this.watching || (talkId !== undefined && talkId !== this.watching) || this.detailTimer) return;
+    if (!this.watching || this.s.phone?.idle || (talkId !== undefined && talkId !== this.watching) || this.detailTimer) return;
     const delay = this.detailAt + 500 - this.now();
     if (delay <= 0) this.sendDetail();
     else this.detailTimer = setTimeout(() => this.sendDetail(), delay);
   }
 
   setAsks(list: MobileReview[]) {
-    this.asks = structuredClone(list);
-    if (this.s.stage === "live") this.peer?.send({ t: "asks", list: this.asks });
+    // 手机上只传这版内容的编号。撤回再发、同号换内容，都不能沿用上一版的批准。
+    const next: typeof this.reviews = new Map();
+    this.asks = [];
+    for (const ask of structuredClone(list)) {
+      if (list.filter(a => a.id === ask.id).length !== 1) continue;
+      const old = this.reviews.get(ask.id), content = JSON.stringify(ask);
+      const entry = old?.content === content ? old : { id: b64(newSecret()), content, answered: false };
+      next.set(ask.id, entry);
+      if (!entry.answered) this.asks.push({ ...ask, id: entry.id });
+    }
+    this.reviews = next;
+    if (this.s.stage === "live" && !this.s.phone?.idle) this.peer?.send({ t: "asks", list: this.asks });
   }
   private arm(ms: number) {
     clearTimeout(this.timer);
@@ -335,6 +350,7 @@ export class Remote {
       }
       // 断网时旧 TCP 可能尚未关闭，先撤销旧连接再恢复。
       if (this.peer) {
+        this.peer.send({ t: "no", why: "closed" });
         this.peer.end();
         this.pause();
         delete this.s.phone!.link;
@@ -367,7 +383,7 @@ export class Remote {
     if (transfer) this.homeId = undefined;
     // Safari 可能还在后台，明确结束这一次，避免它自动重连。
     if (this.peer) {
-      if (transfer) this.peer.send({ t: "no", why: "closed" });
+      this.peer.send({ t: "no", why: "closed" });
       this.peer.end();
       this.pause();
     }
@@ -410,6 +426,7 @@ export class Remote {
       token: this.token!,
       mac: hostname().replace(/\.local$/, ""),
       lang: this.deps.lang(),
+      ...(this.deps.water ? { water: this.deps.water() } : {}),
       displays: this.displays,
       display: this.display,
       ice,
@@ -467,6 +484,8 @@ export class Remote {
     this.acked = this.offset = delivered;
     delete this.s.phone.link;
     this.s.phone.idle = true;
+    clearTimeout(this.detailTimer);
+    this.detailTimer = undefined;
     this.idleTimer = setTimeout(() => {
       this.idleTimer = undefined;
       if (this.s.stage === "live" && this.s.phone?.idle) this.rest();
@@ -479,6 +498,9 @@ export class Remote {
     clearTimeout(this.idleTimer);
     this.idleTimer = undefined;
     delete this.s.phone.idle;
+    this.peer?.send({ t: "asks", list: this.asks });
+    this.peer?.send({ t: "board", talks: this.board });
+    this.sendDetail();
     this.launch();
     this.write({ k: "wake" });
     this.emit();
@@ -497,10 +519,17 @@ export class Remote {
         return this.peer?.send({ t: "pong", at: msg.at });
       case "watch":
         return this.watch(msg.talk);
-      case "answer":
-        if (!this.asks.some(a => a.id === msg.id && (!msg.ok || !a.desktopOnly))) return;
+      case "answer": {
+        if (this.s.phone?.idle) return;
+        const entry = [...this.reviews].find(([, a]) => a.id === msg.id && !a.answered);
+        if (!entry || !this.asks.some(a => a.id === msg.id && accepts(a, msg.ok, msg.picks)))
+          return this.peer?.send({ t: "asks", list: this.asks });
+        const [id, review] = entry;
+        review.answered = true;
         this.asks = this.asks.filter((a) => a.id !== msg.id);
-        return this.answer?.(msg.id, msg.ok);
+        this.peer?.send({ t: "asks", list: this.asks });
+        return msg.picks ? this.answer?.(id, msg.ok, msg.picks) : this.answer?.(id, msg.ok);
+      }
       case "input":
         return this.input(msg.e);
       case "look":

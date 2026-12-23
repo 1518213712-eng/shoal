@@ -3,11 +3,16 @@ import { AsciiRenderer, type SharkLook } from "./ascii-sharks/renderer";
 import { hash3 } from "./ascii-sharks/math";
 import { SHARK_NODES, type World } from "./ascii-sharks/world";
 import * as scroll from "./water-scroll";
+import { Deep, type Light } from "./deep";
 import { Pool, enterLane, type Rect, type Swimmer } from "./pool";
 import { CODEX_EFFORTS as EFFORTS } from "../../product/contract";
 import { t } from "../../shared/i18n";
 import { ai, baseOf, here, left, members, trayMembers, modelsOf, MOST, poolOf, provOf, saveLanes, slot, TABLE, useKey, uses, type Lane, type Use } from "./data";
 import { board, liveHere, project, runs, S, sub, talk, type Run } from "./state";
+import { clear, mix, paintWater, peekWater, seen, tint, turn } from "./tint";
+import { A, call } from "./live";
+import { say } from "./data";
+import type { Water } from "../../shared/waters";
 
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
 const $ = <T extends HTMLElement>(q: string) => document.querySelector<T>(q)!;
@@ -17,6 +22,15 @@ const canvas = $<HTMLCanvasElement>("#sea");
 const box = $("#water");
 export const paint = new AsciiRenderer(canvas);
 paint.setFontFamily('"SF Mono", ui-monospace, Menlo, monospace');
+/** 额度、新手引导、动作说明里的那缸水：和池子同一种颜色，水色变了跟着变。 */
+export function soak(p: AsciiRenderer) {
+  let at = -1; const draw = p.render.bind(p);
+  p["paintBackground"] = () => { at = -1; };
+  p.render = (world, dt) => { if (at !== turn) { at = turn; wash(p, -1); } draw(world, dt); };
+}
+// 渲染器换大小、换深浅时会自己重画底图，让它画我们这一张
+let washed = "";
+paint["paintBackground"] = () => { washed = ""; };
 export const pulses = new Map<string, number>();
 paint.deep = true;
 /** X0 是侧栏右边，PL 是池子（此刻）左边；水本身铺满整个窗口。 */
@@ -27,9 +41,29 @@ const rgb = (hex: string): [number, number, number] => [1, 3, 5].map((i) => pars
 const DAY: Record<string, string> = { grok: "#4c505c", opencode: "#857a63", workbuddy: "#1aa67a", codex: "#0f8f70", kimi: "#128fd6" };
 export const colorOf = (id: string, night = S.night) => (night ? ai(id).color : DAY[baseOf(id)] ?? ai(id).color);
 const ink = () => (S.night ? "#f0f3f6" : "#0d1014");
-const bg = () => (S.night ? "#08090b" : "#f8fafc");
+const bg = () => tint.bg;
+/** 「墨」照原来的黑白画，不套水色那一套。 */
+const plain = () => tint.hue === "ink";
 const rope = () => (S.night ? "240,243,246" : "13,16,20");
-const AMBER = () => (S.night ? "#ffc24b" : "#a05f00");
+const AMBER = () => (S.night ? "#ffd23f" : "#8a5200");
+
+/**
+ * 水体：渲染器底下那张不动的图。水面最浓，往下沉到 deep；字从水面往下十几像素才开始，所以 mid 只留在那一条里。
+ * 换水色、换窗口大小时才画一次，每帧只是贴上去，不多花。sky 是水面的高度，0 就是没有水面（分工表），-1 是别的页里的一小缸水。
+ */
+export function wash(p: AsciiRenderer, sky: number) {
+  const c = p["bg"], g = c.getContext("2d"), H = p["height"]; if (!g || !H) return;
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  const w = g.createLinearGradient(0, 0, 0, c.height), at = (y: number, color: string) => w.addColorStop(Math.max(0, Math.min(1, y / H)), color);
+  if (plain() && sky < 0) { at(0, tint.bg); at(H, tint.bg); }
+  else if (plain()) { at(0, S.night ? "#12161b" : "#ffffff"); at(H, S.night ? "#050607" : "#e9eef3"); }
+  else {
+    const { top, deep, mid, lit } = tint;
+    if (sky > 0) { at(0, mid); at(sky - 6, mix(mid, lit, S.night ? 0.3 : 0.2)); at(sky + 3, mid); at(sky + 24, mix(mid, top, 0.72)); at(sky + 46, top); } else at(0, top);
+    at(Math.max(sky > 0 ? sky + 60 : 0, H * 0.34), mix(top, deep, 0.2)); at(H * 0.76, deep); at(H, S.night ? mix(deep, tint.bg, 0.45) : mix(deep, tint.mid, 0.1));
+  }
+  g.fillStyle = w; g.fillRect(0, 0, c.width, c.height);
+}
 
 /** 池子上的一行字。宽屏上一行是一种配置（哪个模型、推理强度几档），run 是这会儿正用着它的那一条；窄屏上一行就是一条鲨鱼。 */
 export let rows: { id: string; rect: Rect; slim?: boolean; use?: Use; run?: Run; many?: boolean }[] = [];
@@ -72,6 +106,13 @@ export function ensure(id: string) {
   if (from) f.nodes.set(from.nodes);
 }
 const idOf = (key: string) => key.split(/[|#]/)[0];
+
+/** 没参与的沿池底慢慢游。开了「减弱动态效果」水不走，就均匀停在池底，不然它们会留在上一个项目的位置上。 */
+const sink = (key: string, i: number, n: number, y = geo.H - 46) => {
+  const f = pool.get(key)!;
+  f.want = 88; y += ((i % 3) - 1) * 12;
+  f.duty = calmly.matches ? { do: "hold", x: (geo.W * (i + 0.7)) / n, y, still: true } : { do: "drift", y, pace: 13, span: geo.W };
+};
 
 /** 池子这会儿多宽、要变到多宽。没活在跑时收窄，把地方让给对话；有活了再撑开。变的时候滑过去，不跳。 */
 let poolNow = -1, poolWant = 0, poolKey = "";
@@ -179,10 +220,9 @@ function swim(W: number, H: number, TOP: number, PL: number, poolW: number) {
   for (const id of claimed) ensure(id);
   joined = new Set([...provs, ...claimed]);
   const near = (r: Run) => geo.ask?.who === r.id, up = poolW || geo.ask ? live.filter((r) => claimed.has(r.id) && r.status === "wait" && (poolW || near(r))) : [], top = up.filter((r) => !near(r));
-  const drift = (id: string, i: number) => { const f = pool.get(id)!; f.want = 88; f.duty = { do: "drift", y: H - 46 + ((i % 3) - 1) * 12, pace: 13, span: W }; };
-  if (!poolW && !geo.ask) return void [...pool.sharks].forEach((s, i) => drift(s.key, i));
+  if (!poolW && !geo.ask) return void [...pool.sharks].forEach((s, i, all) => sink(s.key, i, all.length));
   const idle = pool.sharks.map((s) => s.key).filter((id) => !joined.has(id));
-  idle.forEach(drift);
+  idle.forEach((id, i) => sink(id, i, idle.length));
   const small = poolW < 260, x0 = PL + 4, x1 = W - 10, gap = 8, head = 34, floor = H - 96, mx = (PL + W) / 2;
   let y = TOP + 8;
   if (top.length) { zones.push({ key: "wait", name: t("待确认"), n: top.length, rect: { x0, x1, y0: y, y1: y + 84 } }); y += 84 + gap; }
@@ -255,14 +295,14 @@ function wade(W: number, H: number, TOP: number, PL: number, poolW: number, wide
   for (const id of main) ensure(id); // 手机上的分工表不画鲨鱼，回来时要把它们请回来
   for (const r of on) ensure(r.id);
   const near = (r: Run) => geo.ask?.who === r.id, up = poolW || geo.ask ? on.filter((r) => r.status === "wait" && (poolW || near(r))) : [], top = up.filter((r) => !near(r));
-  const drift = (id: string, i: number) => {
+  const drift = (id: string, i: number, all: unknown[]) => {
     const f = pool.get(id)!;
     if (shallow && Math.abs(f.nodes[1] - H) > 120) for (let k = 0; k < SHARK_NODES; k++) { f.nodes[k * 2] = -20 - i * 110 - k * 6; f.nodes[k * 2 + 1] = H - 26; } // 窄屏上不从字上穿过去，直接从池底左边游进来
-    f.want = 88; f.duty = { do: "drift", y: H - (shallow ? 26 : 46) + ((i % 3) - 1) * 12, pace: 13, span: W };
+    sink(id, i, all.length, H - (shallow ? 26 : 46));
   };
-  if (!poolW && !geo.ask && !(shallow && !page && S.talk)) return void [...pool.sharks].forEach((s, i) => drift(s.key, i));
+  if (!poolW && !geo.ask && !(shallow && !page && S.talk)) return void pool.sharks.map((s) => s.key).forEach(drift);
   const idle = AIS.filter((id) => id !== lead && !crew.some((r) => r.id === id));
-  idle.forEach((id, i) => drift(id, i));
+  idle.forEach(drift);
   const small = poolW < 260, x0 = shallow ? W * 0.56 : PL + 4, x1 = W - 10, gap = 8, head = 24;
   const floor = shallow ? TOP + 170 : H - 96;
   let y = TOP + 8;
@@ -322,27 +362,60 @@ export function resize() {
 /** 水面：一格一格的浪。上面是纸，下面是水。 */
 const wave = (x: number) => Math.round((6 + 3 * Math.sin(x * 0.018 + pool.time * 1.1) + 2 * Math.sin(x * 0.043 - pool.time * 0.8)) / 2) * 2;
 
-interface Ring { x: number; y: number; t: number; color: string; reach: number }
-const rings: Ring[] = [];
-/** 在水里点一下：一圈波从这里散开。发消息、接到活、浮上来都用它。 */
-export const splash = (x: number, y: number, color = ink(), reach = 420) => { rings.push({ x, y, t: 0, color, reach }); if (rings.length > 6) rings.shift(); };
-const mouse = { x: -999, y: -999, k: 0 };
-addEventListener("pointermove", (e) => { mouse.x = e.clientX; mouse.y = e.clientY; mouse.k = 1; }, { passive: true });
+interface Ring { x: number; y: number; t: number; color: string; reach: number; /** 声呐：已经照到过谁。不带就只是水纹。 */ echo?: Set<string> }
+const rings: Ring[] = [], SPREAD = 520;
+/** 在水里点一下：一圈波从这里散开。发消息、接到活、浮上来都用它。sonar：波扫到的鲨鱼会亮一下。 */
+export const splash = (x: number, y: number, color = ink(), reach = 420, sonar = false) => { rings.push({ x, y, t: 0, color, reach, ...(sonar ? { echo: new Set<string>() } : {}) }); if (rings.length > 6) rings.shift(); };
+/** 从某条鲨鱼的头上散开一圈。 */
+export const ping = (key: string, color = colorOf(key), reach = 520) => { const s = pool.get(key); if (s) splash(s.nodes[0], s.nodes[1], color, reach); };
+/** 鼠标是一盏潜水灯：灯跟着鼠标走，但有分量，慢半拍；停久了自己暗下去。 */
+const mouse = { x: -999, y: -999, at: -9999 }, lamp = { x: -999, y: -999, k: 0 };
+addEventListener("pointermove", (e) => { mouse.x = e.clientX; mouse.y = e.clientY; mouse.at = performance.now(); if (lamp.k < 0.02) { lamp.x = mouse.x; lamp.y = mouse.y; } }, { passive: true });
+addEventListener("pointerout", (e) => { if (!e.relatedTarget) mouse.at = -9999; }); // 鼠标出了窗口，灯就灭
+let deep: Deep | undefined; // 第一次要画的时候再建
+/** 水里有多忙：在做的越多，漏下来的光越亮。慢慢变，不跳。 */
+let busy = 0;
+let gaps: CanvasPattern | null = null, gapsFor = "";
+/** 先铺光，再压一层格子缝：亮的是一格一格，不是一整片。 */
+function drawLight(g: CanvasRenderingContext2D) {
+  if (S.table) return;
+  deep ??= new Deep(); if (!deep.ok) return;
+  const cw = paint.cellWidth, ch = paint.cellHeight, cols = Math.ceil(geo.W / cw), rowsN = Math.ceil(geo.H / ch), d = g.getTransform().a;
+  if (!cols || !rowsN) return;
+  deep.size(cols, rowsN, cw, ch);
+  const glows: Light[] = [];
+  for (const r of runs()) { const s = hot(r) && !r.hold && pool.get(r.id); if (s) glows.push({ x: s.nodes[0], y: s.nodes[1], r: Math.max(34, s.length * 0.42), k: r.status === "work" ? 0.62 : 0.34, c: rgb(colorOf(r.id)) }); }
+  deep.draw({ t: pool.time, night: S.night, base: plain() ? (S.night ? [0.56, 0.78, 0.84] : [0.2, 0.42, 0.52]) : rgb(tint.lit).map((v) => v / 255) as [number, number, number], quiet: plain() || S.page ? [0, 0] : [geo.X0, geo.PL], busy, sky: geo.SKY - 2, lamp, rings: rings.map((r) => ({ x: r.x, y: r.y, r: r.t * SPREAD, k: 0.95 * Math.max(0, 1 - (r.t * SPREAD) / r.reach), c: rgb(r.color) })), glows });
+  g.save();
+  g.imageSmoothingEnabled = false; g.globalCompositeOperation = S.night ? "lighter" : "source-over";
+  g.drawImage(deep.canvas, 0, 0, cols * cw, rowsN * ch);
+  g.restore();
+  const key = `${turn}|${d}`;
+  if (key !== gapsFor) {
+    const c = document.createElement("canvas"); c.width = Math.round(cw * d); c.height = Math.round(ch * d);
+    const k = c.getContext("2d")!; k.fillStyle = plain() ? (S.night ? "rgba(8,9,11,.62)" : "rgba(248,250,252,.72)") : clear(tint.deep, S.night ? 0.42 : 0.4); const w = Math.max(1, Math.round(d));
+    k.fillRect(0, 0, w, c.height); k.fillRect(0, 0, c.width, w); gaps = g.createPattern(c, "repeat"); gapsFor = key;
+  }
+  if (gaps) { g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = gaps; g.fillRect(0, Math.round((geo.SKY - 2) * d), g.canvas.width, g.canvas.height); g.restore(); }
+}
 
 /** 水的质感：一层很淡的点阵，水流从左往右带着它亮一下；鼠标和波纹经过的地方会亮。 */
 function drawDots(g: CanvasRenderingContext2D) {
-  const { W, H, SKY } = geo, now = pool.time, gap = 20, base = ink(), dim = S.night ? 1 : 0.85;
+  const { W, H, SKY } = geo, now = pool.time, gap = 20, base = plain() ? ink() : S.night ? tint.lit : tint.accent, dim = S.night ? 1 : 0.85;
+  g.fillStyle = base;
+  let last = base;
   for (let y = SKY + 14; y < H; y += gap) for (let x = 10; x < W; x += gap) {
     const flow = Math.sin(x * 0.011 - now * 0.5 + Math.sin(y * 0.013 + now * 0.16) * 1.7) * 0.5 + 0.5;
     let a = 0.035 + flow * flow * flow * 0.1, c = base, dx = 0, dy = 0;
-    const mx = x - mouse.x, my = y - mouse.y, md = mx * mx + my * my;
-    if (md < 19600) { const k = 1 - md / 19600; a += k * k * 0.34; }
+    const mx = x - lamp.x, my = y - lamp.y, md = mx * mx + my * my;
+    if (md < 19600) { const k = 1 - md / 19600; a += k * k * 0.34 * lamp.k; }
     for (const r of rings) {
-      const rx = x - r.x, ry = y - r.y, d = Math.sqrt(rx * rx + ry * ry) || 1, off = d - r.t * 520, k = 1 - Math.abs(off) / 46;
+      const rx = x - r.x, ry = y - r.y, d = Math.sqrt(rx * rx + ry * ry) || 1, off = d - r.t * SPREAD, k = 1 - Math.abs(off) / 46;
       if (k > 0) { const f = k * Math.max(0, 1 - d / r.reach); a += f * 0.9; if (f > 0.12) c = r.color; dx += (rx / d) * f * 7; dy += (ry / d) * f * 7; }
     }
     if (a < 0.04) continue;
-    g.globalAlpha = Math.min(0.95, a * dim); g.fillStyle = c;
+    g.globalAlpha = Math.min(0.95, a * dim);
+    if (c !== last) g.fillStyle = last = c;
     g.fillRect(x + dx, y + dy, 2, 2);
   }
   g.globalAlpha = 1;
@@ -371,14 +444,19 @@ export function stream(g: CanvasRenderingContext2D, pts: (s: number) => [number,
 }
 
 paint.under = (g) => {
+  drawLight(g);
   drawDots(g);
-  // 水域：越深的地方压得越暗一点；等你的那块用琥珀色
+  // 水域：等你的那块用琥珀色
   for (const z of zones) {
     const { x0, x1, y0, y1 } = z.rect, amber = z.key === "wait";
     if (z.who) { g.save(); scroll.clip(g); }
-    g.fillStyle = amber ? AMBER() : `rgb(${rope()})`; g.globalAlpha = amber ? 0.07 : z.lead || z.key === "boss" ? 0.05 : z.who || z.key === "work" ? 0.032 : 0.018;
+    // 鲨鱼在这几块里游：夜里压暗、白天提亮，各家的颜色才跳得出来
+    const flat = plain();
+    g.fillStyle = amber ? AMBER() : flat ? `rgb(${rope()})` : S.night ? mix(tint.deep, tint.bg, 0.5) : tint.panel;
+    g.globalAlpha = amber ? 0.07 : flat ? (z.lead || z.key === "boss" ? 0.05 : z.who || z.key === "work" ? 0.032 : 0.018) : z.lead || z.key === "boss" ? 0.74 : z.who || z.key === "work" ? 0.6 : 0.42;
     g.beginPath(); g.roundRect(x0, y0, x1 - x0, y1 - y0, 16); g.fill();
-    g.globalAlpha = amber ? 0.7 : 0.26;
+    if (!amber && !flat) g.fillStyle = S.night ? tint.lit : tint.mid;
+    g.globalAlpha = amber ? 0.7 : flat ? 0.26 : 0.5;
     for (let x = x0 + 14; x < x1 - 14; x += 8) g.fillRect(x, y0, 4, 2);
     g.globalAlpha = 1;
     if (z.who) g.restore();
@@ -460,6 +538,7 @@ function tag(g: CanvasRenderingContext2D, text: string, x: number, y: number, wi
   put.push(box); chip(g, text, left, at, ink(), bg(), width);
 }
 
+let air: CanvasGradient | null = null, skyFor = -1;
 paint.over = (g) => {
   g.save(); scroll.clip(g);
   if (liveHere() && !S.page) drawFish(g, pool, geo.W);
@@ -484,16 +563,23 @@ paint.over = (g) => {
     for (const r of hands) { const y = r.rect.y0 + 4, a = from; stream(g, (q) => [x, a + (y - a) * q], y - a, boss, colorOf(r.id), pool.time, 0.8, 0); from = r.rect.y0 + 28; }
   }
   g.restore();
-  scroll.fade(g, geo.PL, bg());
+  scroll.fade(g, geo.PL, plain() ? bg() : tint.deep);
   // 水面：上面是空气，下面是水
   if (S.table) return;
   const cw = paint.cellWidth, { SKY, W } = geo;
-  g.fillStyle = S.night ? "#0d1014" : "#ffffff";
+  if (skyFor !== turn || !air) {
+    air = g.createLinearGradient(0, 0, 0, SKY);
+    if (plain()) { air.addColorStop(0, S.night ? "#0d1014" : "#ffffff"); air.addColorStop(1, S.night ? "#0d1014" : "#ffffff"); }
+    else { air.addColorStop(0, S.night ? tint.bg : tint.panel); air.addColorStop(0.6, S.night ? mix(tint.bg, tint.top, 0.75) : mix(tint.panel, tint.lit, 0.16)); air.addColorStop(1, S.night ? mix(tint.mid, tint.lit, tint.hue === "dawn" ? 0.52 : 0.16) : mix(tint.panel, tint.lit, 0.72)); }
+    skyFor = turn;
+  }
+  g.fillStyle = air;
   for (let x = 0; x < W; x += cw * 2) g.fillRect(x, 0, cw * 2, SKY - 8 + wave(x));
+  const light = plain() ? rope() : rgb(tint.lit).join(",");
   for (let x = 0; x < W; x += cw * 2) {
     const glint = Math.pow(Math.max(0, Math.sin(x * 0.006 - pool.time * 0.45)), 10);
-    g.fillStyle = `rgba(${rope()},${(S.night ? 0.2 : 0.22) + glint * 0.6})`;
-    g.fillRect(x, SKY - 8 + wave(x), cw * 2 - 1, 2);
+    g.fillStyle = `rgba(${light},${plain() ? (S.night ? 0.2 : 0.22) + glint * 0.6 : 0.66 + glint * 0.34})`;
+    g.fillRect(x, SKY - 8 + wave(x), cw * 2 - 1, plain() ? 2 : 3);
   }
 };
 
@@ -547,8 +633,16 @@ export function stepWater(dt: number) {
   if (poolNow !== poolWant) { poolNow += (poolWant - poolNow) * Math.min(1, dt * 11); if (Math.abs(poolWant - poolNow) < 1) poolNow = poolWant; layout(); }
   const n = Math.max(1, Math.ceil(dt * 90));
   for (let i = 0; i < n; i++) pool.step(dt / n);
-  for (const r of rings) r.t += dt;
-  while (rings[0] && rings[0].t * 520 > rings[0].reach + 60) rings.shift();
+  for (const r of rings) {
+    r.t += dt;
+    if (r.echo) for (const s of pool.sharks) if (!r.echo.has(s.key) && Math.hypot(s.nodes[0] - r.x, s.nodes[1] - r.y) <= Math.min(r.reach, r.t * SPREAD)) { r.echo.add(s.key); pulses.set(s.key, 0); }
+  }
+  while (rings[0] && rings[0].t * SPREAD > rings[0].reach + 60) rings.shift();
+  const on = runs().filter((r) => hot(r) && !r.hold).length;
+  busy += (Math.min(1, on / 4) - busy) * Math.min(1, dt * 1.4);
+  const lit = performance.now() - mouse.at;
+  lamp.x += (mouse.x - lamp.x) * Math.min(1, dt * 7); lamp.y += (mouse.y - lamp.y) * Math.min(1, dt * 7);
+  lamp.k += ((lit < 2400 ? 1 : lit < 9000 ? 0.45 : 0) - lamp.k) * Math.min(1, dt * 2.6);
   for (const [k, v] of pulses) v > 1.15 ? pulses.delete(k) : pulses.set(k, v + dt * 1.5);
   looks();
 }
@@ -612,6 +706,8 @@ const calmFish = () => {
   }
 };
 export const render = (dt: number) => {
+  const now = `${turn}|${S.table}|${geo.W}|${geo.H}`;
+  if (now !== washed) { wash(paint, S.table ? 0 : geo.SKY); washed = now; }
   // 拖着一条鲨鱼走的时候放开：它要能游到别的格子上去
   paint.area = S.table && !drag ? cells : null;
   if (!S.table && !S.page && !tucked) {
@@ -672,6 +768,8 @@ const drop = (e: PointerEvent) => {
   if (!drag) return;
   const d = drag, to = e.type === "pointerup" && d.moved ? over(p.x, p.y) : null;
   drag = null; canvas.style.cursor = ""; onDrag(null);
+  // 系统打断拖动（切走窗口、触控板手势）不是放手：回到原位，不能当成拖到空处、从分工里拿掉。
+  if (e.type === "pointercancel") { if (d.zone === "tray" && d.moved) pool.remove(d.key); return void layout(); }
   if (!d.moved) return void onTap(slots.find((s) => s.key === d.key)!);
   move(d, to, to ? slots.filter((s) => s.lane === to.lane.id && s.zone === to.zone && s.key !== d.key && s.x - s.L * 0.5 < p.x).length : 0);
   if (d.zone === "tray") { const g = pool.get(d.key); pool.remove(d.key); const put = to && [...to.lane[to.zone]].find((s) => s.who === d.id); if (g && put) { const key = `${put.who}|${put.model}#${to.lane.id}`; if (!pool.get(key)) { g.key = key; pool.sharks.push(g); } } }
@@ -685,7 +783,7 @@ export function move(d: { lane: string; zone: Spot["zone"]; id: string; model: s
   if (from && d.zone !== "tray") from[d.zone] = from[d.zone].filter((s) => !(s.who === d.id && s.model === d.model));
   if (to) {
     if (!add(to.lane, to.zone, d.id, d.zone === "tray" ? undefined : d.model, i)) { if (from && kept) from[d.zone as "team" | "spare"].push(kept); }
-    else if (kept?.effort) { const s = to.lane[to.zone].find((x) => x.who === kept.who && x.model === kept.model); if (s) s.effort = kept.effort; }
+    else if (kept) { const s = to.lane[to.zone].find((x) => x.who === kept.who && x.model === kept.model); if (s) Object.assign(s, kept); }
   }
 }
 /** 放进某一类。同一家再放一次就换它的另一个模型；满三个就放不进去。 */
@@ -697,3 +795,28 @@ export function add(l: Lane, zone: "team" | "spare", who: string, model?: string
   return true;
 }
 export const amber = AMBER;
+
+// ---------- 换水色 ----------
+/**
+ * 选定一种水：存下来，从点的地方漫开。已经预览着它的，颜色不再变，只从点的地方荡开一圈光；要是先退回旧的再漫一遍，看着像闪了一下。
+ * 和换深浅主题（main.ts）是同一种过场。
+ */
+export function pickWater(water: Water, from = { x: innerWidth / 2, y: innerHeight / 3 }) {
+  const already = seen(water), { x, y } = from;
+  A.settings.water = water; void call("settings.set", { water }).catch(say);
+  const flood = () => { peekWater(); paintWater(true); if (!S.page || S.table) render(0.016); };
+  if (calmly.matches) return flood();
+  const far = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+  if (already || !document.startViewTransition) {
+    peekWater(); paintWater();
+    const ring = document.createElement("i"); ring.className = "water-ring"; ring.style.left = `${x}px`; ring.style.top = `${y}px`; document.body.append(ring);
+    void ring.animate([{ width: "0px", height: "0px", opacity: 0.9 }, { width: `${far * 2}px`, height: `${far * 2}px`, opacity: 0 }], { duration: 760, easing: "cubic-bezier(.22,1,.36,1)" }).finished.then(() => ring.remove(), () => ring.remove());
+    return;
+  }
+  const pass = document.startViewTransition(flood);
+  // 过场时窗口是一张截图，点不到东西：再按一下就收掉
+  const press = () => pass.skipTransition();
+  addEventListener("pointerdown", press, { once: true, capture: true });
+  void pass.finished.finally(() => removeEventListener("pointerdown", press, true));
+  pass.ready.then(() => document.documentElement.animate({ clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${far}px at ${x}px ${y}px)`] }, { duration: 700, easing: "cubic-bezier(.45,.05,.25,1)", pseudoElement: "::view-transition-new(root)" })).catch(() => {});
+}

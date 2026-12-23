@@ -78,6 +78,17 @@ function recent(id:string, value:{step?:Step; say:number}) {
 function dropThread(id: string) {
   threads.delete(id); costs.delete(id); cancelLoad(id); latest.delete(id); failed.delete(id);
 }
+// 回到主对话还要读排队的消息，子对话只保留所属主线。
+export function releaseThreads(parent?: string) {
+  visible = parent ?? "";
+  for (const id of new Set([...threads.keys(), ...loading.keys(), ...failed])) {
+    if (id === parent) continue;
+    cancelLoad(id);
+    threads.delete(id);
+    costs.delete(id);
+    failed.delete(id);
+  }
+}
 function purge(talk: AppState["talks"][number]) {
   dropThread(talk.id);
   for (const s of talk.ses) dropThread(s.id);

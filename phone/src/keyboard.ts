@@ -39,7 +39,12 @@ export class KeyboardController {
   private readonly cb: KeyboardCallbacks;
 
   private open = false;
+  /** 键盘真的弹出来过：可视高度比没键盘时矮下去过一截。 */
+  private raised = false;
+  private wide = 0;
+  private tall = 0;
   private composing = false;
+  private commit = "";
   private modStates: Record<Mod, ModState> = {
     cmd: "off",
     alt: "off",
@@ -85,10 +90,12 @@ export class KeyboardController {
   close(): void {
     if (!this.open) return;
     this.open = false;
+    this.raised = false;
     this.composing = false;
+    this.commit = "";
     this.textarea.blur();
     this.resetSentinel();
-    this.clearOneShotMods();
+    this.clearMods();
     this.cb.onVisibilityChange(false);
     this.syncViewport();
   }
@@ -103,14 +110,25 @@ export class KeyboardController {
       this.syncViewport();
     });
 
+    // 键盘上的「完成」、点到别处：系统已经把键盘收了，这边的快捷键条也得跟着收。
+    // 等一下再看：点快捷键条时焦点会先丢再回来；切到别的应用回来时系统会自己还焦点
+    this.textarea.addEventListener("blur", () => {
+      window.setTimeout(() => { if (this.open && !document.hidden && document.hasFocus() && document.activeElement !== this.textarea) this.close(); }, 120);
+    });
+
     this.textarea.addEventListener("compositionstart", () => {
       this.composing = true;
+      this.commit = "";
     });
 
     this.textarea.addEventListener("compositionend", (ev) => {
+      if (!this.open || !this.composing) return;
       this.composing = false;
       const cleaned = this.textarea.value.replaceAll(SENTINEL, "");
-      const committed = cleaned || ev.data || "";
+      const committed = ev.data ?? cleaned;
+      // 部分输入法在选词结束后紧跟一次相同的 input 或回车。
+      this.commit = committed;
+      window.setTimeout(() => { this.commit = ""; }, 0);
       this.resetSentinel();
       if (committed) {
         this.emitText(committed);
@@ -118,7 +136,8 @@ export class KeyboardController {
     });
 
     this.textarea.addEventListener("keydown", (ev) => {
-      if (this.composing || ev.isComposing || ev.keyCode === 229) return;
+      if (!this.open || this.composing || ev.isComposing || ev.keyCode === 229) return;
+      if (this.commit && ev.key === "Enter") return ev.preventDefault();
       if (ev.key === "Backspace") {
         ev.preventDefault();
         this.sendKey("Backspace");
@@ -140,7 +159,8 @@ export class KeyboardController {
 
     this.textarea.addEventListener("input", (ev) => {
       const ie = ev as InputEvent;
-      if (this.composing || ie.isComposing) return;
+      if (!this.open || this.composing || ie.isComposing) return;
+      if (this.commit && (ie.data === this.commit || ie.inputType === "insertLineBreak" || ie.inputType === "insertParagraph")) return this.resetSentinel();
 
       // iOS 软键盘删除占位字符时，keydown 可能不给 Backspace，靠这里兜底
       if (ie.inputType === "deleteContentBackward" || this.textarea.value.length === 0) {
@@ -168,7 +188,7 @@ export class KeyboardController {
 
   private bindKeybar(): void {
     const buttons = this.keybar.querySelectorAll<HTMLButtonElement>("button");
-    let touchHandledAt = 0;
+    let touchHandledAt = -Infinity;
 
     buttons.forEach((btn) => {
       const mod = btn.dataset.mod as Mod | undefined;
@@ -191,7 +211,7 @@ export class KeyboardController {
           if (!t) return;
           startX = t.clientX;
           startY = t.clientY;
-          moved = false;
+          moved = e.touches.length !== 1;
         },
         { passive: true },
       );
@@ -211,7 +231,7 @@ export class KeyboardController {
       btn.addEventListener(
         "touchend",
         (e) => {
-          if (moved) return;
+          if (moved || e.touches.length || !this.open) return;
           touchHandledAt = performance.now();
           e.preventDefault();
           if (btn.dataset.action === "hide-kb") {
@@ -300,10 +320,10 @@ export class KeyboardController {
     return Array.from(merged);
   }
 
-  private clearOneShotMods(): void {
+  private clearMods(): void {
     let changed = false;
     for (const m of MODS) {
-      if (this.modStates[m] === "once") {
+      if (this.modStates[m] !== "off") {
         this.modStates[m] = "off";
         changed = true;
       }
@@ -346,8 +366,21 @@ export class KeyboardController {
     const offsetTop = vv ? Math.round(vv.offsetTop) : 0;
     this.appRoot.style.top = `${offsetTop}px`;
     this.appRoot.style.height = `${height}px`;
+    this.appRoot.style.setProperty("--app-h", `${height}px`);
+    this.watchDismiss(height);
     this.cb.onViewportChange();
   };
+
+  /** 安卓按返回键收键盘时焦点还在输入框里，不会有 blur，只能看高度又长回去了。 */
+  private watchDismiss(height: number): void {
+    const width = window.innerWidth;
+    // 转屏了：原来多高不作数
+    if (width !== this.wide) { this.wide = width; this.tall = height; this.raised = false; return; }
+    this.tall = Math.max(this.tall, height);
+    if (!this.open || (window.visualViewport?.scale ?? 1) > 1.01) return;
+    if (this.tall - height > 120) this.raised = true;
+    else if (this.raised && this.tall - height < 60) this.close();
+  }
 }
 
 function mapSpecialKey(key: string): InputKey | null {

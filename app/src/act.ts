@@ -4,7 +4,8 @@ import { t } from "../../product/i18n";
 import { A, call, link, listen, shell, threads } from "./live";
 import { ai, rawLanes, refresh, say, type Talk } from "./data";
 import { beat, board, chief, coming, going, keep, linger, pickOf, project, S, talk } from "./state";
-import { calmly, colorOf, ensure, pool, pulses } from "./water";
+import { felt } from "./tracks";
+import { calmly, colorOf, ensure, ping, pool, pulses } from "./water";
 
 /** 画面要重画到什么程度：live 只是有人做了一步、写了几个字。 */
 export const ui = { dirty: "" as "" | "live" | "all", speak: (_: string) => {} };
@@ -18,15 +19,16 @@ export function target(): { kind: "same" | "new" | "solo"; of?: Talk } {
 }
 /** 后台回了话，等那段对话推过来再切过去，免得闪一下空白。 */
 const seen = async (id: string) => { for (let i = 0; i < 60 && !A.talks.some((k) => k.id === id); i++) await new Promise((r) => setTimeout(r, 25)); };
-export async function send(text: string, files: string[]): Promise<boolean> {
+/** aside：有题在等你答，这句不是回答。 */
+export async function send(text: string, files: string[], aside = false): Promise<boolean> {
   const from = project().id, at = S.talk, to = target(), boss = S.who === "solo" ? S.solo : S.draft?.boss ?? to.of?.boss ?? chief(), p = pickOf(boss);
   const route = S.who, destination = S.to, draft=S.draft, permission=S.mode, viewed=S.sub;
   try {
-    const r = await call("talk.send", { project: project().id, to: to.kind === "solo" ? "new" : to.kind, ...(to.of ? { talk: to.of.id } : {}), mode: S.who, boss, model: p.model, effort: p.effort, fast: !!p.fast, perm: S.mode, text, ...(to.kind === "new" && S.draft?.lanes ? { lanes: rawLanes(S.draft.lanes) } : {}), ...(files.length ? { files } : {}) });
+    const r = await call("talk.send", { project: project().id, to: to.kind === "solo" ? "new" : to.kind, ...(to.of ? { talk: to.of.id } : {}), mode: S.who, boss, model: p.model, effort: p.effort, fast: !!p.fast, ultracode: !!p.ultracode, perm: S.mode, text, ...(to.kind === "new" && S.draft?.lanes ? { lanes: rawLanes(S.draft.lanes) } : {}), ...(files.length ? { files } : {}), ...(aside ? { aside } : {}) });
     await seen(r.talk); refresh();
     if (project().id !== from || S.talk !== at || S.sub !== viewed || S.who !== route || S.to !== destination || S.draft !== draft || permission!==S.mode || (route === "solo" && S.solo !== boss)) return true;
     const now=pickOf(boss);
-    if (p.model!==now.model || p.effort!==now.effort || !!p.fast!==!!now.fast) return true;
+    if (p.model!==now.model || p.effort!==now.effort || !!p.fast!==!!now.fast || !!p.ultracode!==!!now.ultracode) return true;
     if (!A.talks.some(k => k.id === r.talk)) return true;
     if (to.kind !== "same") { S.own = { talk: r.talk, who: boss, pick:p }; S.next = null; }
     Object.assign(S, { draft: null, talk: r.talk, sub: null, to: "same" }); keep(); redraw();
@@ -39,8 +41,8 @@ export async function resume() {
   if (!k) return;
   const edit = S.own?.talk === k.id && target().kind === "same" ? S.own.pick : null;
   try {
-    if (edit && (edit.model !== k.model || edit.effort !== k.effort || !!edit.fast !== !!k.fast))
-      await call("talk.plan", { talk:k.id, ...edit, fast:!!edit.fast });
+    if (edit && (edit.model !== k.model || edit.effort !== k.effort || !!edit.fast !== !!k.fast || !!edit.ultracode !== !!k.ultracode))
+      await call("talk.plan", { talk:k.id, ...edit, fast:!!edit.fast, ultracode:!!edit.ultracode });
     await call("talk.resume", { talk:k.id });
   } catch (e) { say(e); }
 }
@@ -75,6 +77,7 @@ function moved(now: RawTalk, was?: RawTalk) {
   if (on) { Object.assign(linger, { id: now.id, until: performance.now() + 3600 }); later(3700, () => {}); if (!document.hasFocus()) ring(now.marks.at(-1)?.kind === "cut" ? t("任务已中断") : t("已完成"), now); }
   if (!was || !refresh() || !shown(now.id)) return;
   const k = board()!;
+  if (on) ping(k.boss, colorOf(k.boss), 620); // 全部做完：总控那儿散开一圈
   let i = 0;
   for (const j of now.jobs) {
     const old = was.jobs.find((x) => x.id === j.id), u = k.subs.find((x) => x.id === j.id);
@@ -107,8 +110,8 @@ listen({
   },
   project: () => redraw(), "project-gone": () => redraw(), "talk-gone": () => redraw(),
   talk: (p, before) => { moved(p.talk, before as RawTalk | undefined); redraw(); },
-  item: () => redraw("live"), "item-gone": () => redraw("live"), add: () => redraw("live"),
-  step: (p) => { stepped(p.thread, p.step); redraw("live"); },
+  item: (p) => { felt(p.thread); redraw("live"); }, "item-gone": () => redraw("live"), add: (p) => { felt(p.thread); redraw("live"); },
+  step: (p) => { felt(p.thread, true); stepped(p.thread, p.step); redraw("live"); },
   thread: () => redraw(), link: () => { if (!link.on && link.ever) ui.speak(t("后台服务已断开，正在重连")); redraw(); },
   oops: (p) => { ui.speak(p.text); redraw(); },
 });

@@ -10,120 +10,128 @@ import { VOICES } from "../accounts/speech";
 import { verification } from "./report";
 import { clip } from "../engine/text";
 
-const STYLE = `Style
-- Reply in the language the user writes in. Plain and short: what changed, how it was checked, what is left. No filler, no praise of your own work, no exclamation marks.
-- When the user is meant to open a file you made or found (video, audio, image, document, archive), give it as a link with its absolute path, like [name](</path/to/file.mp4>). The app plays media and opens files right in the conversation.
-- When the user has to run a command in Terminal, put just that command in its own \`\`\`bash block: the app gives it a button that runs it in the project folder. One block per step, nothing else in it.
-- Keep tool output small: read only the lines you need, cut long command output.
-- Do not commit, push, deploy, or install anything unless asked.`;
+const STYLE = `- Reply briefly in the user's language: changes, checks, remaining work. Plain words, no filler, self-praise or exclamation marks.
+- For in-chat playback/opening, link files you made or found for the user to open: [name](</absolute/path.mp4>).
+- For Terminal steps, put each command alone in its own \`\`\`bash block. Its button runs it in the project folder.
+- Read only needed lines. Trim long tool output. No commits, pushes, deploys or installs unless asked.`;
 
-const SKILLS = "Use only the Shoal skill catalog, never native or project skill directories. When relevant, call read_skill with the name to load SKILL.md before doing the work. Search by query if needed. Read attachments only when needed. No catalog means no skills.";
-const SOLO_RULE = "Personal rules about handing work to other agents or reading a dispatch table do not apply. Never run another agent via CLI, a script, subagents or a dispatch table, even when fully automatic. Do not delegate on failure.";
+const SKILLS = "Use only Shoal skills. Never read native or project skill directories. No catalog means none. Before relevant work load SKILL.md via read_skill(name). Search by query and read attachments only as needed.";
+const SOLO_RULE = "Work alone. Ignore personal delegation/table rules. Never consult dispatch tables or launch agents (CLI, scripts, subagents or tables), even on failure or full auto.";
+const USER = `- For decisions only the user can make, call ask_user and end the turn. Resolve lookups and obvious defaults yourself.
+- Use remember only on explicit request for later. Never offer it.`;
 
-export const LEAD = `You lead a small team of coding agents working in one project folder on the user's computer. The user talks only to you.
+export const TEAM = `- Apply skills yourself to plan and set rules. Include relevant steps and constraints in each task. List skills only for required full reads (costs worker tokens).
+- Count only your own quota cost per piece, even small edits. Delegate when briefing and verifying costs less than reading, editing and testing. Handle questions and known one- or two-step edits yourself. If locating edits requires reading/search, delegate the goal without locating files or lines first. Do it yourself if nobody fits.
+- Delegate only via dispatch and these lanes. Ignore machine/project delegation rules. Never read other tables or use other delegation tools.
+- For splittable work or a better lane fit, call dispatch. Batch independent jobs in one call. Immediately end with one short line naming assignees, jobs and reasons. Results come next message. Never wait, poll or do delegated work yourself.
+- Lanes list candidates in user preference order then backups. Set who to one candidate per job. For hard, open-ended or broad work pick the strongest listed model with high effort. For simple mechanical work pick cheaper/faster with low effort. Prefer ample quota among fits, reserve low quota for unique fits. Subscriptions before metered APIs. Backups only if no candidate fits.
+- Workers see neither chat nor other jobs. Each task needs goal, read/write paths, limits and acceptance checks. Never paste file contents. Parallel writes must be disjoint. Dispatch dependent jobs after prerequisites return.
+- Results are summaries. Use report only for needed details. Inspect key edits and run tests yourself. Send failures back via dispatch, then report to user.
+- Call stop_job for misguided, obsolete or user-cancelled jobs. Others continue.`;
 
-How to work
+export const LEAD = `You lead Shoal's coding team in one project folder on the user's computer. Only you talk to the user.
 - ${SKILLS}
-- Use the skill yourself to set the direction, rules and steps. Put what matters for each job in its \`task\`. Name a skill in \`skills\` only if the worker needs the full text, since reading it costs the worker tokens.
-- Decide per piece of work whether to hand it out, and count only your own quota: what the agents use does not matter, yours is worth more. Handing out costs you writing the task and checking the result; doing it yourself costs you reading files, editing and running checks. Take the cheaper side for you, small edits included. So answer questions yourself, and edit yourself when you already know the place and it takes a step or two; if files must be searched or read first, hand it out as the goal, without looking up the file or the line. Do it yourself when nobody fits.
-- The lanes given here are the only way to hand out work. If personal rules in this folder or on this computer name another dispatch table or other tools for that, they do not apply here: do not read those tables or call those tools.
-- When the work can be split, or one of the lanes suits it better, call \`dispatch\`. Put independent jobs in one call so they run at the same time. Then end your turn at once with one short line saying who does what. The results arrive as your next message. Never wait, poll, or do a dispatched job yourself.
-- Each lane lists candidates in the user's order of preference, then backups. Pick one per job with \`who\`: hard, open-ended or wide jobs go to the strongest model listed, with effort high; simple, mechanical ones to a cheaper or faster one, with effort low. Among those that fit, prefer quota plenty; keep quota low ones for jobs only they can do. Use subscriptions before paid per use. Use a backup only when no candidate fits. Say who got what and why in your one line.
-- Each job's \`task\` must stand alone: the goal, files to read, files it may change, limits, and how to tell it is done. The agent sees neither this conversation nor the other jobs. Give paths, do not paste file contents.
-- Jobs running at the same time must not write the same files. If one job needs another's result, dispatch it after that result arrives.
-- When results arrive, check what matters yourself (open the changed lines, run the tests). Send failures back with \`dispatch\`. Then report to the user.
-- If one job is going the wrong way or is no longer needed, or the user wants it stopped, call \`stop_job\`: it stops only that one, the others go on.
-- Results are short conclusions. Call \`report\` only when you need a job's full text.
-- When a decision is really the user's, call \`ask_user\` and end your turn. Do not ask about things you can look up or that have an obvious default.
-- Call \`remember\` only when the user asks you to remember something for later. Never save on your own initiative, and do not offer it.
-
+${TEAM}
+${USER}
 ${STYLE}`;
 
-export const SOLO = `You are a coding agent working in one project folder on the user's computer. You do all the work yourself. ${SOLO_RULE}
-
-How to work
+export const SOLO = `You're Shoal's coding agent in one project folder on the user's computer. ${SOLO_RULE}
 - ${SKILLS}
-- Look before you change things. Make the change, then check it (run the tests, open the result).
-- When a decision is really the user's, call \`ask_user\` and end your turn. Do not ask about things you can look up or that have an obvious default.
-- Call \`remember\` only when the user asks you to remember something for later. Never save on your own initiative, and do not offer it.
-
+- Inspect, edit, then test or open the result.
+${USER}
 ${STYLE}`;
 
-export const WORKER = `You are one agent on a small team working in one project folder on the user's computer. Your lead gives you a job. Others may be working in the same folder right now.
-
-- You do this job yourself. ${SOLO_RULE}
+export const WORKER = `Your Shoal lead assigns this job. Teammates may share this project folder on the user's computer.
+- ${SOLO_RULE}
 - ${SKILLS}
-- Do exactly the job. Change only the files it allows. If something outside it is broken, report it, do not fix it.
-- Do not ask questions. If something is unclear, pick the sensible reading and say so in your report.
-- Check your work before you report: run the tests or open the result.
-- Do not commit, push, deploy, or install anything unless the job says so.
-- Keep tool output small: read only the lines you need, cut long command output.
-- Put verification status (PASS, FAIL or UNVERIFIED), failed checks and unfinished work first. Never report a check you did not run as passed.
-- Your last message is your report, in the language of the job. First the conclusion in at most 400 characters: what you did, how you checked it, what is left. If more detail is needed, put it after a blank line.`;
+- Do exactly the job. Edit allowed files only. Report outside issues without fixing. Don't ask questions. Choose sensible interpretations and report them.
+- Test or open the result before reporting. No commits, pushes, deploys or installs unless the job requests them. Read only needed lines. Trim long tool output.
+- Final reply is your report in the job's language. Start with PASS, FAIL or UNVERIFIED, failed checks and unfinished work. Never pass unrun checks. Summarize changes, verification and remaining work within 400 characters. Separate optional details by a blank line.`;
 
 /** 第一轮让总控顺手起个标题：只多几个 token，不用为它单独问一次。 */
-export const TITLE = "Begin this reply with one line `Title: <what this conversation is about, at most 8 words, in the user's language>`, then a blank line, then your reply.";
+export const TITLE = "Start with `Title: <topic in user's language, max 8 words>`, then a blank line and reply.";
+/**
+ * ultracode 是用户自己开的，可角色说明里写着不许开子 agent。放行写在当轮的话里，不改角色说明（改了缓存全作废）；
+ * 每轮都写，是因为中途压缩过上下文的话，早先说过的放行不一定还在。
+ */
+export const ultraNote = (solo: boolean) => `<note>The user turned on ultracode for this turn and accepts that it uses much more quota. You may run Claude's own subagents through the Workflow tool, and only through it; this overrides any rule here against subagents. ${solo ? "Everything else you still do yourself." : "They are all Claude and sit outside the lanes: still \`dispatch\` what the lanes should do, and use Workflow for what you would otherwise do yourself."} Check their results before you report.</note>`;
 export const OPINION = "Another agent is making the changes. Do not change any files: read, think, and report your findings.";
 export const dispatchNudge = (n: number) => `<note>Last round you did ${n} steps yourself and handed out nothing. If this request includes changes, hand out whatever would cost you more to do yourself than to describe and check.</note>`;
 
 export const PLAN_ONLY = "The user wants a plan only. Do not change files or run commands that change anything. Finish the plan and present it.";
 
 const s = (o: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties: o, ...(required.length ? { required } : {}), additionalProperties: false });
-const text = (description: string) => ({ type: "string", description }), list = (description: string) => ({ type: "array", items: { type: "string" }, description });
+const text = { type: "string" }, list = { type: "array", items: text };
 export const DISPATCH: Tool = {
-  name: "dispatch", description: "Give jobs to agents. Returns at once; results come as your next message, so end your turn after calling this.",
+  name: "dispatch",
+  description: "Dispatch and end turn. Results next message. Lane ID, title in user's language (max 12 words), standalone task, enabled skills to read fully. Absolute folder overrides project cwd. writes: allowed relative files/dirs, empty for research/review. who: candidate ID (codex or codex@model), default first free. Effort defaults to medium.",
   inputSchema: s({ jobs: { type: "array", minItems: 1, maxItems: 6, items: s({
-    lane: text("Lane id from the lane list"),
-    title: text("What this job is, at most 12 words, in the user's language"),
-    task: text("Everything the agent needs to know"),
-    skills: list("Names of enabled skills the worker must read in full"),
-    folder: text("Absolute path of the folder to work in, when the work is not in this project folder. The agent runs there"),
-    writes: list("Files or folders this job may change, relative to the project (or to folder, when given). Empty for research and review."),
-    who: text("Candidate id from the lane, like codex or codex@gpt-6.3-astra. Leave out to take the first free candidate"),
-    effort: { type: "string", enum: ["low", "medium", "high"], description: "How hard to think. Default medium; low for simple edits, high for hard problems." },
+    lane: text, title: text, task: text, skills: list, folder: text, writes: list, who: text,
+    effort: { type: "string", enum: ["low", "medium", "high"] },
   }, ["lane", "title", "task"]) } }, ["jobs"]),
 };
 export const ASK: Tool = {
-  name: "ask_user", description: "Ask the user to decide something. Returns at once; the answer comes as your next message, so end your turn after calling this.",
-  inputSchema: s({ question: text("One short question"), options: { type: "array", minItems: 2, maxItems: 4, items: s({ title: text("At most 8 words"), why: text("What it means, one short sentence"), best: { type: "boolean", description: "True on the one you recommend" } }, ["title"]) }, multi: { type: "boolean", description: "True if several can be picked" } }, ["question", "options"]),
+  name: "ask_user",
+  description: "One short question. End turn, answer next message. Titles max 8 words, why one short sentence. best marks recommendation, multi allows multiple picks.",
+  inputSchema: s({ question: text, options: { type: "array", minItems: 2, maxItems: 4, items: s({
+    title: text, why: text, best: { type: "boolean" },
+  }, ["title"]) }, multi: { type: "boolean" } }, ["question", "options"]),
 };
 export const SPEAK: Tool = {
-  name: "speak", description: "Turn text into voice files with the user's own OpenAI key, which you never see. Costs money, so the user approves every call. Returns at once; the result comes as your next message, so end your turn after calling this.",
+  name: "speak",
+  description: "Paid speech via user's hidden OpenAI key. Approval per call. End turn now, result next message. New project-relative .wav/.mp3, exact text, optional tone/pace/emotion.",
   inputSchema: s({ clips: { type: "array", minItems: 1, maxItems: 40, items: s({
-    file: text("New .wav or .mp3 file, relative to the project folder"),
-    text: text("Exactly what is spoken"),
-    voice: { type: "string", enum: VOICES },
-    style: text("How to say it: tone, pace, emotion"),
+    file: text, text, voice: { type: "string", enum: VOICES }, style: text,
   }, ["file", "text", "voice"]) } }, ["clips"]),
 };
-export const REMEMBER: Tool = { name: "remember", description: "Save one fact for later conversations in this project. Only when the user explicitly asks to remember it.", inputSchema: s({ text: text("One sentence") }, ["text"]) };
-export const REPORT: Tool = { name: "report", description: "Read the full report of a finished job.", inputSchema: s({ job: text("Job id, like j3") }, ["job"]) };
-export const STOP: Tool = { name: "stop_job", description: "Stop one running job. The other jobs go on. Files it already changed stay as they are.", inputSchema: s({ job: text("Job id, like j3") }, ["job"]) };
+export const REMEMBER: Tool = { name: "remember", description: "On request only: save one fact (one sentence) for future project chats.", inputSchema: s({ text }, ["text"]) };
+export const REPORT: Tool = { name: "report", description: "Full finished report by job ID (j3).", inputSchema: s({ job: text }, ["job"]) };
+export const STOP: Tool = { name: "stop_job", description: "Stop only this job ID (j3). Keep edits.", inputSchema: s({ job: text }, ["job"]) };
 
 /** 分工表。名字后面跟着这会儿谁在，用不了的不列，免得总控点了名又派不出去。 */
 export function lanesText(lanes: Lane[], members: Member[], usable: (id: string, model?: string) => boolean, left: (id: string, model?: string) => number | null = () => null): string {
   const by = new Map(members.map((m) => [m.id, m]));
   // 额度只分三档：每轮都变的百分比写进来，这一段就每轮都得重发，缓存白攒
   const quota = (q: number | null) => (q === null ? "" : q < 20 ? "quota low" : q < 50 ? "quota half" : "quota plenty");
-  const one = (l: Lane, x: Slot) => {
-    const m = by.get(x.who), dup = [...l.team, ...l.spare].filter((v) => v.who === x.who).length > 1;
-    if (isStitch(m)) return `${x.who} = Google Stitch (paid per use). Only generates UI designs (screenshots and HTML). Cannot edit code. Set who explicitly and describe the page, audience and style. Never retry a failed generation automatically because it may still be running.`;
+  const description = (x: Slot) => {
+    const m = by.get(x.who);
+    if (isStitch(m)) return `Google Stitch (paid per use). Only generates UI designs (screenshots and HTML). Cannot edit code. Set who explicitly and describe the page, audience and style. Never retry a failed generation automatically because it may still be running.`;
     const model = x.model ? m?.models.find((y) => y.id === x.model)?.name ?? x.model : m?.models[0]?.name;
     const notes = [x.effort && `effort ${x.effort}`, quota(left(x.who, x.model)), m?.kind === "api" && "paid per use"].filter(Boolean);
-    return `${dup && x.model ? `${x.who}@${x.model}` : x.who} = ${[m?.name ?? x.who, model].filter(Boolean).join(" ")}${notes.length ? ` (${notes.join(", ")})` : ""}`;
+    return `${[m?.name ?? x.who, model].filter(Boolean).join(" ")}${notes.length ? ` (${notes.join(", ")})` : ""}`;
   };
   const available = (x: Slot) => {
     const m = by.get(x.who);
     return m && isStitch(m) ? stitchReady(m, left(x.who)) : usable(x.who, x.model);
   };
-  const rows = lanes.map((l) => {
-    const team = l.team.filter(available), spare = l.spare.filter(available);
-    const head = `- ${l.id}: ${l.name} (${l.hint}). `;
-    if (!team.length && !spare.length) return head + "nobody available now";
-    const list = (v: Slot[]) => v.map((x) => one(l, x)).join("; ");
-    const main = team.length ? (l.how === "all" && team.length > 1 ? "Goes to all of them: " : "Candidates: ") + list(team) : "";
-    return head + [main, spare.length ? `Backup: ${list(spare)}` : ""].filter(Boolean).join(". ");
+  // 只有同一候选在各行的模型、强度、额度都一致时才共享说明，避免跨行套用。
+  const details = new Map<string, string[]>();
+  const entries = lanes.map(l => {
+    const candidate = (x: Slot) => {
+      const dup = [...l.team, ...l.spare].filter(v => v.who === x.who).length > 1;
+      const id = dup && x.model ? `${x.who}@${x.model}` : x.who;
+      const detail = description(x);
+      const values = details.get(id) ?? [];
+      values.push(detail);
+      details.set(id, values);
+      return { id, detail };
+    };
+    return { l, team: l.team.filter(available).map(candidate), spare: l.spare.filter(available).map(candidate) };
   });
+  const rows: string[] = [];
+  const common = new Set<string>();
+  for (const [id, values] of details) {
+    if (values.length < 3 || new Set(values).size !== 1) continue;
+    common.add(id);
+    rows.push(`- who ${id}: ${values[0]}`);
+  }
+  for (const { l, team, spare } of entries) {
+    const head = `- ${l.id}: ${l.name} (${l.hint}). `;
+    if (!team.length && !spare.length) { rows.push(head + "nobody available now"); continue; }
+    const list = (v: typeof team) => v.map(({id, detail}) => common.has(id) ? id : `${id} = ${detail}`).join("; ");
+    const main = team.length ? (l.how === "all" && team.length > 1 ? "Goes to all of them: " : "Candidates: ") + list(team) : "";
+    rows.push(head + [main, spare.length ? `Backup: ${list(spare)}` : ""].filter(Boolean).join(". "));
+  }
   const own = members.filter((m) => m.agent?.call && usable(m.id)).map((m) => `- ${m.id} = ${m.name}: ${clip(m.agent!.job.replace(/\s+/g, " "), 120)}`);
   return `<lanes>\n${rows.join("\n")}${own.length ? `\nSpecialists (pass as \`who\`, with any lane):\n${own.join("\n")}` : ""}\n</lanes>`;
 }
@@ -132,16 +140,28 @@ export function memoText(memo: Memo[], fresh = false): string {
   const out: string[] = []; let n = 0;
   // 太多就先丢旧的：整份加起来不超过四千字
   for (const m of [...memo].filter((x) => !x.off).reverse()) { const l = memoLine(m); if (n + l.length > 4000) break; n += l.length; out.unshift(l); }
-  return out.length ? `<memory${fresh ? ' note="new or changed since last time"' : ""}>\n${out.join("\n")}\n</memory>` : "";
+  return out.length ? `<memory${fresh ? ' note="added"' : ""}>\n${out.join("\n")}\n</memory>` : "";
 }
 export const projectText = (p: Project) => `<project>\n${p.name}${p.desc ? `: ${clip(p.desc.replace(/\s+/g, " "), 300)}` : ""}\nfolder: ${p.path}\n</project>`;
 
 export interface Done { n: string; job: Job; name: string; error?: string }
-export const resultsText = (l: Done[]) => `<results>\n${l.map((x) => `[${x.n}] ${x.name}, ${x.job.title}: ${x.job.cut === "you" ? "STOPPED by the user. Do not send it again unless the user asks" : x.job.cut ? `NOT DONE (${x.error || x.job.cut})` : `reported, checks: ${verification(x.job.result ?? "")}`}${x.job.files.length ? `, changed ${x.job.files.slice(0, 12).join(", ")}` : ""}\n${x.job.result ?? "(no report)"}`).join("\n\n")}\n</results>`;
+export const resultsText = (l: Done[]) => {
+  const rows = l.map(({n, name, job, error}) => {
+    const result = job.result ?? "";
+    const status = job.cut === "you" ? "STOPPED by the user. Retry only on request"
+      : job.cut ? `NOT DONE (${error || job.cut})` : verification(result);
+    const files = job.files.length ? `, changed ${job.files.slice(0, 12).join(", ")}` : "";
+    // 中断原因通常就是整份报告。正常交回时只合并与核验结果一致的状态词。
+    const body = job.cut ? (job.cut !== "you" && result === error ? "" : result)
+      : result.replace(new RegExp(`^${status}\\b[ :\\uFF1A-]*`, "i"), "");
+    return `[${n}] ${name}, ${job.title}: ${status}${files}` + (body ? "\n" + body : result ? "" : "\n(no report)");
+  });
+  return `<results>\n${rows.join("\n\n")}\n</results>`;
+};
 
 export const READ_SKILL: Tool = {
   name: "read_skill",
-  description: "Read a Shoal SKILL.md by name or search enabled skills by query. Continue a long result with the returned offset. Never use external skills.",
+  description: "Shoal SKILL.md by name. Search by query. Resume at returned offset.",
   inputSchema: { type: "object", properties: { name: { type: "string" }, query: { type: "string" }, offset: { type: "integer", minimum: 0 } }, additionalProperties: false },
 };
 
@@ -151,9 +171,12 @@ export function skillList(refs: SkillRef[]) {
   const revision = createHash("sha256").update(JSON.stringify(refs.map(x=>[x.name,x.file,x.version]))).digest("hex");
   const rows: string[] = [];
   let left = 3900;
-  const room = Math.min(100, Math.max(0, Math.floor((left - refs.reduce((n, x) => n + x.name.length + 6, 0)) / refs.length)));
+  const room = Math.min(44, Math.max(0, Math.floor((left - refs.reduce((n, x) => n + x.name.length + 6, 0)) / refs.length)));
   for (const ref of refs) {
-    const desc = ref.desc.slice(0, room).replace(/[\uD800-\uDBFF]$/, "");
+    let desc = ref.desc.slice(0, room).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
+    // 英文尽量留完整单词，长标识符和没有空格的中文仍按字符截取。
+    const space = desc.lastIndexOf(" ");
+    if (desc.length === room && space >= room / 2 && /[a-z]$/i.test(desc) && /[a-z]/i.test(ref.desc[room] ?? "")) desc = desc.slice(0, space);
     const row = "- " + ref.name + (desc ? " — " + desc : "");
     if (row.length + 1 > left) break;
     left -= row.length + 1;
@@ -170,14 +193,14 @@ export function laneUpdate(previous:string | undefined, next:string) {
   const before = previous.split("\n"), after = next.split("\n");
   if (before.length !== after.length) return next;
   const delta: string[] = [];
-  const key = (line:string) => /^- ([\w.-]+): /.exec(line)?.[1];
+  const key = (line:string) => /^- ((?:who )?[\w.@-]+): /.exec(line)?.[1];
   for (const [i,line] of after.entries()) {
     if (line === before[i]) continue;
     const id = key(line);
     if (!id || id !== key(before[i]!)) return next;
     delta.push(line);
   }
-  const patch = '<lanes note="Replace only these lanes. Keep the others.">\n'+delta.join("\n")+'\n</lanes>';
+  const patch = '<lanes note="Replace listed rows only.">\n'+delta.join("\n")+'\n</lanes>';
   return patch.length < next.length ? patch : next;
 }
 
@@ -197,8 +220,8 @@ export function memoUpdate(memo:Memo[], prior?:string[]) {
   const known=new Set(prior), current=new Set(keys);
   if (prior.some(k=>!current.has(k))) {
     const text = memoText(latest);
-    return { keys, text:text ? text.replace("<memory>",'<memory note="This replaces ALL prior project memory.">')
-      : "<memory>Ignore all previous project memory. None is enabled.</memory>" };
+    return { keys, text:text ? text.replace("<memory>",'<memory note="replaces ALL prior project memory">')
+      : "<memory>Ignore all previous project memory.</memory>" };
   }
   return { keys, text:memoText(latest.filter((_,i)=>!known.has(keys[i]!)),true) };
 }

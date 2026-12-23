@@ -12,7 +12,7 @@
 #side .grow { flex: 1; }
 #side .pscroll, #side .scroll { min-height: 0; overflow-y: auto; scrollbar-width: none; margin: 0 -10px; padding: 0 10px; }
 #side .pscroll { padding-bottom: 12px; mask: linear-gradient(#000 calc(100% - 12px), transparent); /* 项目多到要滚的时候，底下淡出去，看得出还有 */ }
-#side .scroll { flex: 1; padding-bottom: 14px; mask: linear-gradient(#000 calc(100% - 20px), transparent); }
+#side .scroll { flex: 1; padding-bottom: 14px; mask: linear-gradient(#000 calc(100% - 6px), transparent); }
 #side h2 { min-height: 28px; } #side h2 small { margin: 0 auto 0 8px; font-size: 12px; }
 #side .pending { flex: none; }
 /* 项目：名字前面是总控的图标；选中的只加重，不变大 */
@@ -31,14 +31,12 @@
 /* 第二行从标题起笔，状态记号只占第一行的宽度。 */
 #side .talk > .logo, #side .kid > .logo, #side .talk u { flex: none; }
 #side .talk:has(> small), #side .kid { flex-wrap: wrap; row-gap: 1px; padding-block: 5px; line-height: 18px; }
+#side :is(.talk, .kid).on > small { color: var(--soft); }
 #side .talk > small, #side .kid > small { flex: 0 0 100%; min-width: 0; padding-left: 21px; line-height: 16px; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #side .talk + .quickarc + ol { margin: 0 0 4px 14px; padding-left: 7px; background: linear-gradient(var(--rail) 3px, transparent 0) 0 0/3px 6px repeat-y; }
 #side .rename { width: 100%; height: 32px; }
 
 #side li:has(> .quickarc) { position: relative; }
-#side .quickarc { position: absolute; top: 3px; right: 3px; width: auto; min-width: 58px; height: 28px; padding: 0 7px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; border-radius: 8px; color: var(--soft); background: var(--hover); opacity: .78; pointer-events: auto; font-size: 11px; white-space: nowrap; }
-#side .quickarc .ic { width: 13px; height: 13px; flex: none; }
-#side .quickarc:hover, #side .quickarc:focus-visible { color: var(--ink); background: var(--on); opacity: 1; }
 #side .archive-toggle { min-width: 0; margin-left: auto; padding: 4px 7px; border-radius: 8px; color: var(--soft); background: var(--hover); font-size: 11px; white-space: nowrap; }
 #side .archive-toggle:hover, #side .archive-toggle:focus-visible { color: var(--ink); background: var(--on); }
 
@@ -57,7 +55,7 @@
 }
 #side:lang(en) footer .utilities button.pk {font-size:11px;letter-spacing:-.02em;}
 #side footer > div.utilities button.pk svg.ic {display:block;width:16px;height:16px;}
-#side footer .utilities button.pk.on {color:var(--lagoon);background:color-mix(in srgb,var(--lagoon) 11%,transparent);}
+#side footer .utilities button.pk.on {color:var(--w-on);background:var(--w-accent);}
 #side footer .utilities .lit:after {content:"";position:absolute;background:var(--lagoon);width:5px;height:5px;border-radius:50%;top:6px;left:calc(50% + 7px);}
 #side footer .fuel:is(:hover,:focus-visible) {background:var(--hover);}
 @media(max-height:590px){
@@ -67,25 +65,18 @@
   #side footer {padding-top:5px;}
 }
 #side footer .utilities { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-/* 归档入口始终可见，图标按钮叠在行尾，不让一串文字标签抢走标题空间。 */
+/* 归档：开着的那段和当前项目一直在；别的行指上去、键盘走到才出来，顶掉行尾的记号。平时标题用满整行 */
 #side .quickarc {
-  top: 5px;
-  right: 3px;
-  min-width: 24px;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  gap: 4px;
-  border: 0;
-  border-radius: 4px;
-  color: var(--faint);
-  background: transparent;
-  box-shadow: none;
-  opacity: .72;
-  pointer-events: auto;
-  font-size: 0;
+  position: absolute; top: 5px; right: 3px; width: 24px; min-width: 24px; height: 24px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center; border-radius: 7px;
+  color: var(--faint); background: transparent; opacity: 0; pointer-events: none;
   transition: opacity .14s ease, color .14s ease, background .14s ease;
 }
+#side li:hover > .quickarc, #side li:has(> .talk > small) > .quickarc, #side .ps li.on > .quickarc { color: var(--soft); opacity: 1; pointer-events: auto; }
+#side li:has(> .quickarc):is(:hover, :focus-within) > :is(.talk, .pname) > :is(.talk-badges, .talk-status):last-child { opacity: 0; }
+#side li:has(> .talk > small) > .talk, #side .ps li.on > .pname { padding-right: 32px; }
+#side .ps li.on > .pname > .talk-status:last-child { opacity: 1 !important; }
+@media (hover: none) { #side .quickarc { opacity: .8; pointer-events: auto; } #side li:has(> .quickarc) > :is(.talk, .pname) { padding-right: 32px; } #side li:has(> .quickarc) .talk-status { opacity: 1 !important; } }
 #side .quickarc:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 7%, transparent); }
 #side .quickarc:focus-visible { opacity: 1; color: var(--ink); outline: 1px solid var(--line-strong, var(--line)); outline-offset: 2px; background: color-mix(in srgb, var(--ink) 7%, transparent); }
 #side .quickarc .ic { width: 12px; height: 12px; }
@@ -101,11 +92,7 @@
 }
 #side .archive-toggle:hover, #side .archive-toggle:focus-visible { color: var(--ink); background: var(--hover); box-shadow: inset 0 0 0 1px var(--line-strong, var(--line)); }
 
-/* 归档动作只在当前行有意悬停或聚焦时出现，保留足够的键盘可达性；隐藏时不抢点击。 */
-#side .quickarc:focus-visible { opacity: 1; pointer-events: auto; }
-
 /* 行尾信息跟标题共用一条 flex 行，避免徽标、状态和归档按钮互相覆盖。 */
-#side li:has(> .quickarc) > :is(.talk, .pname) { padding-right: 32px; }
 #side :is(.talk, .pname) { min-width: 0; }
 #side :is(.talk-title, .proj-title) {
   flex: 1 1 auto;
@@ -122,9 +109,11 @@
   min-width: 0;
   display: inline-flex;
   align-items: center;
-  gap: 1px;
-  white-space: nowrap;
+  gap: 2px;
+  opacity: .85;
 }
+/* 谁参与过：一家一格，颜色和池子里的鲨鱼、额度条是同一套；名字在悬停提示里 */
+#side .talk-badges i { width: 5px; height: 8px; border-radius: 1px; background: var(--who); }
 #side .talk-status {
   position: static;
   flex: 0 0 auto;
@@ -136,10 +125,20 @@
 }
 #side .talk-status > :is(.wait, .work, .brk, .unread) { position: static; }
 
-/* 1024px 左右侧栏宽度固定为 208px，先收成一个厂商图标和数量，再收掉附加信息。 */
-@media (max-width: 1240px) {
-  #side .talk-badges > .logo:nth-of-type(n + 2) { display: none; }
-}
-@media (max-width: 1080px) {
-  #side .talk-badges { display: none; }
-}
+/* 开着的对话派出去的活：一格一件，颜色是谁做的，亮暗是做到哪儿了 */
+#side .fleet { padding: 3px 0 2px; }
+#side .cells { display: flex; flex-wrap: wrap; margin-left: -2px; }
+#side .cell { display: grid; place-items: center; width: 17px; height: 17px; padding: 0; border-radius: 5px; }
+#side .cell::before { content: ""; width: 9px; height: 9px; border-radius: 2px; background: var(--who); opacity: .5; transition: opacity .12s, scale .12s var(--silk); }
+#side .cell.work::before { opacity: 1; animation: cellbeat 1.2s ease-in-out infinite; }
+#side .cell.wait::before { background: var(--amber); opacity: 1; animation: cellbeat 1.2s ease-in-out infinite; }
+#side .cell.held::before { background: none; box-shadow: inset 0 0 0 1.5px var(--who); opacity: .8; }
+#side .cell.cut::before { background: linear-gradient(135deg, var(--amber) 38%, transparent 38% 62%, var(--amber) 62%); opacity: .85; }
+#side .cell:is(:hover, :focus-visible)::before { opacity: 1; scale: 1.3; }
+#side .cell:focus-visible { outline: none; } #side .cell:is(.on, :focus-visible)::before { opacity: 1; box-shadow: 0 0 0 1.5px var(--ink); }
+@keyframes cellbeat { 50% { opacity: .35; } }
+#side .fleet p { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 2px 6px 0 1px; font-size: 11.5px; line-height: 18px; color: var(--faint); }
+#side .fleet p span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } #side .fleet p span.read { color: var(--soft); }
+#side .fleet p button { flex: none; display: grid; place-items: center; width: 22px; height: 18px; border-radius: 6px; color: var(--faint); } #side .fleet p button:hover { color: var(--ink); background: var(--hover); }
+#side .fleet p .ic { width: 11px; height: 11px; transition: rotate .2s var(--silk); } #side .fleet p button[aria-expanded="true"] .ic { rotate: 180deg; }
+@media (prefers-reduced-motion: reduce) { #side .cell::before { animation: none !important; transition: none; } }

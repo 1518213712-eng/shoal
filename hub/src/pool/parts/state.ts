@@ -1,0 +1,217 @@
+import os from "node:os";
+import { syncRules } from "../../spread";
+import { Desktop, runCommand, type RunCommand } from "../../outside/desktop";
+import { Refresh } from "../../outside/refresh";
+import { Protocol } from "../../outside/protocol";
+import { Scanner, type Session } from "../../outside/scan";
+import path from "node:path";
+import {
+  CODEX_EFFORTS,
+  type Ask,
+  type Effort,
+  type WorkerEffort,
+  type Job,
+  type Member,
+  type Mode,
+  type Push,
+  type Reply,
+  type Settings,
+  type Sync,
+  type Slot,
+  type Why,
+} from "../../../../product/contract";
+import { setLang, t } from "../../../../product/i18n";
+import type { Accounts } from "../../accounts/accounts";
+import { type Run, type RunOpts } from "../../engine/types";
+import { type Clip } from "../../accounts/speech";
+import { Skills } from "../../skills/skills";
+import { skillList } from "../prompts";
+import { dayOf, Store, type Delivery, type Native, type Saved } from "../store";
+
+export type Members = Pick<Accounts, "members" | "left" | "spent" | "launch" | "check"> &
+  Partial<Pick<Accounts, "modelLeft" | "expired" | "barred" | "fresh" | "draw" | "speaker" | "speak">>;
+export interface PoolOpts {
+  env?: NodeJS.ProcessEnv;
+  command?: RunCommand;
+  dir: string;
+  accounts: Members;
+  start(o: RunOpts): Run;
+  push(p: Push): void;
+  log?(s: string): void;
+  /** 多久一点动静都没有算卡住（毫秒）。 */ stall?: number;
+  /** 等额度时多久看一次（毫秒）。 */ tick?: number;
+  /** 测试里换成假的。 */ reload?: Refresh;
+}
+
+export const MIN = 60000,
+  DAY = 1440 * MIN;
+export const DISCOVER = new Set(["claude", "codex", "grok", "opencode"]);
+/** 本机订阅用各家命令行自己的 MCP 配置，API 账号必须隔离。 */
+export const userMcpFor = (m: Member | undefined): boolean => m?.kind === "sub";
+/** 没有窗口信息时的默认值，也是子会话估算上限。 */
+export const WINDOW = 200000;
+/** 子 agent 续用旧对话的门槛：缓存还热着（十分钟内用过）可以长一点；凉了整段都要重新写进缓存，不如带着结论新开。 */
+export const WARM = 100000,
+  COLD = 40000;
+export const PER_TALK = 6,
+  ALL = 8,
+  RESULT = 400;
+export const CONTINUE_PROMPT =
+  "You were interrupted. Continue from what is already done. Look at what is already done, then continue the job.";
+
+export const delivery = ({ model, effort, perm, fast, ultracode }: Delivery): Delivery => ({
+  model,
+  effort,
+  perm,
+  fast: !!fast,
+  ultracode: !!ultracode,
+});
+export const sameDelivery = (a: Delivery, b: Delivery) =>
+  a.model === b.model && a.effort === b.effort && a.perm === b.perm && !!a.fast === !!b.fast && !!a.ultracode === !!b.ultracode;
+export interface Live {
+  active?: Delivery;
+  ownSteps?: number;
+  run?: Run;
+  starting?: boolean;
+  halt?: Why;
+  jobs: Map<string, Run>;
+  /** 要停的活，和谁要停的。 */ stop: Map<string, Why>;
+  files: Set<string>;
+  /** 插进去了、它还没说读到的话。 */ unheard: string[];
+  /** 正在生成配音。 */ voice?: AbortController;
+}
+export interface RoutingNote {
+  who: string;
+  reused: boolean;
+  alternate?: string;
+  insteadOf?: string;
+  swaps: number;
+}
+export interface Plan {
+  perm?: Mode;
+  resume?: string;
+  direct?: boolean;
+  skillFiles?: string[];
+  job: Job;
+  s: Saved;
+  slot: Slot;
+  spare: Slot[];
+  look: boolean;
+  writes: string[];
+  started?: boolean;
+  /** 换过人的不再换回去。 */ tried: Set<string>;
+  /** 你选过等恢复：再断就接着等，不重复问。 */ asked?: boolean;
+  /** 应用中途退出前已经派出去的：重新开头时说一声。 */ again?: boolean;
+  /** 停着等额度时，从外面叫它换人。 */ move?: () => void;
+  /** 用户明确继续或应用恢复时，固定原成员和会话。 */ fixed?: boolean;
+}
+export type QuotaChoice = { do: "wait" | "move" | "stop"; said?: string };
+export type FailureChoice = "resume" | "move" | "stop";
+export const isDone = (j: Job) => j.state === "done";
+export function skillUpdate(old: Native["told"], next: ReturnType<typeof skillList>) {
+  if ((old?.skills ?? "") !== next.text) return next.text || "<skills>None enabled.</skills>";
+  if (old?.revision && next.revision && old.revision !== next.revision)
+    return "<skills>Catalog sources changed. Recheck relevant skills with read_skill before using them.</skills>";
+  return "";
+}
+export const bad = (m: string): never => {
+  throw new Error(m);
+};
+export type LooseSlot = Omit<Slot, "effort"> & { effort?: Effort; fast?: boolean; codexEffort?: Exclude<Effort, WorkerEffort> };
+export const looseSlot = (s: unknown): LooseSlot => s as LooseSlot;
+export const validEffort = (v: unknown): v is Effort => (CODEX_EFFORTS as readonly unknown[]).includes(v);
+export const slotEffort = (s: unknown): Effort | undefined => {
+  const x = looseSlot(s);
+  return x.codexEffort ?? x.effort;
+};
+
+/** 今天的只写几点，别的日子带上日期。 */
+export const when = (at: number) => {
+  const d = new Date(at),
+    hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return dayOf(at) === dayOf() ? hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
+};
+export const overlap = (a: string, b: string) => a === b || a === "" || b === "" || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+export class PoolState {
+  spread: ReturnType<typeof syncRules> = [];
+  readonly store: Store;
+  asks: Ask[] = [];
+  readonly waits = new Map<string, (r: Reply | undefined) => void>();
+  // 删除项目后，运行态随最后一个还在收尾的回调一起释放。
+  readonly live = new WeakMap<Saved, Live>();
+  /** 等人点头的配音：问题的 id → 要生成的几段。 */
+  readonly voices = new Map<string, Clip[]>();
+  readonly plans = new Map<string, Plan>();
+  readonly o: Required<Omit<PoolOpts, "reload">> & Pick<PoolOpts, "reload">;
+  readonly skills: Skills;
+  readonly scanner: Scanner;
+  readonly desktop?: Desktop;
+  /** 说完一轮刷新 Claude 桌面端；桌面端的登记在哪。 */
+  readonly reload?: Refresh;
+  readonly root: string;
+  closing = false;
+  /** 上次没做完、等着自动接上的。后台把上次剩下的进程清干净了才接（carryOn）。 */
+  parked?: (() => void)[];
+  readonly progress = new Map<string, Sync>();
+  readonly checkpoints = new Map<Saved, Promise<void>>();
+  readonly watching = new Map<Saved, Session>();
+  timer?: NodeJS.Timeout;
+  following = false;
+  spendTimer?: NodeJS.Timeout;
+  constructor(o: PoolOpts) {
+    this.o = { env: process.env, command: runCommand, log: () => undefined, stall: 8 * MIN, tick: 30000, ...o };
+    const { env, command } = this.o;
+    this.scanner = new Scanner(env, command, new Protocol(o.accounts), o.dir);
+    const home = env.HOME || os.homedir();
+    this.skills = new Skills(home, o.dir);
+    if (
+      env.SHARK_DESKTOP_AUTO === "1" ||
+      (env.SHARK_DESKTOP_AUTO !== "0" && !process.env.VITEST && o.dir === path.join(home, ".sharkpool"))
+    ) {
+      this.desktop = new Desktop(
+        env.SHARK_DESKTOP_ROOT || path.join(home, "Library/Application Support/Claude/claude-code-sessions"),
+        command,
+      );
+    }
+    // 真去点用户的 Claude 窗口：只在用户自己的数据目录下跑的那一份才做，测试和临时目录一律不做
+    this.reload =
+      o.reload ??
+      (env.SHARK_DESKTOP_AUTO !== "0" && !process.env.VITEST && o.dir === path.join(home, ".sharkpool")
+        ? new Refresh({ home, log: this.o.log })
+        : undefined);
+    void this.reload?.check?.().catch(() => undefined);
+    this.root = env.SHARK_DESKTOP_ROOT || path.join(home, "Library/Application Support/Claude/claude-code-sessions");
+    this.store = new Store(o.dir, o.push, this.o.log);
+    setLang(this.store.base.settings.lang);
+  }
+  get settings(): Settings {
+    return this.store.base.settings;
+  }
+}
+
+// 检查账号和刷新额度都只等六秒，提前返回要撤掉超时器。
+export async function waitForAccount(check: Promise<unknown>) {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      check,
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, 6000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function lively(ctx: PoolState, s: Saved): Live {
+  const current = ctx.live.get(s);
+  if (current) return current;
+  const live: Live = { jobs: new Map(), stop: new Map(), files: new Set(), unheard: [] };
+  ctx.live.set(s, live);
+  return live;
+}
+
+export function getSaved(ctx: PoolState, id: string | undefined): Saved {
+  return (id ? ctx.store.talks.get(id) : undefined) ?? bad(t("未找到该对话"));
+}

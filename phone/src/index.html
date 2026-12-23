@@ -2,13 +2,11 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta
-    name="viewport"
-    content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
-  />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-visual" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="theme-color" content="#08090b" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="theme-color" content="#050918" media="(prefers-color-scheme: dark)" />
+  <meta name="theme-color" content="#f3f5ff" media="(prefers-color-scheme: light)" />
   <meta name="apple-mobile-web-app-title" content="群游" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="apple-touch-icon" href="./icon-180.png" />
@@ -16,29 +14,15 @@
   <link rel="stylesheet" href="./phone.css" />
 </head>
 <body>
-  <div id="app" data-kb="false">
+  <div id="app" data-kb="false" data-side="false">
     <header id="topbar" hidden>
-      <div class="topbar-row">
-        <div class="topbar-info">
-          <span id="mac-name" class="mac-name"></span>
-          <span id="link-meta" class="link-meta"></span>
-        </div>
-        <div id="topbar-actions" class="topbar-actions">
-          <button id="btn-display" class="bar-btn" type="button" hidden>
-            <svg class="icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-              <rect x="2.5" y="3.5" width="15" height="10" rx="1" stroke="currentColor" stroke-width="1.5" />
-              <path d="M7 16.5H13M10 13.5V16.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" />
-            </svg>
-            <span id="display-label"></span>
-          </button>
-          <button id="btn-home" class="bar-btn" type="button" aria-haspopup="dialog" hidden></button>
-          <button id="btn-disconnect" class="bar-btn bar-btn-muted" type="button"></button>
-        </div>
-      </div>
-      <div id="display-picker" class="display-picker" hidden></div>
+      <button id="btn-mac" class="mac-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="mac-menu">
+        <span class="link-dot" aria-hidden="true"></span>
+        <span id="mac-name" class="mac-name"></span>
+        <svg class="chevron" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+        <span id="link-meta" class="link-meta"></span>
+      </button>
     </header>
-
-    <div id="perm-notice" class="perm-notice" role="status" hidden></div>
 
     <main id="stage" aria-label="Mac screen">
       <div id="surface">
@@ -47,79 +31,49 @@
         <canvas id="hold-canvas" hidden></canvas>
       </div>
       <div id="pointer" class="pointer" aria-hidden="true" hidden></div>
+      <button id="btn-zoom" class="zoom-pill" type="button" hidden></button>
       <div id="turn-hint" class="turn-hint" role="status"></div>
       <div id="drag-pill" class="drag-pill" hidden></div>
     </main>
 
-    <section id="ask-bar" class="ask-bar" aria-live="polite" hidden>
-      <div class="ask-body">
-        <div class="ask-head">
-          <span id="ask-tag" class="ask-tag"></span>
-          <span id="ask-who" class="ask-who"></span>
-          <span id="ask-project" class="ask-project" hidden></span>
-          <button type="button" id="ask-count" class="ask-count" hidden></button>
-          <button type="button" id="ask-fold" aria-controls="ask-detail ask-title ask-why" aria-expanded="false" hidden></button>
-        </div>
-        <div id="ask-title" class="ask-title"></div>
-        <div id="ask-detail" class="ask-detail" dir="auto" hidden></div>
-        <div id="ask-why" class="ask-why" hidden></div>
-      </div>
-      <div class="ask-actions">
-        <button id="btn-ask-allow" class="ask-btn ask-btn-allow" type="button"></button>
-        <button id="btn-ask-deny" class="ask-btn ask-btn-deny" type="button"></button>
-      </div>
+    <section id="pad" class="pad" hidden>
+      <div class="cells"><canvas id="pad-water" aria-hidden="true"></canvas></div>
+      <p id="pad-hint" class="pad-hint"></p>
     </section>
-
-    <section id="pad" class="pad" hidden><p id="pad-hint" class="pad-hint"></p></section>
     <div id="tap-fx" class="tap-fx" aria-hidden="true"></div>
 
-    <section id="status-layer" class="status-layer" aria-live="polite">
-      <div class="status-inner">
-        <div id="status-line" class="status-line" data-busy="true"></div>
-        <h1 id="status-title" class="status-title"></h1>
-        <p id="status-desc" class="status-desc"></p>
-        <form id="home-form" hidden>
-          <input id="home-code" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" aria-describedby="home-error" />
-          <button id="btn-home-connect" class="status-btn" type="submit"></button>
-          <p id="home-error" class="status-desc" role="alert" hidden></p>
-        </form>
-        <div class="status-actions">
-          <button id="btn-status-action" class="status-btn" type="button" hidden></button>
-        </div>
-      </div>
+    <div id="perm-notice" class="perm-notice" role="status" hidden></div>
+    <section id="ask-bar" class="ask-bar" aria-live="polite" hidden>
+      <button id="ask-peek" class="ask-peek" type="button"></button>
+      <div id="ask-track" class="ask-track" data-scroll></div>
     </section>
 
     <footer id="bottombar" class="bottombar" hidden>
-      <div id="rail-top" class="bottom-group">
-        <button id="btn-quality" class="dock-btn" type="button">
-          <svg class="icon" viewBox="0 0 20 20" fill="none" aria-hidden="true" stroke="currentColor" stroke-width="1.45" stroke-linecap="round">
-            <path d="M3 6h3m4 0h7M3 14h7m4 0h3"/><circle cx="8" cy="6" r="2"/><circle cx="12" cy="14" r="2"/>
-          </svg><span id="quality-label"></span>
-        </button>
-      </div>
-      <div class="bottom-group">
-        <button id="btn-zoom" class="dock-btn" type="button" hidden></button>
-        <button id="btn-progress" class="dock-btn" type="button" aria-expanded="false" aria-controls="progress-sheet">
-          <svg class="icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <path d="M3.5 5.5H16.5M3.5 10H16.5M3.5 14.5H16.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" />
-          </svg>
-          <span id="progress-label"></span>
-          <span id="progress-dot" class="progress-btn-dot" hidden aria-hidden="true"></span>
-          <span id="progress-count" class="progress-btn-count" hidden></span>
-        </button>
-        <button id="btn-kb" class="dock-btn dock-btn-primary" type="button">
-          <svg class="icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <rect x="2" y="4.5" width="16" height="11" rx="1" stroke="currentColor" stroke-width="1.5" />
-            <path d="M5 8H6.5M9.25 8H10.75M13.5 8H15M5 11.5H15" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" />
-          </svg>
-          <span id="kb-label"></span>
-        </button>
-      </div>
+      <button id="btn-more" class="dock-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="mac-menu">
+        <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="12" r="1.7" /><circle cx="12" cy="12" r="1.7" /><circle cx="18.5" cy="12" r="1.7" /></svg>
+        <span id="more-label"></span>
+      </button>
+      <button id="btn-display" class="dock-btn" type="button" hidden>
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="12" rx="2" /><path d="M8.5 20h7M12 16.5V20" /></svg>
+        <span id="display-label"></span>
+      </button>
+      <button id="btn-progress" class="dock-btn" type="button" aria-expanded="false" aria-haspopup="dialog" aria-controls="progress-sheet">
+        <span class="icon-wrap">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M9 6.5h11M9 12h11M9 17.5h11" /><path d="M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01" stroke-width="2.6" /></svg>
+          <span id="progress-count" class="dock-count" hidden></span>
+          <span id="progress-dot" class="dock-dot" hidden aria-hidden="true"></span>
+        </span>
+        <span id="progress-label"></span>
+      </button>
+      <button id="btn-kb" class="dock-btn" type="button">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="5.5" width="19" height="13" rx="2.4" /><path d="M6.5 9.8h.01M10.2 9.8h.01M13.8 9.8h.01M17.5 9.8h.01" stroke-width="2.2" /><path d="M7 14.5h10" /></svg>
+        <span id="kb-label"></span>
+      </button>
     </footer>
 
     <div id="keybar" class="keybar" hidden>
       <button id="btn-kb-hide" class="key-hide" type="button" data-action="hide-kb"></button>
-      <div class="key-strip">
+      <div class="key-strip" data-scroll>
         <button class="key-btn" type="button" data-key="Escape">Esc</button>
         <button class="key-btn" type="button" data-key="Tab">Tab</button>
         <span class="key-sep" aria-hidden="true"></span>
@@ -140,48 +94,66 @@
       </div>
     </div>
 
-    <div id="home-layer" class="sheet-layer" data-open="true" hidden>
-      <div id="home-backdrop" class="sheet-backdrop"></div>
-      <section class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="home-heading">
-        <div class="sheet-head">
-          <h2 id="home-heading" class="sheet-title"></h2>
-          <button id="btn-home-close" class="sheet-close-btn" type="button"></button>
+    <section id="status-layer" class="status-layer" aria-live="polite">
+      <div class="cells"><canvas id="status-water" aria-hidden="true"></canvas></div>
+      <div id="status-inner" class="status-inner" data-scroll>
+        <ol id="status-steps" class="status-steps" hidden><li></li><li></li><li></li></ol>
+        <h1 id="status-title" class="status-title"></h1>
+        <p id="status-desc" class="status-desc"></p>
+        <form id="home-form" hidden>
+          <input id="home-code" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" aria-describedby="home-error" />
+          <button id="btn-home-connect" class="big-btn" type="submit"></button>
+          <p id="home-error" class="status-desc" role="alert" hidden></p>
+        </form>
+        <ol id="rescan-steps" class="rescan-steps" hidden><li></li><li></li><li></li></ol>
+        <button id="btn-status-action" class="big-btn" type="button" hidden></button>
+      </div>
+    </section>
+
+    <div id="menu-layer" class="pop-layer" data-open="false" hidden>
+      <div id="menu-backdrop" class="pop-backdrop"></div>
+      <section id="mac-menu" class="pop-panel menu" role="dialog" aria-modal="true" tabindex="-1" data-scroll>
+        <div class="menu-head"><b id="menu-mac"></b><span id="menu-link"></span></div>
+        <div id="display-picker" class="menu-group" hidden></div>
+        <div class="menu-group">
+          <button id="btn-quality" class="menu-row" type="button"><span id="quality-name"></span><span id="quality-label" class="menu-value"></span></button>
+          <button id="btn-home" class="menu-row" type="button" aria-haspopup="dialog" hidden></button>
         </div>
-        <div class="home-body">
-          <ol id="home-steps">
-            <li><button id="btn-home-copy" class="status-btn" type="button" disabled></button></li>
-            <li id="home-share"></li>
-            <li id="home-open"></li>
-          </ol>
-          <p id="home-note"></p>
+        <div class="menu-group"><button id="btn-disconnect" class="menu-row menu-off" type="button"></button></div>
+      </section>
+    </div>
+
+    <div id="home-layer" class="pop-layer" data-open="false" hidden>
+      <div id="home-backdrop" class="pop-backdrop"></div>
+      <section id="home-panel" class="pop-panel pop-low" role="dialog" aria-modal="true" aria-labelledby="home-heading" tabindex="-1" data-scroll>
+        <div class="pop-head">
+          <h2 id="home-heading"></h2>
+          <button id="btn-home-close" class="text-btn" type="button"></button>
         </div>
+        <ol id="home-steps">
+          <li><button id="btn-home-copy" class="big-btn" type="button" disabled></button></li>
+          <li id="home-share"></li>
+          <li id="home-open"></li>
+        </ol>
+        <p id="home-note"></p>
       </section>
     </div>
 
     <div id="progress-layer" class="sheet-layer" data-open="false" hidden>
       <div id="progress-backdrop" class="sheet-backdrop"></div>
       <section id="progress-sheet" class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="progress-heading">
-        <div id="progress-drag-zone" class="sheet-drag-zone">
+        <div class="sheet-head">
           <div class="sheet-grabber" aria-hidden="true"></div>
-          <div id="progress-head-list" class="sheet-head">
-            <h2 id="progress-heading" class="sheet-title"></h2>
-            <span id="progress-summary" class="sheet-summary"></span>
-            <button id="btn-progress-close" class="sheet-close-btn" type="button"></button>
-          </div>
-          <div id="progress-head-detail" class="sheet-head sheet-head-detail" hidden>
-            <button id="btn-progress-back" class="sheet-back-btn" type="button">
-              <svg class="back-chevron" viewBox="0 0 12 20" fill="none" aria-hidden="true">
-                <path d="M8.5 4L2.5 10L8.5 16" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" />
-              </svg>
-              <span id="progress-back-label"></span>
-            </button>
-            <div id="progress-detail-title" class="sheet-detail-title"></div>
-            <button id="btn-progress-close-detail" class="sheet-close-btn" type="button"></button>
-          </div>
+          <button id="btn-progress-back" class="sheet-back" type="button" hidden>
+            <svg viewBox="0 0 12 20" fill="none" aria-hidden="true"><path d="M9 3.5 2.5 10 9 16.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+          </button>
+          <h2 id="progress-heading" class="sheet-title"></h2>
+          <span id="progress-summary" class="sheet-summary"></span>
+          <button id="btn-progress-close" class="text-btn" type="button"></button>
         </div>
-        <div id="progress-viewport" class="sheet-viewport">
-          <div id="progress-list-view" class="sheet-view"></div>
-          <div id="progress-detail-view" class="sheet-view" hidden></div>
+        <div class="sheet-body">
+          <div id="progress-list-view" class="sheet-view" data-scroll></div>
+          <div id="progress-detail-view" class="sheet-view sheet-detail" data-scroll hidden></div>
         </div>
       </section>
     </div>
@@ -195,7 +167,6 @@
       spellcheck="false"
       enterkeyhint="send"
       tabindex="-1"
-      aria-hidden="true"
     ></textarea>
   </div>
 

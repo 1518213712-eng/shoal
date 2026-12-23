@@ -50,6 +50,24 @@ export function drawOutline(box: HTMLElement, active: boolean) {
   if (!html) pane.hidden = true;
   else pane.scrollTop = 0;
 }
+// 屏外的消息没排过版，高度是估的：滚过去的路上它们才长成真高，落点会偏，到了再量几帧补上。
+let landing = 0;
+for (const k of ["wheel", "touchmove", "pointerdown", "keydown"]) addEventListener(k, () => { landing++; }, { capture: true, passive: true });
+/** 把一条消息停在离对话区顶上 ratio 的地方。用户一动手就不再跟他抢。 */
+export function landOn(el: HTMLElement, ratio: number, smooth = false) {
+  const chat = $("#chat"), mine = ++landing;
+  const off = () => el.getBoundingClientRect().top - chat.getBoundingClientRect().top - Math.max(18, chat.clientHeight * ratio);
+  const settle = (n: number) => {
+    if (mine !== landing || !el.isConnected || !n) return;
+    const d = off();
+    if (Math.abs(d) > 2) chat.scrollTop += d;
+    requestAnimationFrame(() => settle(n - 1));
+  };
+  if (!smooth) return settle(8);
+  const done = () => { clearTimeout(timer); chat.removeEventListener("scrollend", done); settle(8); }, timer = setTimeout(done, 900);
+  chat.addEventListener("scrollend", done);
+  chat.scrollBy({ top: off(), behavior: "smooth" });
+}
 export function wireOutline(beforeJump: () => void) {
   pane.addEventListener("click", e => {
     const target = (e.target as HTMLElement).closest<HTMLElement>("[data-jump]");
@@ -57,11 +75,9 @@ export function wireOutline(beforeJump: () => void) {
     const anchor = anchors.get(Number(target.dataset.jump));
     if (!anchor?.isConnected) return;
     beforeJump();
-    const chat = $("#chat");
-    const top = chat.scrollTop + anchor.getBoundingClientRect().top - chat.getBoundingClientRect().top;
     const calm = matchMedia("(prefers-reduced-motion:reduce)").matches;
-    const smooth = !calm && Math.abs(top-chat.scrollTop) < 2400;
-    chat.scrollTo({top:top - Math.max(18,chat.clientHeight*.13),behavior:smooth ? "smooth" : "instant"});
+    const smooth = !calm && Math.abs(anchor.getBoundingClientRect().top - $("#chat").getBoundingClientRect().top) < 2400;
+    landOn(anchor, .13, smooth);
     pane.querySelector("[aria-current]")?.removeAttribute("aria-current");
     target.setAttribute("aria-current","location");
     if (!calm) anchor.animate([{outline:"2px solid var(--lagoon)",outlineOffset:"3px"},{outline:"2px solid transparent",outlineOffset:"7px"}],{duration:1100,delay:smooth ? 250 : 0});

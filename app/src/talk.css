@@ -51,12 +51,12 @@
 .jm-top > i { display: inline-flex; flex: none; }
 .jm-top .logo { width: 20px; height: 20px; flex: none; }
 .jm-who { flex: none; font-size: 14px; font-weight: 500; color: var(--ink); white-space: nowrap; }
-.jm-sep { flex: none; font-size: 13px; color: var(--faint); margin: 0 -3px; }
-.jm-mod { flex: 0 1 auto; min-width: 0; font-size: 13px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.jm-sep { flex: none; font-size: 13px; color: var(--soft); margin: 0 -3px; }
+.jm-mod { flex: 0 1 auto; min-width: 0; font-size: 13px; color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .jm-title { flex: 1 1 80px; min-width: 0; font-size: 14px; color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-left: 4px; }
-.jm-st { margin-left: auto; flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--faint); white-space: nowrap; }
+.jm-st { margin-left: auto; flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--soft); white-space: nowrap; }
 .jm-st .ic { width: 14px; height: 14px; }
-.jm-st time { font: 12px var(--mono); font-variant-numeric: tabular-nums; color: var(--faint); }
+.jm-st time { font: 12px var(--mono); font-variant-numeric: tabular-nums; color: var(--soft); }
 .jm-work .spin { width: 10px; height: 10px; }
 .jm-cut.amber { color: var(--amber); }
 .jm-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--amber); }
@@ -114,11 +114,11 @@
 .streaming > :last-child:not(ul,ol,pre,.tbl,hr)::after, .streaming > :is(ul,ol):last-child > li:last-child::after, .streaming > pre:last-child code::after, .streaming > .tbl:last-child tbody tr:last-child > :last-child::after { content: ""; position: absolute; height: 1.1em; margin: .3em 0 0 2px; border-left: 1px solid; animation: breathing 1s steps(2) var(--phase) infinite; }
 .tailin { animation: stepfade .15s var(--silk); }
 
-/* 动效：仅用 transform 和 opacity */
+/* 动效：仅用 transform 和 opacity。入场只用 backwards：用 both 的话播完还各占一层，偶尔有一整行画不出来。 */
 .breathe { display: inline-flex; transform-origin: center; animation: breathe 1.6s var(--silk) var(--bp, 0ms) infinite; }
 #talk > .team:not(.kept) { animation: none; }
-#talk > .team:not(.kept) > .team-h { animation: itemin .18s var(--silk) both; }
-#talk > .team:not(.kept) button.jrow { animation: teamin .22s var(--silk) calc(var(--i, 0) * 40ms) both; }
+#talk > .team:not(.kept) > .team-h { animation: itemin .18s var(--silk) backwards; }
+#talk > .team:not(.kept) button.jrow { animation: teamin .22s var(--silk) calc(var(--i, 0) * 40ms) backwards; }
 
 @keyframes breathe { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .55; transform: scale(.92); } }
 @keyframes dotmarch { 0%, 45%, 100% { opacity: .22; } 20% { opacity: 1; } }
@@ -139,6 +139,6 @@
   #talk > :not(.kept),
   #talk > .team:not(.kept) > .team-h,
   #talk > .team:not(.kept) button.jrow,
-  .tailin { animation: stepfade .15s both !important; animation-delay: 0s !important; }
+  .tailin { animation: stepfade .15s backwards !important; animation-delay: 0s !important; }
   .stepflow li .spin { animation: none !important; }
 }

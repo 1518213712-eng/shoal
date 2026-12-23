@@ -52,9 +52,13 @@ const ALIAS: Record<string, string> = {
   grok: "xai",
   xai: "xai",
   moonshot: "kimi",
+  千问: "qwen",
+  智谱: "zhipu",
+  豆包: "doubao",
+  硅基流动: "siliconflow",
 };
 
-// 与桌面端深色主题一致：纯黑透明底图标在深色背景上反色显示
+// 纯黑透明底的图标，夜里要反色才看得见（style.css 里跟着深浅走）
 const INVERT_KEYS = new Set(["openai", "xai"]);
 
 export function resolveFace(face: string): FaceLook {
@@ -69,6 +73,12 @@ export function resolveFace(face: string): FaceLook {
     src,
     invert: INVERT_KEYS.has(mapped),
   };
+}
+
+/** 请求里只有名字，没有图标：认得出是哪家才配图标，认不出就不配，免得配错。 */
+export function knownFace(name: string): string | undefined {
+  const look = resolveFace(name.split(/[\s·（(]/)[0] ?? "");
+  return look.key === "api" ? undefined : look.key;
 }
 
 export function applyFaceIcon(img: HTMLImageElement, face: string): void {

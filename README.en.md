@@ -49,12 +49,21 @@ Coding through an API still needs a matching CLI. Depending on the protocol and 
 
 ## Getting started
 
-This is version 0.1.0. There is no installer yet, so you build it from source. You need:
+You need an account that can lead: a Claude Code, Codex, Antigravity or Grok subscription, or an API key. Providers charge for usage as usual.
+
+### Download
+
+1. Get the `.dmg` from [Releases](https://github.com/1518213712-eng/shoal/releases/latest). It needs an Apple silicon Mac with macOS 13 or later.
+2. Open it and drag 群游 (Shoal) into Applications.
+3. The app is not notarized by Apple, so macOS blocks it the first time. Double-click it once, close the message, then go to System Settings › Privacy & Security, scroll down and click Open Anyway.
+
+If you would rather not run an app that isn't notarized, build it yourself.
+
+### Build from source
 
 - macOS 13 or later. Shoal has only been used on Apple silicon so far; Intel Macs are untested.
 - Xcode Command Line Tools. Run `xcode-select --install` if you don't have them.
 - Node.js 22.15 or later.
-- An account that can lead: a Claude Code, Codex, Antigravity or Grok subscription, or an API key. Providers charge for usage as usual.
 
 ```sh
 git clone https://github.com/1518213712-eng/shoal.git
@@ -63,13 +72,15 @@ npm ci
 npm run dev
 ```
 
-The first run compiles two small native helpers and downloads Electron. Once the window opens:
+The first run compiles two small native helpers and downloads Electron.
+
+### Once it opens
 
 1. Sign in to a subscription or add an API key. Shoal helps you install a missing CLI.
 2. Choose a project folder the AIs may read and change.
 3. Review the roster and send your first task. If you want a safe one to try: “Find this project's test entry points and list the commands to run them. Don't change any files.”
 
-To install it as an app, package it once. Drawing the icon needs Python 3 and Pillow:
+If you built from source and want to install it as an app, package it once. Drawing the icon needs Python 3 and Pillow:
 
 ```sh
 python3 -m pip install pillow
@@ -120,7 +131,7 @@ Follow each provider's terms when you use a subscription. If you find a security
 
 ## Known limits
 
-- macOS only, with no installer yet.
+- macOS only. The installer is for Apple silicon and is not notarized by Apple. You may need to grant Screen Recording and Accessibility again after each update.
 - Some quota readings rely on interfaces or pages that providers have not formally published, and may stop working when those change.
 - The code still carries the earlier names `shark-pool` and 鲨鱼池.
 

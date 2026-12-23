@@ -49,12 +49,21 @@
 
 ## 怎么开始
 
-现在是 0.1.0，还没有能下载的安装包，要从源码编译。先准备：
+先准备一个能当总控的账号：Claude Code、Codex、Antigravity、Grok 任意一家的订阅，或者 API 密钥。费用由服务商收取。
+
+### 下载安装
+
+1. 到 [Releases](https://github.com/1518213712-eng/shoal/releases/latest) 下载 `.dmg`。需要 Apple 芯片的 Mac，macOS 13 或更新版本。
+2. 打开它，把「群游」拖进「Applications」。
+3. 安装包没有经过苹果公证，第一次打开会被系统拦下。先双击一次，关掉提示，再到「系统设置 › 隐私与安全性」最下面点「仍要打开」。
+
+介意未公证的安装包，可以自己从源码编译。
+
+### 从源码编译
 
 - macOS 13 或更新版本。目前只在 Apple 芯片的 Mac 上用过，Intel 机型没有验证。
 - Xcode 命令行工具，没装过就运行 `xcode-select --install`。
 - Node.js 22.15 或更新版本。
-- 一个能当总控的账号：Claude Code、Codex、Antigravity、Grok 任意一家的订阅，或者 API 密钥。费用由服务商收取。
 
 ```sh
 git clone https://github.com/1518213712-eng/shoal.git
@@ -63,13 +72,15 @@ npm ci
 npm run dev
 ```
 
-第一次运行会编译两个原生小助手，并下载 Electron。窗口打开后：
+第一次运行会编译两个原生小助手，并下载 Electron。
+
+### 打开以后
 
 1. 在「连接 AI」里登录订阅账号，或填入 API 密钥。缺命令行时按提示安装。
 2. 选一个允许 AI 读写的项目文件夹。
 3. 确认分工，发出第一项任务。没想好可以先试「找出这个项目的测试入口，列出运行命令，先别改文件」。
 
-想装成应用来用，再打一次包。画图标要用到 Python 3 和 Pillow：
+从源码编译的，想装成应用来用，再打一次包。画图标要用到 Python 3 和 Pillow：
 
 ```sh
 python3 -m pip install pillow
@@ -120,7 +131,7 @@ flowchart TB
 
 ## 已知限制
 
-- 只支持 macOS，还没有安装包。
+- 只支持 macOS。安装包只有 Apple 芯片版，没有经过苹果公证。每次更新后，「屏幕录制」和「辅助功能」权限可能要重新给一次。
 - 部分额度读取依赖厂商没有正式公开的接口或网页，对方改版后可能失效。
 - 代码里还留着旧名 `shark-pool` 和「鲨鱼池」。
 

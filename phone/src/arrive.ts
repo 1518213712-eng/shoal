@@ -1,11 +1,12 @@
+import { pool } from "./gen";
 // 连接那一屏：一条大点阵鲨鱼在水里来回游，连上了水往两边分开，露出电脑画面。
 import { NODES, type Fish } from "./fish";
 import { Loop, Tank } from "./tank";
 import { calm, mix, onTheme, theme } from "./theme";
 
-const PART_MS = 760;
+const PART_MS = pool.partMs;
 /** 露面不到这么久就连上了：直接淡掉，不演一遍分开，断一下网不该看一场戏。 */
-const SEEN_MS = 700;
+const SEEN_MS = pool.seenMs;
 
 export class Arrival {
   private readonly tank: Tank;
@@ -13,7 +14,7 @@ export class Arrival {
   private readonly fish: Fish = { spine: new Float32Array(NODES * 2), len: 34, kind: "classic", skin: [0, 0, 0], alpha: 1, beat: 0 };
   private t = 0;
   /** 游到 8 字的哪了。起点是一侧的弧顶：头朝外、身子是弯的，停着也好看。 */
-  private at = Math.PI * 0.2;
+  private at = Math.PI * pool.start;
   private pace = 0;
   private busy = false;
   private shown = false;
@@ -24,7 +25,7 @@ export class Arrival {
   private leave = 0;
 
   constructor(private readonly layer: HTMLElement, canvas: HTMLCanvasElement) {
-    this.tank = new Tank(canvas, { top: 0.36, low: 0.06, glow: 1.15 });
+    this.tank = new Tank(canvas, pool.opening);
     onTheme(() => { this.tank.rebake(); this.still(); });
     new ResizeObserver(() => this.still()).observe(layer);
   }
@@ -90,8 +91,8 @@ export class Arrival {
   /** 身子照着游过的那条线摆：从头往回量，一节一节放。 */
   private pose(): void {
     const { cols, rows } = this.tank, side = cols > rows, f = this.fish, p = f.spine;
-    f.len = Math.min(44, Math.max(28, (side ? rows : cols) * 0.46));
-    const cx = cols * (side ? 0.27 : 0.5), cy = rows * (side ? 0.5 : 0.34), a = Math.min(side ? cols * 0.17 : cols * 0.34, 46), b = Math.min(rows * 0.13, a * 0.42);
+    f.len = Math.min(pool.max, Math.max(pool.min, (side ? rows : cols) * pool.length));
+    const cx = cols * (side ? pool.center : 0.5), cy = rows * (side ? 0.5 : pool.wide), a = Math.min(side ? cols * pool.landscape : cols * pool.wide, 46), b = Math.min(rows * pool.high, a * 0.42);
     const x = (k: number) => cx + a * Math.sin(k), y = (k: number) => cy + b * Math.sin(k * 2), gap = f.len / (NODES - 1);
     let k = this.at, px = x(k), py = y(k);
     p[0] = px; p[1] = py;
@@ -150,8 +151,8 @@ export class Arrival {
       return 60;
     }
     this.pace += ((this.busy ? 1 : 0) - this.pace) * Math.min(1, dt * 1.6);
-    this.at += dt * 0.62 * this.pace;
-    this.fish.beat -= dt * 5.2 * this.pace;
+    this.at += dt * pool.pace * this.pace;
+    this.fish.beat -= dt * pool.beat * this.pace;
     this.pose();
     const p = this.fish.spine, tail = (NODES - 2) * 2;
     if (this.pace > 0.3) this.tank.drop(p[tail]!, p[tail + 1]!, 2.1, 0.05 * this.pace);

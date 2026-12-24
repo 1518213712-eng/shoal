@@ -1,3 +1,4 @@
+import { switchMac } from "../connect";
 import { t as tr } from "../../../product/i18n";
 import { esc, ic, $, finMark, mark, logo, brk, $$ } from "../bits";
 import { project, EFFORT, S, stateOf, board, runs, talk } from "../state";
@@ -108,7 +109,9 @@ export function drawSide() {
           .map((id) => `<i style="--who:${colorOf(id)}"></i>`)
           .join("")}</u>`
       : "";
-    const status = st === "done" && cutOf(t) ? brk() : mark(st),
+    const status = st === "work" && t.raw.quotaWait
+      ? `<em class="held" title="${esc(holdText(t.raw.quotaWait.until))}">${tr("等额度")}</em>`
+      : st === "done" && cutOf(t) ? brk() : mark(st),
       unseen = group.some((x) => unread(x.raw) && !cutOf(x));
     const info = open
       ? `<small title="${esc(nameOfModel(t.boss, t.model) + " · " + EFFORT(t.effort))}">` +
@@ -228,7 +231,7 @@ export function drawSide() {
     ` data-act="theme" aria-label="${S.night ? tr("切换为浅色") : tr("切换为深色")}" title="` +
     `${S.night ? tr("切换为浅色") : tr("切换为深色")}">${ic(S.night ? "sun" : "moon")}` +
     `</button><button class="ib" type="button" data-act="find" aria-label="${tr("搜索项目与对话")}"` +
-    ` title="⌘K">${ic("search")}</button></header>
+    ` title="⌘K">${ic("search")}</button></header>${switchMac()}
     ${
       A.asks.length
         ? `<button type="button" class="pending" data-act="pending"><em class="wait">` +
@@ -268,7 +271,7 @@ export function drawSide() {
         [
           ["table", tr("分工表"), "split"],
           ["skills", tr("技能"), "skills"],
-          ["pair", tr("手机"), "phone"],
+          ["pair", tr("连接"), "phone"],
           ["settings", tr("设置"), "gear"],
         ] as const
       )

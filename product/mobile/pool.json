@@ -1,0 +1,8 @@
+{
+  "pitch": 5, "idleMs": 20000, "capacity": 9, "shy": 22,
+  "pad": {"top": 0.3, "low": 0.1, "glow": 1},
+  "opening": {"top": 0.36, "low": 0.06, "glow": 1.15},
+  "partMs": 760, "seenMs": 700, "beat": 5.2, "pace": 0.62,
+  "start": 0.2, "length": 0.46, "min": 28, "max": 44,
+  "wide": 0.34, "high": 0.13, "landscape": 0.17, "center": 0.27
+}

@@ -1,0 +1,6 @@
+CFBundleDisplayName = "Shoal";
+CFBundleName = "Shoal";
+NSCameraUsageDescription = "The camera reads the QR code on your Mac to connect. Nothing is recorded.";
+NSLocalNetworkUsageDescription = "Shoal uses the local network to reach your Mac directly when both are on the same Wi‑Fi.";
+NSFaceIDUsageDescription = "Face ID keeps other people from controlling your Mac with this phone.";
+NSPhotoLibraryAddUsageDescription = "Save the photo you chose from your Mac.";

@@ -303,7 +303,7 @@ const todoItems = (p: Project) => {
     { id: "connect", label: tr("连接 AI"), done: connected },
     { id: "project", label: tr("创建项目"), done: !!p.id },
     { id: "task", label: tr("发送第一项任务"), done: A.talks.length > 0 || p.talks.length > 0 },
-    { id: "phone", label: tr("连接手机（可选）"), done: A.remote.stage === "live", optional: true },
+    { id: "phone", label: tr("连接手机或 Mac（可选）"), done: A.remote.stage === "live", optional: true },
   ];
 };
 const todoHtml = (p: Project) => {

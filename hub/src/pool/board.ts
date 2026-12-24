@@ -1,5 +1,5 @@
 import type { Ask, Item, Job, Member, Project, Talk, Verb, Why } from "../../../product/contract";
-import { t } from "../../../shared/i18n";
+import { t } from "../../../product/i18n";
 import type { PhoneDetail, PhoneJob, PhoneState, PhoneTalk } from "../../../shared/remote";
 
 interface Source {
@@ -41,8 +41,8 @@ function summary(o: Source, k: Talk, project: string, items: Item[]) {
   const boss = o.member(k.boss);
   const asks = o.asks.filter(a => a.talk === k.id);
   const waiting = new Set(asks.map(a => a.job));
-  const jobState = (j: Job): PhoneState => waiting.has(j.id) ? "ask" : j.state === "work" ? "work" : j.cut ? "cut" : "done";
-  const busy = (j: Job) => j.state === "work" || waiting.has(j.id);
+  const jobState = (j: Job): PhoneState => waiting.has(j.id) ? "ask" : j.state !== "done" ? "work" : j.cut ? "cut" : "done";
+  const busy = (j: Job) => j.state !== "done" || waiting.has(j.id);
   const jobs = [...k.jobs].sort((a, b) => Number(busy(b)) - Number(busy(a)) || b.from - a.from);
   const job = (j: Job): PhoneJob => {
     const m = o.member(j.who);
@@ -56,7 +56,7 @@ function summary(o: Source, k: Talk, project: string, items: Item[]) {
     id: k.id, title: k.title, project, boss: boss?.name ?? k.boss, face: face(boss),
     model: boss?.models.find(m => m.id === k.model)?.name ?? k.model,
     state, since: state === "work" ? k.rounds.at(-1)?.from ?? k.touched : k.touched,
-    now: state === "ask" ? clip(asks[0].title, 80) : state === "work" ? doing(last, jobs) : why ? t(reasons[why]) : undefined,
+    now: state === "ask" ? clip(asks[0].title, 80) : state === "work" ? k.quotaWait ? t("等待额度恢复") : doing(last, jobs) : why ? t(reasons[why]) : undefined,
     jobs: jobs.slice(0, 4).map(job), more: jobs.length > 4 ? jobs.length - 4 : undefined,
     end: k.end && clip(k.end, 140),
   };

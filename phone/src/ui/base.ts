@@ -1,0 +1,174 @@
+import { createFaceIcon } from "../icons";
+import { tokens, ui, icons } from "../gen";
+import { calm } from "../theme";
+import { buzz, dropLayer, pushLayer } from "../feel";
+import type { Lang } from "../text";
+export type Word = keyof typeof ui;
+export let lang: Lang = "zh";
+export function language(value: Lang) { lang = value; }
+/** 填数和单复数的写法跟桌面词典一样：{n}、{n:file|files}。 */
+export const t = (key: Word, put: Record<string, string | number> = {}) => (lang === "zh" ? key as string : ui[key])
+  .replace(/\{(\w+)(?::([^|}]*)\|([^}]*))?\}/g, (all, k: string, one?: string, many?: string) => !(k in put) ? all : put[k] + (one === undefined ? "" : " " + (String(put[k]) === "1" ? one : many)));
+export const by = (id: string) => document.getElementById(id)!;
+export const face = (name: string) => createFaceIcon(name, "ai-icon");
+export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", ...children: (Node | string)[]) {
+  const node = document.createElement(tag);
+  node.className = cls;
+  node.append(...children);
+  return node;
+}
+export const row = (...children: (Node | string)[]) => el("div", "line", ...children);
+export const small = (text: string) => el("small", "sub", text);
+export const group = (word: Word) => el("h3", "section-name", t(word));
+export function button(label: string, fn: () => void, cls = "action", ...kids: (Node | string)[]) {
+  const b = el("button", cls, ...(kids.length ? kids : [label]));
+  b.type = "button";
+  b.setAttribute("aria-label", label);
+  b.onclick = fn;
+  return b;
+}
+const alias = { mac:"display", back:"left", send:"up", restart:"refresh", steps:"bars" } as const;
+export type Glyph = keyof typeof icons | keyof typeof alias;
+export function icon(key: Glyph) {
+  const i = el("i", "glyph");
+  const name = key in alias ? alias[key as keyof typeof alias] : key as keyof typeof icons;
+  i.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' + icons[name] + '"/></svg>';
+  return i;
+}
+export const fin = () => el("i", "fin-mark");
+export const tool = (label: Word, key: Glyph, fn: () => void) => button(t(label), fn, "tool", icon(key));
+/** 整块带底的按钮：图标在左，字在右。 */
+export const tile = (label: Word, key: Glyph, fn: () => void) => button(t(label), fn, "tile", icon(key), el("span", "", t(label)));
+export const option = (label: Word, key: Glyph, fn: () => void) => button(t(label), fn, "choice", icon(key), t(label));
+let timer = 0;
+export function toast(message: string) {
+  const n = by("notice");
+  (layer().hidden ? by("app") : layer()).append(n);
+  n.textContent = message;
+  n.hidden = false;
+  clearTimeout(timer);
+  timer = window.setTimeout(() => n.hidden = true, 2000);
+}
+export const layer = () => by("pocket-layer") as HTMLDialogElement;
+let opener: HTMLElement | null = null;
+export function close() {
+  const d = layer();
+  if (d.hidden)
+    return;
+  delete document.body.dataset.cover;
+  clearSlide();
+  d.hidden = true;
+  d.close?.();
+  dropLayer(close);
+  by("app").append(by("notice"));
+  d.replaceChildren();
+  opener?.focus({ preventScroll: true });
+  opener = null;
+  document.dispatchEvent(new Event("cover"));
+}
+export function panel(title: string, back?: () => void, menu = false) {
+  const d = layer(), start = d.hidden;
+  document.body.dataset.cover = menu ? "menu" : "page";
+  d.className = menu ? "pane flyout" : "page";
+  if (start) {
+    opener = document.activeElement as HTMLElement;
+    d.hidden = false;
+    d.showModal?.();
+    pushLayer(close);
+    document.dispatchEvent(new Event("cover"));
+  }
+  const body = el("div", "panel-content");
+  body.dataset.scroll = "";
+  const head = el("header", "panel-head", el("h2", "", title), menu ? button(t("关闭"), close, "tool shut") : button(t("完成"), close, "tool done"));
+  if (back)
+    head.prepend(tool("返回", "back", back));
+  d.setAttribute("aria-label", title);
+  by("app").append(by("notice"));
+  d.replaceChildren(head, body);
+  d.oncancel = e => { e.preventDefault(); close(); };
+  d.onclick = e => { if (e.target === d && menu && !document.elementFromPoint(e.clientX,e.clientY)?.closest(".panel-content,.panel-head"))
+    close(); };
+  d.onpointermove = menu ? slide : null;
+  d.onpointerdown = menu ? slide : null;
+  d.onpointercancel = d.onpointerup = clearSlide;
+  // 长按打开的菜单，按下那一下不在它身上
+  grip = { y: Infinity, free: false };
+  if(menu) requestAnimationFrame(()=>{
+    if(body.isConnected) body.classList.toggle("slide-rows",body.scrollHeight<=body.clientHeight);
+  });
+  d.tabIndex = -1;
+  d.focus({ preventScroll: true });
+  if (start && menu) d.style.transformOrigin = "bottom left";
+  if (start)
+    d.animate([{ opacity: 0, transform: calm() ? "none" : menu ? "scale(.88)" : "translateY(20px)" }, { opacity: 1, transform: "none" }], { duration: tokens.fade });
+  return body;
+}
+
+let sliding: HTMLElement | null = null, grip = { y: 0, free: false };
+function clearSlide() {
+  sliding?.classList.remove("sliding");
+  sliding = null;
+}
+function slide(e: PointerEvent) {
+  if (!e.buttons) return;
+  // 菜单没有关闭按钮：在标题或外面往下划，或者从一行一直拖出底边，都算收起
+  const panel = layer().classList.contains("flyout") && !layer().hidden ? layer() : undefined;
+  if (e.type === "pointerdown") grip = { y: e.clientY, free: !(e.target as Element).closest(".panel-content") };
+  else if (panel && e.clientY - grip.y > 44 && (grip.free || e.clientY > panel.getBoundingClientRect().bottom + 12)) return close();
+  // 从标题往下划会路过第一行，不能顺手选中它
+  if (panel && grip.free) return;
+  const next = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>(".flyout .choice,.menu-row") ?? null;
+  if (next === sliding) return;
+  const old=sliding?.getBoundingClientRect();
+  clearSlide();
+  if (next) {
+    sliding = next;
+    next.classList.add("sliding");
+    if(old && !calm()){
+      const offset=old.top-next.getBoundingClientRect().top;
+      next.animate([{backgroundPositionY:offset+"px"},{backgroundPositionY:"0px"}],{duration:130,easing:"ease-out"});
+    }
+    buzz(6);
+  }
+}
+export function menu(title: string, back?: () => void) { return panel(title, back, true); }
+/** 长按弹出菜单以后松手，浏览器还会补一次点击，落在菜单外面就把它关了。从手指底下一路滑到某一行的那次是自己点的，不拦。 */
+function released(done: () => void) {
+  const block = (e: Event) => { if (e.isTrusted) { e.preventDefault(); e.stopImmediatePropagation(); } };
+  const end = () => { for (const type of ["pointerup", "pointercancel"]) document.removeEventListener(type, end, true); setTimeout(() => { document.removeEventListener("click", block, true); done(); }, 60); };
+  document.addEventListener("click", block, true);
+  for (const type of ["pointerup", "pointercancel"]) document.addEventListener(type, end, true);
+}
+export function holdMenu(node: HTMLElement, show: () => void, swipe = false) {
+  let timer = 0, x = 0, y = 0, fired = false;
+  const cancel = () => { clearTimeout(timer); timer = 0; };
+  node.oncontextmenu = e => { e.preventDefault(); if (!fired) open(); };
+  const open = () => { cancel(); fired = true; buzz(8); show(); };
+  node.onpointerdown = e => {
+    if (!e.isPrimary) return;
+    x = e.clientX; y = e.clientY; fired = false;
+    timer = window.setTimeout(() => { open(); released(() => fired = false); }, 460);
+  };
+  node.onpointermove = e => {
+    if (!e.buttons || fired) return;
+    if (Math.abs(e.clientY - y) > 9) { cancel(); return; }
+    if (swipe && e.clientX < x - 46) open();
+    else if (Math.abs(e.clientX - x) > 9) cancel();
+  };
+  node.onpointerup = node.onpointercancel = node.onpointerleave = cancel;
+  node.addEventListener("click", e => { if (fired) { e.preventDefault(); e.stopImmediatePropagation(); fired = false; } }, true);
+}
+export function bindMenus() {
+  const mac = by("mac-menu");
+  mac.onpointerdown = mac.onpointermove = slide;
+  mac.onpointercancel = mac.onpointerup = clearSlide;
+  document.addEventListener("pointerup", e => {
+    const target = sliding;
+    if (!target || target.contains(e.target as Node)) return;
+    clearSlide();
+    const block = (ev: Event) => { ev.stopImmediatePropagation(); ev.preventDefault(); };
+    target.click();
+    document.addEventListener("click", block, { capture:true, once:true });
+    setTimeout(() => document.removeEventListener("click", block, true), 300);
+  }, true);
+}

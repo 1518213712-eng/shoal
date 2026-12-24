@@ -398,6 +398,127 @@ describe("派活", () => {
   });
   const out = async (n = 1) => { turns[n]!.finish({ ok: false, why: "quota", error: "用完了" }); await wait(10); };
   const pick = (title: string) => pool.answer({ id: pool.asks[0]!.id, do: "choose", picks: [title] });
+  describe("额度自动续跑", () => {
+    const jump = async (ms: number) => { vi.setSystemTime(Date.now() + ms); await wait(35); };
+    const windowAt = (m: Member, reset?: number, left = 0) => {
+      m.wins = [{ name: "5h", left, reset }];
+      m.quota = { via: "cli", at: Date.now() };
+    };
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      tick = 10; pool.shut(); pool = make();
+    });
+    afterEach(() => { delete accounts.fresh; vi.useRealTimers(); });
+    it.each(["总控", "子任务"])("%s 睡过恢复点，旧读数不能开工，新读数仍为零等到下次，再断也不猛试", async role => {
+      const worker = role === "子任务", n = worker ? 1 : 0, m = members[n]!;
+      const { k } = worker ? await open([job("甲")]) : { k: tell(project(), "继续") };
+      await wait(10);
+      if (worker) await turns[0]!.say("派了");
+      await turns[n]!.say("开头", false);
+      windowAt(m, Date.now() + 12000);
+      const fresh = vi.fn(async () => {});
+      accounts.fresh = fresh;
+      await out(n);
+      expect(talkOf(k).state).not.toBe("done");
+      if (worker) pick("等额度恢复后继续");
+      fresh.mockClear();
+      delete left[m.id];
+      await jump(9000);
+      expect(turns).toHaveLength(n + 1);
+      m.wins![0]!.guess = true; m.wins![0]!.left = 100;
+      await jump(60000);
+      expect(fresh).toHaveBeenCalledTimes(1);
+      expect(turns).toHaveLength(n + 1);
+      fresh.mockImplementation(async () => windowAt(m, Date.now() + 600000));
+      await jump(60000);
+      fresh.mockImplementation(async () => { delete left[m.id]; windowAt(m, Date.now() + 3600000, 80); });
+      await jump(590000); expect(turns).toHaveLength(n + 1);
+      await jump(11000); expect(turns[n+1]?.o.session).toBe("native-" + (n+1));
+      await out(n+1); delete left[m.id];
+      await jump(60000); expect(turns).toHaveLength(n + 2);
+      await jump(1800000); expect(turns).toHaveLength(n + 3);
+    });
+    it("总控未知时间，重启后保留半小时期限和积压的交回，只接一次", async () => {
+      const { k } = await open([job("甲")]);
+      await turns[0]!.say("开头", false); await out(0);
+      await turns[1]!.say("交回甲");
+      await jump(900000); pool.shut(false); pool = make(); pool.carryOn();
+      // 重启微任务会恢复 spent，模拟到点查询拿到的新读数。
+      const deadline = talkOf(k).quotaWait!.retry!;
+      accounts.fresh = async () => { if (Date.now() >= deadline) delete left.claude; };
+      await jump(899999); expect(turns).toHaveLength(2);
+      await jump(1); await vi.waitFor(() => expect(turns[2]?.o.session).toBe("native-1"));
+      delete accounts.fresh;
+      expect(turns[2]?.o.prompt).toContain("交回甲");
+      await turns[2]!.say("完成"); await jump(3600000); expect(turns).toHaveLength(3);
+      expect(talkOf(k).state).toBe("done");
+    });
+    it.each(["停止","不等了","新消息","手动","删除","移除","停用"])("总控等待期间%s，旧等待失效", async how => {
+      const p = project(), k = tell(p, "继续"); await wait(5); await out(0);
+      expect(talkOf(k).state).toBe("work");
+      if (how === "停止") pool.stop(k);
+      if (how === "不等了") pool.stop(k, true);
+      if (how === "删除") pool.setTalk({ id:k, gone:"deleted" });
+      if (how === "移除") members.shift();
+      if (how === "停用") members[0]!.state = "off";
+      if (how === "新消息") tell(p,"补充", {to:"same",talk:k});
+      if (how === "手动") pool.resume(k);
+      await wait(20);
+      if (["新消息","手动"].includes(how)) await turns[1]!.say("好");
+      delete left.claude;
+      await jump(3600000);
+      expect(turns).toHaveLength(["新消息","手动"].includes(how) ? 2 : 1);
+      expect(talkOf(k).state).toBe("done");
+      if (how === "不等了") {
+        pool.shut(false); pool = make(); pool.carryOn(); await wait(20);
+        expect(turns).toHaveLength(1); pool.resume(k); await wait(10); expect(turns).toHaveLength(2);
+      }
+    });
+    it("总控登录中断，重启后即使账号就绪也等人点", async () => {
+      const k = tell(project(), "继续"); await wait(10);
+      turns[0]!.finish({ ok:false, why:"login" }); await wait(10);
+      pool.shut(false); pool = make(); pool.carryOn();
+      await jump(3600000);
+      expect(talkOf(k).state).toBe("done"); expect(turns).toHaveLength(1);
+    });
+    it("同账号九个总控到点按全局八个名额接，空出一个再接下一个", async () => {
+      const p = project();
+      for (let i = 0; i < 9; i++) tell(p, "继续");
+      await vi.waitFor(() => expect(turns).toHaveLength(9));
+      for (const turn of turns) turn.finish({ ok:false, why:"quota" });
+      await wait(30); delete left.claude;
+      await jump(1800000);
+      expect(turns.filter(x => x.live)).toHaveLength(8);
+      await turns[9]!.say("好"); await wait(30);
+      expect(turns).toHaveLength(18);
+    });
+    it.each(["lead", "job"])("%s 到点查询中叫停，迟到的新读数不再续跑", async role => {
+      const n = role === "lead" ? 0 : 1;
+      const { k } = n ? await open([job("甲")]) : { k: tell(project(), "继续") };
+      await wait(10);
+      if (n) await turns[0]!.say("派了");
+      await out(n);
+      let resolve!: () => void;
+      accounts.fresh = () => new Promise<void>(r => { resolve = r; });
+      await jump(1800001);
+      if (n) pool.stopJob(k, talkOf(k).jobs[0]!.id);
+      else pool.stop(k);
+      delete left[members[n]!.id]; resolve();
+      await jump(1800001); expect(turns).toHaveLength(n+1);
+    });
+    it("自建成员用原账号查询，暂时未就绪或查询失败继续等", async () => {
+      members.push(member("own", { kind:"agent", harness:"claude", agent:{ of:"claude", model:"claude-1", effort:"medium", call:true, job:"检查" } }));
+      tell(project(), "继续", { boss:"own",model:"own-1" }); await wait(5);
+      const m = members[0]!; windowAt(m, Date.now()+5000); await out(0);
+      delete left.own; m.state = "login";
+      const fresh = vi.fn(async (_ids: string[]): Promise<void> => { throw Error(); });
+      accounts.fresh = fresh;
+      await jump(6000); expect(turns).toHaveLength(1);
+      m.state = "ready"; await jump(60000); expect(turns).toHaveLength(1);
+      fresh.mockImplementation(async () => windowAt(m, Date.now()+50000, 80));
+      await jump(60000); expect(fresh.mock.calls.at(-1)?.[0]).toEqual(["claude"]); expect(turns).toHaveLength(2);
+    });
+  });
   it("额度用完：先问，选改派才换备选，带上技能和前面改过的文件", async () => {
     addSkill("write", "说明"); const shared = publicSkill("write");
     const { k } = await open([job("甲", { writes: ["a"], skills: ["write"] })]); await turns[0]!.say("派了");
@@ -410,18 +531,28 @@ describe("派活", () => {
     await turns[2]!.say("接着做完了"); await wait(5); expect(turns[3]!.o.prompt).toContain("接着做完了");
     expect(items(k).some((x) => x.t === "note" && x.note.k === "swap")).toBe(true);
   });
+  const recovered = async (ms = 1800000) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + ms + 100);
+      members[1]!.wins = [{ name: "5h", left: 80 }];
+      members[1]!.quota = { via:"cli", at: Date.now() };
+      delete left.codex;
+      await vi.waitFor(() => expect(turns.at(-1)?.live).toBe(true), { interval: 10 });
+    } finally { vi.useRealTimers(); }
+  };
   it("选了等：恢复后同一位接着同一段做；再断不重复问；没选的也照样接着做", async () => {
     tick = 10; pool.shut(); pool = make();
     const { k } = await open([job("甲")]); await turns[0]!.say("派了"); turns[1]!.o.on.session("native-2"); await out();
     members[1]!.wins = [{ name: "5h", left: 0, reset: Date.now() + 3600000 }]; await wait(30);
     expect(talkOf(k).jobs[0]!.hold!.until).toBeGreaterThan(Date.now());
     pick("等额度恢复后继续"); await wait(30); expect(turns).toHaveLength(2); expect(talkOf(k).state).toBe("work"); expect(pool.busy()).toBe(0);
-    delete members[1]!.wins; delete left.codex; await wait(30);
+    await recovered(3600000);
     expect(turns[2]!.o.session).toBe("native-2"); expect(turns[2]!.o.prompt).toContain("interrupted"); expect(talkOf(k).jobs[0]!.hold).toBeUndefined();
-    await out(2); expect(pool.asks).toHaveLength(0); delete left.codex; await wait(30); expect(turns).toHaveLength(4);
+    await out(2); expect(pool.asks).toHaveLength(0); await recovered(); expect(turns).toHaveLength(4);
     await turns[3]!.say("做完了"); await wait(5); expect(turns[4]!.o.prompt).toContain("做完了"); await turns[4]!.say("好");
     tell(talkOf(k).project, "再来", { to: "same", talk: k }); await wait(5); await turns[5]!.call("dispatch", { jobs: [job("乙")] }); await turns[5]!.say("派了"); await out(6);
-    expect(pool.asks).toHaveLength(1); delete left.codex; await wait(30); expect(turns).toHaveLength(8); expect(pool.asks).toHaveLength(0);
+    expect(pool.asks).toHaveLength(1); await recovered(); expect(turns).toHaveLength(8); expect(pool.asks).toHaveLength(0);
   });
   it("等的时候别的活照常交回，总控知道哪件停着；随时能改派", async () => {
     const { k } = await open([job("甲"), { lane: "review", title: "看", task: "look", who: "grok" }]); await turns[0]!.say("派了"); await out();
@@ -462,7 +593,7 @@ describe("派活", () => {
     pool.shut(); turns = []; pool = make(); await wait(30);
     expect(talkOf(k).state).toBe("work"); expect(talkOf(k).jobs[0]!.cut).toBeUndefined(); expect(pool.asks).toHaveLength(0); expect(items(k).some((x) => x.t === "cut")).toBe(false);
     expect(talkOf(k).jobs[0]!.skills).toEqual(["write"]);
-    delete left.codex; await wait(30); expect(turns[0]!.o.prompt).toContain(shared); expect(turns[0]!.o.session).toBe("native-2"); await turns[0]!.say("做完了"); await wait(5); expect(turns[1]!.o.prompt).toContain("做完了");
+    await recovered(); expect(turns[0]!.o.prompt).toContain(shared); expect(turns[0]!.o.session).toBe("native-2"); await turns[0]!.say("做完了"); await wait(5); expect(turns[1]!.o.prompt).toContain("做完了");
   });
   it("闷着不报错、官方额度已见底：也算额度用完；额度还有的不动它", async () => {
     stall = 400; pool.shut(); pool = make(); await open([job("甲")]); await turns[0]!.say("派了"); await wait(180); expect(turns[1]!.stopped).toBe(false);
@@ -495,7 +626,7 @@ describe("派活", () => {
     const { k, run } = await runningAtZero(); await runningQuestion(); pick("等额度恢复后继续");
     await vi.waitFor(() => expect(talkOf(k).jobs[0]!.hold?.until).toBeGreaterThan(Date.now()));
     expect(run.stopped).toBe(true); expect(spent).toEqual(["codex"]); expect(pool.asks).toHaveLength(0);
-    delete members[1]!.wins; delete left.codex;
+    await recovered(talkOf(k).jobs[0]!.hold!.until! - Date.now());
     await vi.waitFor(() => expect(turns[2]?.o.session).toBe("native-2"));
     await out(2); expect(pool.asks).toHaveLength(0);
   });
@@ -560,7 +691,7 @@ describe("断了和接上", () => {
   });
   it.each<Why>(["quota", "net", "login"])("总控自己断了（%s）：停在这里，活做完也不去撞", async (why) => {
     const { k } = await go(); turns[0]!.o.on.text("派"); turns[0]!.finish({ ok: false, why, error: "断了" }); await wait(5);
-    await turns[1]!.say("甲好了"); await wait(5); expect(turns).toHaveLength(2); expect(talkOf(k).state).toBe("done");
+    await turns[1]!.say("甲好了"); await wait(5); expect(turns).toHaveLength(2); expect(talkOf(k).state).toBe(why === "quota" ? "work" : "done");
     pool.resume(k); await wait(5); expect(turns[2]!.o.prompt).toContain("甲好了");
   });
   it("还没开口就断了：原话留着，接着做时重新送", async () => {

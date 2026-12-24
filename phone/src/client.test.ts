@@ -93,3 +93,59 @@ it("选择题带着选项发出去；没选、或者题目不给选项的不发"
   client.answerAsk("q", true, ["上面"]); client.answerAsk("run", true);
   expect(sent).toEqual([{ t: "answer", id: "q", ok: true, picks: ["下面"] }, { t: "answer", id: "run", ok: true }]);
 });
+
+it("旧电脑保留原消息，新电脑按通道分流，转中继后坐标和序号延续", () => {
+  vi.stubGlobal("localStorage",storage());
+  vi.stubGlobal("sessionStorage",storage());
+  vi.stubGlobal("location",{hash:""});
+  vi.stubGlobal("document",{addEventListener:vi.fn()});
+  vi.stubGlobal("window",{addEventListener:vi.fn()});
+  const client = new RemoteClient({onState:vi.fn(),onStream:vi.fn(),onJpeg:vi.fn()});
+  const recv = (m:unknown)=>(client as unknown as {handleMacMsg(m:unknown):void}).handleMacMsg(m);
+  const direct: unknown[]=[], moves: unknown[]=[], relay: unknown[]=[];
+  const lane=(out:unknown[])=>({readyState:"open",send:(s:string)=>out.push(JSON.parse(s))});
+  Object.assign(client,{motion:lane(moves),dc:lane(direct),startPing:vi.fn(),armRelayFallback:vi.fn(),sendJson:(msg:unknown)=>relay.push(msg)});
+  const ok = {t:"ok",token:"dummy",display:"2",displays:[{id:"2",w:1440,h:900}],ice:[]};
+  const look = {t:"look",display:"2",link:"direct",w:2880,h:1800};
+  recv(ok); recv(look);
+  client.sendInput({k:"move",dx:.25,dy:0});
+  client.sendInput({k:"click",b:"left"});
+  expect(direct.splice(0)).toEqual([{k:"move",dx:.25,dy:0},{k:"click",b:"left"}]);
+  recv({...ok,can:["point"]});
+  expect(client.snapshot().quality).toBe("auto");
+  recv({...look,epoch:3,local:true});
+  client.sendInput({k:"move",dx:.6,dy:0});
+  client.sendInput({k:"click",b:"left"});
+  client.sendInput({k:"key",key:"Tab"});
+  client.sendInput({k:"text",s:"字"});
+  expect(moves).toEqual([{k:"point",seq:1,epoch:3,x:1439/1440,y:.5,after:0}]);
+  expect(direct).toMatchObject([{k:"click",x:1439/1440,seq:2},{k:"key"},{k:"text"}]);
+  recv({...look,link:"relay",epoch:3,local:true});
+  client.sendInput({k:"to",x:.2,y:.4});
+  expect(relay.at(-1)).toMatchObject({t:"input",e:{k:"point",x:.2,y:.4,seq:3,epoch:3,after:2}});
+  recv(ok);
+});
+
+it("编号逐次递增，乱序按编号返回，超时与断线清空等待", async()=>{
+ vi.useFakeTimers();
+ try{
+ vi.stubGlobal("window",{addEventListener:vi.fn(),setTimeout});
+ vi.stubGlobal("location",{hash:""});vi.stubGlobal("document",{addEventListener:vi.fn()});
+ const client=new RemoteClient({onState(){},onStream(){},onJpeg(){}});
+ const sent:number[]=[];
+ Object.assign(client,{snap:{...client.snapshot(),phase:"live"},connected:()=>true,sendJson:(m:{n:number})=>sent.push(m.n)});
+ const a=client.call("desk.open",{}),b=client.call("desk.thread",{id:"a"});
+ expect(sent).toEqual([1,2]);
+ client["handleMacMsg"]({t:"back",n:2,ok:true,data:{items:[]}});
+ client["handleMacMsg"]({t:"back",n:1,ok:false,error:"e"});
+ await expect(a).rejects.toThrow("e");
+ expect(await b).toEqual({items:[]});
+ const slow=client.call("windows.list",{});
+ vi.advanceTimersByTime(15001);
+ await expect(slow).rejects.toThrow();
+ const pending=Promise.allSettled([client.call("power.state",{}),client.call("clip.get",{})]);
+ client["closeSocket"]();
+ expect((await pending).map(p=>p.status)).toEqual(["rejected","rejected"]);
+ expect(vi.getTimerCount()).toBe(0)
+ }finally{vi.useRealTimers()}
+});

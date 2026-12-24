@@ -1,16 +1,40 @@
-// 手机：扫一下，用手机的浏览器看着、操作这台电脑。状态全在后台（shared/remote.ts），这里只照着画。
-import type { RemoteState } from "../../shared/remote";
+// 本机配对状态由后台推送，外连列表和电源操作见 connect.ts。
+import type { Remote } from "../../product/contract";
 import { t } from "../../product/i18n";
-import { A, call } from "./live";
+import { A, call, link } from "./live";
 import { hm, moment, say } from "./data";
 import { qr } from "./qr";
 import { project, S } from "./state";
 import { colorOf } from "./water";
 import { esc, pageHead, rewrite, seg, toggle } from "./bits";
 import { confirmDanger } from "./confirm";
-import { handset, tilt } from "./handset";
+import { computers, powerPanel, connectClick, readPower, demoConnect } from "./connect";
 import "./pair.css";
 
+type Device = Remote["devices"][number] & { kind?: "app" | "mac" };
+type RemoteState = Omit<Remote, "devices"> & { devices: Device[] };
+// 老后台只在连接时带种类。只沿用这个设备号实报过的值。
+const KIND_KEY = "sharkpool.remote.kinds";
+function deviceKinds() {
+  try {
+    const data = JSON.parse(localStorage.getItem(KIND_KEY) ?? "{}");
+    return new Map(Object.entries(data).filter(([, kind]) => kind === "app" || kind === "mac"));
+  } catch { return new Map<string, unknown>(); }
+}
+const kinds = deviceKinds();
+function rememberKinds(s: RemoteState) {
+  if (demoConnect || !link.on) return;
+  let changed = false;
+  if (s.phone?.device && s.phone.kind && kinds.get(s.phone.device) !== s.phone.kind) {
+    kinds.set(s.phone.device, s.phone.kind);
+    changed = true;
+  }
+  for (const id of kinds.keys()) if (!s.devices.some(d => d.id === id)) {
+    kinds.delete(id);
+    changed = true;
+  }
+  if (changed) try { localStorage.setItem(KIND_KEY, JSON.stringify(Object.fromEntries(kinds))); } catch { /* 仍保留在内存里 */ }
+}
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 let fixedHost: string | undefined;
 const VIA_KEY = "sharkpool.remote.via";
@@ -19,9 +43,6 @@ function savedVia(): RemoteState["via"] {
   return "lan";
 }
 let host: HTMLElement | null = null, via: RemoteState["via"] = savedVia(), lastNonFixedVia: "lan" | "tunnel" = via === "tunnel" ? "tunnel" : "lan", joined = false, from = 0, clock = 0, shown = "", drawn = "";
-const lean = (e: PointerEvent) => { if (host) tilt(host, e); };
-const rest = () => { if (host) tilt(host); };
-
 // 像素鲨鱼鳍（5×5 格子画在二维码中央 7×7 静区内，保证留足 1 格白垫且纠错余量充足）
 const FIN_BITS = [
   "00110",
@@ -206,7 +227,7 @@ function drawTunnel(now: number) {
 
 
 const openedPerms = new Set<string>();
-const LABEL = (s: RemoteState) => ({ off: t("未连接"), standby: t("等待连接"), starting: t("正在连接"), ready: t("等待扫码"), asking: t("等待确认"), live: t("已连接"), error: t("连接失败") })[s.stage];
+const LABEL = (s: RemoteState) => ({ off: t("未连接"), standby: t("等待连接"), starting: t("正在连接"), ready: t("等待配对"), asking: t("等待确认"), live: t("已连接"), error: t("连接失败") })[s.stage];
 const WHY = (s: RemoteState) => ({ "no-fixed": t("未设置固定地址，可在下方创建"), "no-tunnel": t("本机未安装 cloudflared，无法从外网访问。可先使用同一 Wi‑Fi，或安装后重试"), "tunnel-failed": t("隧道连接失败，可能是网络受限或 Cloudflare 异常。请稍后重试，或改用同一 Wi‑Fi"), "no-lan": t("本机未连接 Wi‑Fi 或以太网"), port: t("启动失败，请重试"), capture: t("无法采集画面，请检查下方权限") })[s.error ?? "port"];
 const left = (s: RemoteState) => { const n = Math.max(0, Math.round(((s.expires ?? 0) - Date.now()) / 1000)); return t("{at} 后失效", { at: `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}` }); };
 const ways = (s: RemoteState) => {
@@ -215,7 +236,7 @@ const ways = (s: RemoteState) => {
     [fixedHost !== undefined ? t("临时地址") : t("远程连接"), via === "tunnel", 'data-pair="via" data-id="tunnel"'],
   ];
   if (fixedHost !== undefined) options.push([t("固定地址"), via === "fixed", 'data-pair="via" data-id="fixed"']);
-  return seg(options) + (via === "fixed" ? `<small>${esc(t("地址固定为 {host}，记住的手机可直接访问", { host: fixedHost ?? "" }))}</small>` : "");
+  return seg(options) + (via === "fixed" ? `<small>${esc(t("地址固定为 {host}，记住的设备可直接访问", { host: fixedHost ?? "" }))}</small>` : "");
 };
 const tunnelBox = (live: boolean, name: string) => `<div class="pair-tunnel-box${live ? " live" : ""}"><div class="pair-endpoint"><i class="pair-ep-px${live ? " live" : ""}"></i><span>${t("本机")}</span></div><canvas class="pair-tunnel-canvas" aria-hidden="true"></canvas><div class="pair-endpoint end"><i class="pair-ep-px${live ? " live" : ""}"></i><span>${esc(name)}</span></div></div>`;
 const installBox = (s: RemoteState) => {
@@ -232,9 +253,9 @@ const steps = (stage: RemoteState["stage"], items: string[]) => {
   const current = ({ off: 0, starting: 0, ready: 1, asking: 2, live: 3 } as Partial<Record<RemoteState["stage"], number>>)[stage] ?? 0;
   return `<ol class="pair-steps">${items.map((item, i) => `<li class="${i < current ? "pair-step-done" : i === current ? "pair-step-current" : ""}"><span>${i < current ? "✓" : i + 1}</span>${item}</li>`).join("")}</ol>`;
 };
-const SCAN = () => [t("手机连上和电脑相同的 Wi‑Fi"), t("用相机扫描二维码"), t("在电脑上点允许")];
-const checks = () => `<details class="pair-checks"><summary>${t("连不上时检查")}</summary><ul><li>${t("手机和电脑是否在同一网络")}</li><li>${t("访客网络或公司网络会隔离设备，换成手机热点试试（电脑连手机热点）")}</li><li>${t("关闭 VPN")}</li><li>${t("macOS 弹出「是否接受传入连接」时点允许，已拒绝的话到 系统设置 › 网络 › 防火墙 › 选项 里打开")}</li><li>${t("网络变化后请重新生成二维码")}</li></ul><button class="pair-text-btn" type="button" data-pair="remote">${t("改用远程连接")}</button></details>`;
-const manualUrl = (s: RemoteState) => s.url ? `<div class="pair-manual-url"><input class="pair-url-input pair-mono" type="text" readonly value="${esc(s.url)}" aria-label="${t("完整连接地址")}"><button class="btn" type="button" data-pair="copy-url">${t("复制完整地址")}</button></div><small class="pair-url-note">${t("完整地址含一次性口令，只发给自己")}</small>` : "";
+const SCAN = () => [t("两台设备连同一个 Wi‑Fi"), t("手机扫码或在 Mac 上粘贴链接"), t("在电脑上点允许")];
+const checks = () => `<details id="pair-check" class="pair-checks"><summary>${t("连不上时检查")}</summary><ul><li>${t("两台设备是否在同一网络")}</li><li>${t("访客网络或公司网络会隔离设备，换成手机热点试试（电脑连手机热点）")}</li><li>${t("关闭 VPN")}</li><li>${t("macOS 弹出「是否接受传入连接」时点允许，已拒绝的话到 系统设置 › 网络 › 防火墙 › 选项 里打开")}</li><li>${t("网络变化后请重新生成二维码")}</li></ul><button class="pair-text-btn" type="button" data-pair="remote">${t("改用远程连接")}</button></details>`;
+const manualUrl = (s: RemoteState) => s.url ? `<div class="pair-manual-url"><input class="pair-url-input pair-mono" type="text" readonly value="${esc(s.url)}" aria-label="${t("完整连接地址")}"><button class="btn" type="button" data-pair="copy-url">${t("复制链接")}</button></div><small class="pair-url-note">${s.expires ? t("只能用一次，{time} 作废。只发给自己。", { time: hm(s.expires) }) : t("完整地址含一次性口令，只发给自己")}</small>` : "";
 const lanChoice = (s: RemoteState) => s.via === "lan" && (s.lan?.length ?? 0) > 1 ? `<label class="pair-lan-choice"><span>${t("局域网地址")}</span><select data-pair="lan-address" aria-label="${t("局域网地址")}">${s.lan!.map((address) => `<option value="${esc(address)}"${s.url && new URL(s.url).hostname === address ? " selected" : ""}>${esc(address)}</option>`).join("")}</select></label>` : "";
 const permissionAction = (s: RemoteState) => !s.perms.screen ? `<button class="btn ink" type="button" data-pair="perm" data-id="screen">${t("开启屏幕录制权限")}</button>` : !s.perms.input ? `<button class="btn ink" type="button" data-pair="perm" data-id="input">${t("开启辅助功能权限")}</button>` : via === "tunnel" && !s.tunnel ? "" : `<button class="btn ink" type="button" data-pair="start">${t("生成二维码")}</button>`;
 const permissionGuide = (s: RemoteState) => {
@@ -249,52 +270,78 @@ function action(s: RemoteState): string {
   const panel = (inner: string) => `<div class="pair-panel${shown === s.stage ? "" : " pair-stage-in"}">${inner}</div>`, title = (q: string, hint: string) => `<h3 class="pair-q">${q}</h3><p class="pair-hint">${hint}</p>`;
   switch (s.stage) {
     case "off": {
-      const intro = title(t("手机端无需安装应用"), t("用手机扫码，在浏览器中控制本机：触屏移动指针，手机键盘输入"));
+      const intro = title(t("手机或另一台 Mac"), t("手机扫码，或在另一台 Mac 的「连接」页粘贴链接"));
       // 权限没开全就只讲权限：这时候出不了二维码，连接方式放到后面再选。
       if (!s.perms.screen || !s.perms.input) return panel(`${intro}${permissionGuide(s)}<div class="pair-actions">${permissionAction(s)}</div>`);
       const note = via === "lan" ? t("网页经局域网明文传送，画面和操作另外加密。请只在信任的 Wi‑Fi 中使用") : !s.tunnel ? t("不在同一网络时使用，不需要域名。需要连接组件 cloudflared，约 20 MB，由 Cloudflare 提供，只安装在群游自己的目录里") : t("不在同一网络时使用，不需要域名。临时网址每次重新生成，断开后立即作废。画面和操作端到端加密");
       return panel(`${intro}<div class="pair-ways">${ways(s)}${via === "fixed" ? "" : `<small>${note}</small>`}${via === "lan" ? steps(s.stage, SCAN()) : ""}</div><div class="pair-actions">${permissionAction(s)}${via === "tunnel" ? installBox(s) : ""}</div>`);
     }
-    case "standby": return panel(`${title(t("等待记住的手机连接"), esc(t("在手机上打开 {host}，电脑与群游需保持运行", { host: s.fixed?.host ?? "" })))}<div class="pair-actions"><button class="btn ink" type="button" data-pair="more">${t("配对新手机")}</button><button class="btn" type="button" data-pair="pause">${t("停止等待")}</button></div>`);
-    case "starting": return panel(`${title(t("正在连接"), s.via !== "lan" ? t("通常需要几秒") : t("即将就绪"))}${tunnelBox(false, t("手机"))}<div class="pair-actions"><button class="btn" type="button" data-pair="stop">${t("取消")}</button></div>`);
-    case "ready": return panel(`<div class="pair-scan-grid"><div class="pair-qr-col"><div class="pair-qr-frame">${renderQrSvg(s.url ?? "", drawn !== s.url)}</div>${lanChoice(s)}</div><div class="pair-code-col"><h3 class="pair-q">${t("使用手机相机扫描")}</h3>${steps(s.stage, s.via === "lan" ? SCAN() : [t("手机能上网即可"), t("用相机扫描二维码"), t("在电脑上点允许")])}<p class="pair-qr-meta"><span data-countdown>${left(s)}</span><button class="pair-text-btn" type="button" data-pair="start">${t("重新生成")}</button><button class="pair-text-btn" type="button" data-pair="stop">${t("取消连接")}</button></p>${manualUrl(s)}${s.via === "lan" ? checks() : ""}</div></div>`);
-    case "asking": return panel(`${title(esc(t("{name} 请求连接", { name: s.phone?.name ?? t("手机设备") })), t("允许后，该设备可查看整个屏幕并控制键鼠。非本人设备请拒绝") + (s.via === "fixed" ? `<br>${t("记住后，该手机可随时连接，无需再在电脑上确认")}` : ""))}${tunnelBox(false, s.phone?.name ?? t("手机"))}<div class="pair-actions">${s.via === "fixed" ? `<button class="btn ink" type="button" data-pair="keep">${t("允许并记住")}</button><button class="btn" type="button" data-pair="yes">${t("仅允许此次")}</button>` : `<button class="btn ink" type="button" data-pair="yes">${t("允许")}</button>`}<button class="btn" type="button" data-pair="no">${t("拒绝")}</button></div>`);
-    case "live": return panel(`<div class="pair-conn-head">${`<div><h3 class="pair-q">${esc(s.phone?.name ?? t("手机"))}</h3></div>`}<button class="btn" type="button" data-pair="stop">${t("断开")}</button></div>${tunnelBox(true, t("手机"))}<dl class="pair-stats"><div><dt>${t("连接时间")}</dt><dd class="pair-mono">${hm(s.phone?.since ?? Date.now())}</dd></div><div><dt>${t("网络")}</dt><dd>${s.via === "fixed" ? t("固定地址") : s.via === "tunnel" ? t("远程连接") : t("同一 Wi‑Fi")}</dd></div><div><dt>${t("传输方式")}</dt><dd>${s.phone?.idle ? t("手机在后台，暂停传画面") : s.phone?.link === "direct" ? t("设备直连") : s.phone?.link === "relay" ? t("加密通道中转") : t("正在连接")}</dd></div></dl><p class="pair-hint">${t("有 agent 待确认时，手机上同步提示")}</p>`);
+    case "standby": return panel(`${title(t("等待记住的设备连接"), esc(t("在另一台设备打开 {host}，电脑与群游需保持运行", { host: s.fixed?.host ?? "" })))}<div class="pair-actions"><button class="btn ink" type="button" data-pair="more">${t("配对新设备")}</button><button class="btn" type="button" data-pair="pause">${t("停止等待")}</button></div>`);
+    case "starting": return panel(`${title(t("正在连接"), s.via !== "lan" ? t("通常需要几秒") : t("即将就绪"))}${tunnelBox(false, t("设备"))}<div class="pair-actions"><button class="btn" type="button" data-pair="stop">${t("取消")}</button></div>`);
+    case "ready": return panel(`<div class="pair-scan-grid"><div class="pair-qr-col"><div class="pair-qr-frame">${renderQrSvg(s.url ?? "", drawn !== s.url)}</div>${lanChoice(s)}</div><div class="pair-code-col"><h3 class="pair-q">${t("扫码或复制链接")}</h3>${steps(s.stage, s.via === "lan" ? SCAN() : [t("两台设备能上网即可"), t("手机扫码或在 Mac 上粘贴链接"), t("在电脑上点允许")])}<p class="pair-qr-meta"><span data-countdown>${left(s)}</span><button class="pair-text-btn" type="button" data-pair="start">${t("重新生成")}</button><button class="pair-text-btn" type="button" data-pair="stop">${t("取消")}</button></p>${manualUrl(s)}${s.via === "lan" ? checks() : ""}</div></div>`);
+    case "asking": return panel(`${title(esc(t("{name} 请求连接", { name: s.phone?.name ?? t("设备") })), t("允许后，该设备可查看整个屏幕并控制键鼠。非本人设备请拒绝") + (s.phone?.keepable ? `<br>${t("记住后，该设备可随时连接，无需再在电脑上确认")}` : s.via === "lan" && !s.phone?.kind ? `<br>${t("同一网络里的人可能篡改网页，不能在网页里保存长期钥匙。请用 App 或 Mac 连接。")}` : ""))}${tunnelBox(false, s.phone?.name ?? t("设备"))}<div class="pair-actions">${s.phone?.keepable ? `<button class="btn ink" type="button" data-pair="keep">${t("允许并记住")}</button><button class="btn" type="button" data-pair="yes">${t("仅允许此次")}</button>` : `<button class="btn ink" type="button" data-pair="yes">${t("允许")}</button>`}<button class="btn" type="button" data-pair="no">${t("拒绝")}</button></div>`);
+    case "live": return panel(`<div class="pair-conn-head">${`<div><h3 class="pair-q">${esc(s.phone?.name ?? t("设备"))}</h3></div>`}<button class="btn" type="button" data-pair="stop">${t("断开")}</button></div>${tunnelBox(true, t("设备"))}<dl class="pair-stats"><div><dt>${t("连接时间")}</dt><dd class="pair-mono">${hm(s.phone?.since ?? Date.now())}</dd></div><div><dt>${t("网络")}</dt><dd>${s.via === "fixed" ? t("固定地址") : s.via === "tunnel" ? t("远程连接") : t("同一 Wi‑Fi")}</dd></div><div><dt>${t("传输方式")}</dt><dd>${s.phone?.idle ? t("设备在后台，暂停传画面") : s.phone?.link === "direct" ? t("设备直连") : s.phone?.link === "relay" ? t("加密通道中转") : t("正在连接")}</dd></div></dl><p class="pair-hint">${t("有 agent 待确认时，另一台设备同步提示")}</p>`);
     case "error": return panel(`${title(t("连接失败"), WHY(s))}<div class="pair-ways">${ways(s)}</div><div class="pair-actions"><button class="btn ink" type="button" data-pair="start">${t("重试")}</button>${s.error === "no-lan" ? `<button class="btn" type="button" data-pair="remote">${t("改用远程连接")}</button>` : ""}${via === "tunnel" ? installBox(s) : ""}</div>`);
   }
 }
 const perm = (k: "screen" | "input", on: boolean, name: string, why: string) => `<li class="pair-perm-row"><div class="pair-perm-text"><strong>${name}</strong><span>${why}</span></div>${on ? `<small>${t("已授权")}</small>` : `<button type="button" class="btn" data-pair="perm" data-id="${k}">${t("前往开启")}</button>`}${!on && openedPerms.has(k) ? `<small class="pair-perm-hint" role="status">${t("已打开系统设置。打开「群游」的开关后，回到这里重新检查。")}${t("列表里没有群游的话，点列表下面的 +，在「应用程序」里选群游。")}</small>` : ""}</li>`;
 // 上面正讲着怎么开的时候，这里只报状态，不再放第二套按钮。
 const permissionRows = (s: RemoteState) => s.stage === "off" && !(s.perms.screen && s.perms.input)
-  ? [[t("屏幕录制"), t("用于手机端查看屏幕"), s.perms.screen] as const, [t("辅助功能"), t("用于手机端控制指针和输入"), s.perms.input] as const].map(([name, why, on]) => `<li class="pair-perm-row"><div class="pair-perm-text"><strong>${name}</strong><span>${why}</span></div><small>${on ? t("已授权") : t("未授权")}</small></li>`).join("")
+  ? [[t("屏幕录制"), t("用于远程查看屏幕"), s.perms.screen] as const, [t("辅助功能"), t("用于远程控制指针和输入"), s.perms.input] as const].map(([name, why, on]) => `<li class="pair-perm-row"><div class="pair-perm-text"><strong>${name}</strong><span>${why}</span></div><small>${on ? t("已授权") : t("未授权")}</small></li>`).join("")
   : s.perms.screen && s.perms.input
   ? `<li class="pair-perm-row pair-perm-all"><div class="pair-perm-text"><strong>${t("屏幕录制")} / ${t("辅助功能")}</strong><span>${t("已授权")}</span></div></li>`
-  : `${perm("screen", s.perms.screen, t("屏幕录制"), t("用于手机端查看屏幕"))}${perm("input", s.perms.input, t("辅助功能"), t("用于手机端控制指针和输入"))}`;
+  : `${perm("screen", s.perms.screen, t("屏幕录制"), t("用于远程查看屏幕"))}${perm("input", s.perms.input, t("辅助功能"), t("用于远程控制指针和输入"))}`;
 function address(s: RemoteState): string {
   const f = s.fixed;
   if (f?.state === "making") return `<p class="pair-hint">${esc(t("正在创建 {host}，约需十几秒", { host: f.host }))}</p>`;
   if (f?.state === "ok") return `<div class="pair-address"><span class="pair-mono">https://${esc(f.host)}</span><button class="btn" type="button" data-pair="unfix">${t("删除固定地址")}</button></div>
-    <small>${t("删除后，记住的手机一并移除。域名解析记录需在 Cloudflare 中自行删除")}</small>`;
-  const hint = `<p class="pair-hint">${f ? esc(f.why ?? "") : t("用自有域名创建固定地址，记住的手机可随时连接。域名需托管在 Cloudflare")}</p>`;
+    <small>${t("删除后，通过固定地址记住的设备会被移除。域名解析记录需在 Cloudflare 中自行删除")}</small>`;
+  const hint = `<p class="pair-hint">${f ? esc(f.why ?? "") : t("用自有域名创建固定地址，记住的设备可随时连接。域名需托管在 Cloudflare")}</p>`;
   if (!f && !s.tunnel) return hint + `<small>${t("本机未安装 cloudflared")}</small>`;
   if (!f && !s.login) return hint + `<div class="pair-address"><button class="btn" type="button" data-pair="cf">${t("登录 Cloudflare")}</button><small>${t("将打开浏览器以选择域名")}</small></div>`;
   return hint + `<div class="pair-address"><input id="pair-host" type="text" autocomplete="off" spellcheck="false" aria-label="${t("固定地址")}" placeholder="${t("shark.你的域名.com")}" value="${esc(f?.host ?? "")}"><button class="btn ink" type="button" data-pair="fixed">${t("创建固定地址")}</button></div>`;
 }
 
+function nearby(s: RemoteState) {
+  if (!s.near) return "";
+  const name = t("在这个 Wi‑Fi 里随时能连");
+  return `<div class="pair-perm-row pair-near"><div class="pair-perm-text"><strong>${name}</strong>
+    <span>${t("只允许记住的 App 和 Mac 连接，换到未允许的网络会自动关闭。")}</span>
+    ${s.near.here && !s.near.open ? `<span>${t("目前还不能连接")}</span>` : ""}</div>
+    ${toggle(s.near.here, "", 'data-pair="near"', name)}</div>`;
+}
+
 function devices(s: RemoteState): string {
-  if (s.fixed?.state !== "ok") return "";
-  return `<div class="pair-perms"><div class="pair-subhead">${t("记住的手机")}</div>
+  if (!s.devices.length && s.fixed?.state !== "ok") return "";
+  return `<div class="pair-perms"><div class="pair-subhead">${t("记住的设备")}</div>
     ${s.devices.length ? `<ul class="pair-perm-list">${s.devices.map((d) => {
       const live = s.stage === "live" && s.phone?.device === d.id;
+      const kind = d.kind ?? kinds.get(d.id);
+      const type = kind === "mac" ? t("Mac") : kind === "app" || d.home ? t("手机") : "";
       const seen = d.seen === undefined ? t("从未连接") : t("上次连接：{when}", { when: moment(d.seen) });
-      return `<li class="pair-perm-row"><div class="pair-perm-text"><strong>${esc(d.name)}${d.home ? ` <span>${t("主屏幕")}</span>` : ""}</strong><span>${live ? (s.phone?.idle ? t("已连接，在后台") : t("已连接")) : seen}</span></div><button class="btn" type="button" data-pair="forget" data-id="${esc(d.id)}">${t("移除")}</button></li>`;
-    }).join("")}</ul>` : `<p class="pair-hint">${t("暂无设备。用固定地址扫码，并点「允许并记住」")}</p>`}
-    <div class="pair-perm-row"><div class="pair-perm-text"><strong>${t("允许记住的手机随时连接")}</strong><span>${t("开启后电脑不自动睡眠，屏幕照常熄灭")}</span></div>${toggle(s.always, "", 'data-pair="always"', t("允许记住的手机随时连接"))}</div></div>`;
+      return `<li class="pair-perm-row"><div class="pair-perm-text"><strong>${esc(d.name)}${d.home ? ` <span>${t("主屏幕")}</span>` : ""}</strong><span>${type ? type + " · " : ""}${live ? (s.phone?.idle ? t("已连接，在后台") : t("已连接")) : seen}</span></div><button class="btn" type="button" data-pair="forget" data-id="${esc(d.id)}">${t("移除")}</button></li>`;
+    }).join("")}</ul>` : `<p class="pair-hint">${t("暂无设备。配对时点「允许并记住」")}</p>`}
+    ${s.fixed?.state === "ok" ? `<div class="pair-perm-row"><div class="pair-perm-text"><strong>${t("允许记住的设备随时连接")}</strong><span>${t("开启后电脑不自动睡眠，屏幕照常熄灭")}</span></div>${toggle(s.always, "", 'data-pair="always"', t("允许记住的设备随时连接"))}</div>` : ""}</div>`;
+}
+
+let lastRemote: RemoteState | undefined, lastInstall: typeof A.remoteInstall, online = false;
+let sample: RemoteState | undefined;
+function current() {
+  if (!demoConnect) return A.remote;
+  return sample ??= { ...A.remote, stage: "ready", via: "lan", tunnel: true, perms: { screen: true, input: true },
+    near: { here: true, open: true },
+    devices: ([
+      { id: "1", kind: "app", name: "iPhone", added: Date.now(), seen: Date.now() - 900000 },
+      { id: "2", kind: "mac", name: "MacBook Air", added: Date.now(), seen: Date.now() - 7200000 },
+    ] as Device[]),
+    url: "http://192.0.2.1:51320/#demo-only-000000000000", expires: Date.now() + 300000 };
 }
 
 export function redrawPair() {
   if (!host) return;
-  const s = A.remote;
+  const s = current();
+  rememberKinds(s);
+  lastRemote = A.remote; lastInstall = A.remoteInstall; online = link.on;
   if (s.perms.screen) openedPerms.delete("screen");
   if (s.perms.input) openedPerms.delete("input");
   const fixed = s.fixed?.state === "ok" ? s.fixed.host : undefined;
@@ -305,13 +352,36 @@ export function redrawPair() {
   }
   if (via === "fixed" && fixed === undefined) via = lastNonFixedVia;
   if (shown !== s.stage) { from = clock; joined = s.stage === "live"; }
-  rewrite(host, `<div class="pair-shell">${pageHead(S.side, t("手机"), t("离开电脑时，可在手机上查看进度、处理确认"), `<span class="pair-badge" data-stage="${s.stage === "live" ? "connected" : s.stage === "starting" ? "connecting" : s.stage}" aria-live="polite">${LABEL(s)}</span>`)}
-    <div class="pair-stage"><div class="pair-left">${action(s)}<div class="pair-perms"><div class="pair-subhead">${t("本机所需权限")}</div><ul class="pair-perm-list">${permissionRows(s)}</ul></div>
-    <details class="pair-advanced"${s.fixed?.state === "ok" ? " open" : ""}><summary>${t("高级")}</summary><div class="pair-perms"><div class="pair-subhead">${t("固定地址")}</div>${address(s)}</div>${devices(s)}</details></div><div class="pair-right">${handset(s)}</div></div></div>`);
+  const editing = [...host.querySelectorAll<HTMLElement>("[data-mac]")].flatMap(box => {
+    const input = box.querySelector("input");
+    return input && !input.parentElement!.hidden ? [{ id: box.dataset.mac, value: input.value, focus: input === document.activeElement }] : [];
+  });
+  const details = new Map([...host.querySelectorAll("details[id]")].map(d => [d.id, d.hasAttribute("open")]));
+  const connected = demoConnect || online;
+  const choice = host.querySelector<HTMLSelectElement>("#cx-do")?.value;
+  const badge = connected ? `<span class="pair-badge" data-stage="${s.stage === "live" ? "connected" : s.stage}" aria-live="polite">${LABEL(s)}</span>` : "";
+  if (rewrite(host, `<div class="pair-shell">${pageHead(S.side, t("连接"), t("手机或另一台 Mac"), "")}
+    <div class="pair-stage"><div class="pair-left"><h2>${t("谁能连进来")}${badge}</h2>
+    ${connected ? `${action(s)}${nearby(s)}<div class="pair-perms pair-local"><div class="pair-subhead">${t("本机所需权限")}</div><ul class="pair-perm-list">${permissionRows(s)}</ul></div>
+    <details id="pair-fixed" class="pair-advanced"${s.fixed?.state === "ok" || s.devices.length ? " open" : ""}><summary>${t("固定地址和记住的设备")}</summary>${devices(s)}<div class="pair-perms"><div class="pair-subhead">${t("固定地址")}</div>${address(s)}</div></details>` : t("未连接后台服务，请稍后重试")}</div>
+    <div class="cx-stack">${computers()}${powerPanel()}</div></div></div>`)) {
+    for (const d of host.querySelectorAll<HTMLDetailsElement>("details[id]")) if (details.has(d.id)) d.open = details.get(d.id)!;
+    for (const edit of editing) {
+      const box = [...host.querySelectorAll<HTMLElement>("[data-mac]")].find(el => el.dataset.mac === edit.id);
+      if (!box) continue;
+      const input = box.querySelector("input")!;
+      input.parentElement!.hidden = false;
+      input.value = edit.value;
+      box.querySelector(".cx-more")!.setAttribute("aria-expanded", "true");
+      if (edit.focus) input.focus({ preventScroll: true });
+    }
+    const select = host.querySelector<HTMLSelectElement>("#cx-do");
+    if (choice && select) select.value = choice;
+  }
   shown = s.stage; drawn = s.url ?? "";
 }
 function copyUrl(button: HTMLElement) {
-  const value = A.remote.url;
+  const value = current().url;
   if (!value) return;
   const done = (text: string) => {
     const before = button.textContent;
@@ -334,21 +404,21 @@ const ACT: Record<string, (id: string, trigger?: HTMLElement) => void> = {
     if (value) void call("remote.fixed", { host: value }).catch(say);
   },
   unfix: (_id, trigger) => {
-    const count = A.remote.devices.length;
     void confirmDanger({
       title: t("删除固定地址？"),
-      body: t("这会删除 Cloudflare 隧道和本机凭据，并移除 {n} 台记住的手机。域名解析记录不会删除，需要你到 Cloudflare 中自行清理。", { n: count }),
+      body: t("这会删除 Cloudflare 隧道和本机凭据，并移除通过固定地址记住的设备。域名解析记录需在 Cloudflare 中自行删除。"),
       action: t("删除固定地址"), trigger,
     }).then((ok) => { if (ok) void call("remote.unfix", {}).catch(say); });
   },
   forget: (id, trigger) => {
     const device = A.remote.devices.find((d) => d.id === id);
     void confirmDanger({
-      title: t("移除这台手机？"),
-      body: t("将移除「{name}」的记住状态。它保存的配对密钥将不能再连接，需要重新扫码并在电脑上允许。", { name: device?.name ?? t("这台手机") }),
-      action: t("移除手机"), trigger,
+      title: t("移除这台设备？"),
+      body: t("将移除「{name}」的记住状态。它保存的配对密钥将不能再连接，需要重新配对并在电脑上允许。", { name: device?.name ?? t("这台设备") }),
+      action: t("移除设备"), trigger,
     }).then((ok) => { if (ok) void call("remote.forget", { id }).catch(say); });
   },
+  near: () => { if (A.remote.near) void call("remote.near", { on: !A.remote.near.here }).catch(say); },
   always: () => { void call("remote.always", { on: !A.remote.always }).catch(say); },
   yes: () => { void call("remote.decide", { ok: true }).catch(say); }, no: () => { void call("remote.decide", { ok: false }).catch(say); },
   perm: (id) => { void call("remote.perm", { what: id === "screen" ? "screen" : "input" }).then(() => { openedPerms.add(id); redrawPair(); }, say); },
@@ -356,17 +426,33 @@ const ACT: Record<string, (id: string, trigger?: HTMLElement) => void> = {
   "lan-address": (_id, trigger) => { via = "lan"; lastNonFixedVia = "lan"; const address = trigger instanceof HTMLSelectElement ? trigger.value : undefined; void call("remote.start", { via: "lan", ...(address ? { address } : {}) }).catch(say); },
   remote: () => { via = "tunnel"; lastNonFixedVia = "tunnel"; try { localStorage.setItem(VIA_KEY, via); } catch { /* ignore */ } void call("remote.start", { via: "tunnel" }).catch(say); },
 };
-const click = (e: Event) => { const b = (e.target as HTMLElement).closest<HTMLElement>("[data-pair]"); if (b && b.tagName !== "SELECT") ACT[b.dataset.pair!]?.(b.dataset.id ?? "", b); };
-const change = (e: Event) => { const b = (e.target as HTMLElement).closest<HTMLElement>("[data-pair]"); if (b) ACT[b.dataset.pair!]?.(b.dataset.id ?? "", b); };
-export function openPair(h: HTMLElement) { host = h; shown = drawn = ""; delete h.dataset.h; fixedHost = undefined; if (A.remote.stage !== "off") via = A.remote.via; redrawPair(); h.addEventListener("click", click); h.addEventListener("change", change); h.addEventListener("pointermove", lean); h.addEventListener("pointerleave", rest); }
-export function closePair() { if (!host) return; host.removeEventListener("click", click); host.removeEventListener("change", change); host.removeEventListener("pointermove", lean); host.removeEventListener("pointerleave", rest); delete host.dataset.h; host.innerHTML = ""; host = null; }
+const click = (e: Event) => {
+  if (demoConnect) {
+    const key = (e.target as HTMLElement).closest<HTMLElement>("[data-pair]")?.dataset.pair;
+    if (key === "near") {
+      const on = !current().near?.here;
+      current().near = { here: on, open: on };
+    }
+    if (key === "stop") sample = { ...current(), stage: "off", url: undefined, expires: undefined };
+    if (key === "start") { sample = undefined; current().via = via; }
+    if (key && key !== "via" && key !== "copy-url") { redrawPair(); return; }
+  }
+ const b = (e.target as HTMLElement).closest<HTMLElement>("[data-pair]"); if (b && b.tagName !== "SELECT") ACT[b.dataset.pair!]?.(b.dataset.id ?? "", b); };
+const change = (e: Event) => { if (demoConnect) return; const b = (e.target as HTMLElement).closest<HTMLElement>("[data-pair]"); if (b) ACT[b.dataset.pair!]?.(b.dataset.id ?? "", b); };
+export function openPair(h: HTMLElement) { host = h; shown = drawn = ""; delete h.dataset.h; fixedHost = undefined; if (A.remote.stage !== "off") via = A.remote.via; redrawPair(); h.addEventListener("click", click); h.addEventListener("change", change); h.addEventListener("click", connectClick); void readPower(); }
+export function closePair() { if (!host) return; host.removeEventListener("click", click); host.removeEventListener("change", change); host.removeEventListener("click", connectClick); delete host.dataset.h; host.innerHTML = ""; host = null; }
 let second = 0, waiting = "", since = 0, nudged = false;
 export function stepPair(dt: number) {
+  if (host && (lastRemote !== A.remote || lastInstall !== A.remoteInstall || online !== link.on)) {
+    if (!online && link.on) void readPower();
+    redrawPair();
+  }
   clock += dt; drawTunnel(clock);
   const s = Math.floor(Date.now() / 1000); if (s === second || !host) return;
-  second = s; const e = host.querySelector("[data-countdown]"); if (e) e.textContent = left(A.remote);
+  second = s; const e = host.querySelector("[data-countdown]"); if (e) e.textContent = left(current());
   // 二维码挂了 20 秒还没人连，把排查那几条摊开，每张码只摊一次。
-  if (A.remote.stage !== "ready" || !A.remote.url) { waiting = ""; return; }
-  if (waiting !== A.remote.url) { waiting = A.remote.url; since = Date.now(); nudged = false; }
+  const remote = current();
+  if (remote.stage !== "ready" || !remote.url) { waiting = ""; return; }
+  if (waiting !== remote.url) { waiting = remote.url; since = Date.now(); nudged = false; }
   else if (!nudged && Date.now() - since > 20000) { nudged = true; host.querySelector(".pair-checks")?.setAttribute("open", ""); }
 }

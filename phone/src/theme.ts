@@ -14,13 +14,14 @@ const watchers: (() => void)[] = [];
 /** 颜色变了叫一声，画布自己重画。 */
 export const onTheme = (fn: () => void): void => { watchers.push(fn); };
 
-let water: Water | undefined, key = "", timer = 0;
-export function paintTheme(next: Water | undefined = water): void {
+let mode = "", water: Water | undefined, key = "", timer = 0;
+export function paintTheme(next: Water | undefined = water, scheme = mode): void {
+  mode = scheme;
   water = next;
   window.clearTimeout(timer);
   // 跟着钟点走的水色，到下一个整点再看一眼就够
   if (!document.hidden && (!water || water === "tide")) timer = window.setTimeout(() => paintTheme(), 3_600_500 - (Date.now() % 3_600_000));
-  const hue = hueOf(water), night = dark.matches, now = `${hue}/${night}`;
+  const hue = hueOf(water), night = mode ? mode==="dark" : dark.matches, now = `${hue}/${night}`;
   if (now === key) return;
   key = now;
   const tint = tintOf(hue, night), root = document.documentElement;

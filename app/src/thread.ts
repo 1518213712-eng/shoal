@@ -1,7 +1,8 @@
 // 一条线上的内容怎么画：主对话一条，每个子 agent 的对话一条，画法是同一套。
 import type { Item, Lead, Note, Step, Verb } from "../../product/contract";
 import { lang, t } from "../../product/i18n";
-import { ai, cutOf, holdText, effortsOf, kb, leadAt, moment, nameOfModel, sessions, span, tick, tidy, whoName, whyText, type Session, type Sub, type Talk } from "./data";
+import { latin } from "../../product/prose";
+import { ai, cutOf, holdText, resetTime, effortsOf, kb, leadAt, moment, nameOfModel, sessions, span, tick, tidy, whoName, whyText, type Session, type Sub, type Talk } from "./data";
 import { fileLink, filesOf, sentFilesHtml } from "./files";
 import { cleanTerminalText, inline, md } from "./md";
 import { esc, ic, pieceLogo as logo, pair, spin, type Piece } from "./bits";
@@ -144,7 +145,7 @@ function speech(i: Extract<Item, { t: "say" }>, live: boolean): string {
   const streaming = !!(live && i.live), source = cleanTerminalText(i.text), prev = streamCache.get(i);
   if (prev && prev.text === source && prev.lang === lang() && prev.streaming === streaming) return prev.html;
   const base = md(source), extra = prev && streaming ? source.length - prev.text.length : 0;
-  const html = streaming ? `<div class="say streaming">${tailIn(base,extra)}</div>` : `<div class="say">${base}</div>`;
+  const lat = latin(source) ? " lat" : "", html = streaming ? `<div class="say streaming${lat}">${tailIn(base,extra)}</div>` : `<div class="say${lat}">${base}</div>`;
   if (streaming || html.length <= 16000) streamCache.set(i, {text:source, html, lang:lang(), streaming});
   else streamCache.delete(i);
   return html;
@@ -283,6 +284,12 @@ export function talkPieces(k: Talk, limit = 120): Piece[] {
         break;
       }
       case "cut": {
+        if (i.why === "quota" && !i.done && k.raw.quotaWait && i === l.findLast(x => x.t === "cut")) {
+          const at = k.raw.quotaWait.until;
+          const next = at ? t("预计 {at} 恢复，届时自动接着做", { at: resetTime(at) }) : t("恢复时间未知，每半小时重试一次");
+          out.push({ k: i.id, h: `<p class="jm-hold own"><span>${t("等待额度恢复")} · ${esc(next)}</span><button type="button" data-act="resume">${t("现在接着做")}</button><button type="button" data-act="unwait">${t("不等了")}</button></p>` });
+          break;
+        }
         const hasAfter = live || l.slice(idx + 1).some((x) => !(x.t === "me" && x.wait));
         if (i.why === "you" && hasAfter) out.push(cutMid(i.id, mi(k, i.at, "cut")));
         else out.push(cutBox(i.id, whyText(i.why), i.at, i.text, !i.done && !live && !!last && i === l.findLast((x) => x.t === "cut"), mi(k, i.at, "cut")));
@@ -291,7 +298,7 @@ export function talkPieces(k: Talk, limit = 120): Piece[] {
       case "memo": { const on = project().memo.some((x) => x.id === i.kept); out.push({ k: i.id, h: `<p class="dim memo-in">${ic("book")}<span>${on ? `${t("已记入共同记忆：")}${esc(i.text)}` : t("未记入共同记忆")}</span>${on ? `<button type="button" data-act="unkeep" data-id="${i.kept}">${t("撤销记录")}</button>` : ""}</p>` }); }
     }
   }
-  if (k.state === "work") {
+  if (k.state === "work" && !k.raw.quotaWait) {
     const me = runs().find((r) => r.id === k.boss && !r.sub);
     const all = k.subs.filter((u) => u.state === "work"), busyJobs = all.filter((u) => !u.job.hold);
     if (all.length && !busyJobs.length && (!me || me.status === "think")) return out;
@@ -323,7 +330,7 @@ export function subPieces(k: Talk, u: Sub, limit = 120): Piece[] {
       if (!first) out.push({ k: `${i.id}t`, h: `<p class="turn"><span>${(job?.job.ext ? t("又派了一件") : t("沿用当前对话，已派发新任务"))}</span></p>` });
       out.push({ k: `${i.id}b`, h: `<p class="from">${logo(k.boss, 16)}${esc(ai(k.boss).name)}<time>${moment(i.at)}</time></p>` });
       const clean = cleanTerminalText(i.text), long = clean.length > 600 && !S.open.has(i.id);
-      out.push({ k: i.id, h: `<div class="me left" data-job="${job?.id ?? ""}"><div class="say">${md(long ? `${clean.slice(0, 480)}…` : clean)}</div>${clean.length > 600 ? `<button type="button" class="unfold" data-act="open" data-id="${i.id}">${long ? t("展开全部") : t("收起")}</button>` : ""}</div>` });
+      out.push({ k: i.id, h: `<div class="me left" data-job="${job?.id ?? ""}"><div class="say${latin(clean) ? " lat" : ""}">${md(long ? `${clean.slice(0, 480)}…` : clean)}</div>${clean.length > 600 ? `<button type="button" class="unfold" data-act="open" data-id="${i.id}">${long ? t("展开全部") : t("收起")}</button>` : ""}</div>` });
       out.push({ k: `${i.id}w`, h: `<p class="from">${logo(s.who, 16)}${esc(callName(s.who))}</p>` });
       continue;
     }

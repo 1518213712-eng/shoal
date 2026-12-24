@@ -214,7 +214,7 @@ const syncCtl = (m: Member) => {
   const news = x?.state === "ok" && Date.now() - x.at < 10 * MIN ? [x.made && x.made > 0 ? t("新建 {n} 个项目", { n: x.made }) : "", x.got ? t("接入 {n} 段", { n: x.got }) : "", x.grew ? t("更新 {n} 段", { n: x.grew }) : ""].filter(Boolean) : [];
   // Claude 桌面端只在窗口加载时读记录：没有辅助功能权限，群游就没法替用户刷新它
   const noReload = m.harness === "claude" && mode === "auto" && x?.reload === false;
-  const status = noReload ? `<small class="sync-st amber">${esc(t("Claude 桌面端无法自动刷新：请先在手机页点击“前往开启”，再到系统设置 > 隐私与安全性 > 辅助功能允许 Shoal（群游）。列表没有群游时，点“+”添加后重试"))}</small>` : news.length ? `<small class="sync-st">${esc(news.join(t("、")))}</small>` : x?.state === "fail" ? `<small class="sync-st amber">${esc(x.note || t("同步未完成"))}</small>` : "";
+  const status = noReload ? `<small class="sync-st amber">${esc(t("Claude 桌面端无法自动刷新：请先在连接页点击“前往开启”，再到系统设置 > 隐私与安全性 > 辅助功能允许 Shoal（群游）。列表没有群游时，点“+”添加后重试"))}</small>` : news.length ? `<small class="sync-st">${esc(news.join(t("、")))}</small>` : x?.state === "fail" ? `<small class="sync-st amber">${esc(x.note || t("同步未完成"))}</small>` : "";
   const tip = t("立即同步对话") + (x?.state === "ok" ? t("，上次同步：{at}", { at: ago(x.at) }) : "");
   return `<div class="cl c-syn" title="${esc(scope)}">${head}<span class="syn" data-mode="${mode}">${seg([[t("自动"), mode === "auto", `data-set="sync" data-id="${m.id}:auto"`], [t("手动"), mode === "manual", `data-set="sync" data-id="${m.id}:manual"`]])}<button type="button" class="ib${run ? " spinning" : ""}" data-set="syncnow" data-id="${m.id}" aria-label="${esc(t("立即同步对话"))}" title="${esc(tip)}"${run ? " disabled" : ""}>${ic("refresh")}</button></span>${status}</div>`;
 };

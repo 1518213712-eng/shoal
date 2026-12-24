@@ -93,6 +93,7 @@ it("分开通用额度和模型额度，按厂商时区重置", async () => {
   expect(a.left("claude")).toBe(26);
   expect(a.modelLeft("claude", "claude-fable-5-2")).toBe(0);
   expect(a.modelLeft("claude", "claude-opus-5-5")).toBe(26);
+  expect(a.modelWindows("claude", "claude-fable-5-2")).toContainEqual(result.special.get("fable"));
   now += 4 * 3600000;
   expect(a.left("claude")).toBe(100);
   expect(a.members()[0].wins?.every((w) => w.guess)).toBe(true);

@@ -1,7 +1,7 @@
 {
   "name": "shark-pool",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "鲨鱼池：一个总控带着多家 AI agent 干活，每条鲨鱼就是一个 agent",
   "scripts": {

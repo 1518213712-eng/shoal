@@ -3,8 +3,11 @@
 from concurrent.futures import ProcessPoolExecutor
 from io import BytesIO
 from pathlib import Path
+from unicodedata import name
 
 from fontTools import subset
+from fontTools.otlLib.builder import buildCoverage, buildLookup
+from fontTools.ttLib.tables import otTables as ot
 from fontTools.ttLib import TTFont
 
 APP = Path(__file__).resolve().parents[1] / "app"
@@ -63,11 +66,51 @@ def ranges(codes):
     return ", ".join(f"U+{a:04X}" if a == b else f"U+{a:04X}-{b:04X}" for a, b in spans)
 
 
+def narrow_apostrophe(font):
+    cmap = font.getBestCmap()
+    order = font.getReverseGlyphMap()
+    gsub = font["GSUB"].table
+    features = {r.FeatureTag: r.Feature for r in gsub.FeatureList.FeatureRecord}
+    # 复用来源的比例字形，避免复制轮廓或改变中文引号的默认宽度。
+    pwid, = features["pwid"].LookupListIndex
+    latin = {glyph for c, glyph in cmap.items()
+             if 48 <= c <= 57 or (chr(c).isalpha() and name(chr(c), "").startswith("LATIN "))}
+    # CoreText 会先用 locl 换掉数字，原始字形和本地化字形都要认。
+    for rec in gsub.FeatureList.FeatureRecord:
+        if rec.FeatureTag == "locl":
+            for index in rec.Feature.LookupListIndex:
+                for sub in gsub.LookupList.Lookup[index].SubTable:
+                    if hasattr(sub, "mapping"):
+                        latin.update(dst for src, dst in sub.mapping.items() if src in latin)
+
+    def rule(quotes, before, after):
+        sub = ot.ChainContextSubst()
+        sub.Format = 3
+        sub.BacktrackCoverage = [buildCoverage(before, order)]
+        sub.InputCoverage = [buildCoverage({cmap[ord(c)] for c in quotes}, order)]
+        sub.LookAheadCoverage = [buildCoverage(after, order)]
+        record = ot.SubstLookupRecord()
+        record.SequenceIndex = 0
+        record.LookupListIndex = pwid
+        sub.SubstLookupRecord = [record]
+        return sub
+
+    # 只收窄两个拉丁字母中间的撇号，这种一定不是引号。成对的引号这里不碰：各家排版引擎切段不一样，
+    # 会一边宽一边窄。整段没有汉字的回复由界面打开 pwid，连引号和省略号一起变窄。
+    lookup = buildLookup([rule("’", latin, latin)])
+    features["ccmp"].LookupListIndex.append(len(gsub.LookupList.Lookup))
+    gsub.LookupList.Lookup.append(lookup)
+
+
 def generate(weight):
     source = TTFont(FONTS / "source" / f"shoalserif-{weight}.woff2", recalcTimestamp=False)
     chars = set(source.getBestCmap())
     # 只解压一次，裁每片前从内存取得独立的字体表。
     source.flavor = None
+    narrow_apostrophe(source)
+    output = APP.parent / "dist/fonts"
+    output.mkdir(parents=True, exist_ok=True)
+    source.save(output / f"ShoalSerif-{weight}.otf")
     raw = BytesIO()
     source.save(raw)
     options = subset.Options()

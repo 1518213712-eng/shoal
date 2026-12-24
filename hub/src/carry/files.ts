@@ -1,0 +1,126 @@
+import fs from "node:fs";
+import path from "node:path";
+import { createHash, randomBytes } from "node:crypto";
+import { setImmediate } from "node:timers/promises";
+import { FRAME_MAX } from "../../../product/desk";
+import type { CarryCalls, Parcel } from "../../../product/extras";
+import { t } from "../../../product/i18n";
+
+export const MAX = 200 * 1024 * 1024;
+export const TTL = 5 * 60_000;
+export const CHUNK = Math.floor((FRAME_MAX - 256) / 4) * 3;
+export class Refusal extends Error {}
+/** 名字准看，文件却不在了。别的拒绝不能说这一句，不然就能拿它探测文件在不在。 */
+export class Gone extends Refusal {}
+export const invalid = () => new Refusal(t("这次传输请求无效，请重新选择"));
+export const large = () => new Refusal(t("一次最多传 64 个文件，每个不超过 200 MB"));
+const expired = () => new Refusal(t("文件链接已失效，请重新选择"));
+const changed = () => new Refusal(t("文件已变动或无法读取，请重新选择"));
+
+type Stamp = fs.BigIntStats;
+function same(a: Stamp, b: Stamp) {
+  return b.isFile() && b.nlink === 1n && a.dev === b.dev && a.ino === b.ino
+    && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+}
+
+function verify(file: string, fd: number, st: Stamp) {
+  if (!same(st, fs.fstatSync(fd, { bigint: true })) || fs.realpathSync.native(file) !== file ||
+      !same(st, fs.lstatSync(file, { bigint: true }))) throw changed();
+}
+
+export function openRegular(input: string, canonical = false) {
+  if (!path.isAbsolute(input) || input.includes("\0")) throw invalid();
+  const st = fs.lstatSync(input, { bigint: true });
+  if (st.isDirectory()) throw new Refusal(t("暂时不能传文件夹，请选择文件"));
+  if (!st.isFile() || st.nlink !== 1n) throw invalid();
+  if (st.size > BigInt(MAX)) throw large();
+  const file = fs.realpathSync.native(input);
+  if (canonical && file !== input) throw invalid();
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    verify(file, fd, st);
+    return { file, fd, st, size: Number(st.size) };
+  } catch (e) {
+    fs.closeSync(fd);
+    throw e;
+  }
+}
+
+type Entry = ReturnType<typeof openRegular> & {
+  until: number; timer: NodeJS.Timeout; busy: boolean; hashed: number;
+  hash: ReturnType<typeof createHash>; cleanup?: () => void;
+};
+
+export class Transfers {
+  private entries = new Map<string, Entry>();
+
+  add(input: string, options: { name?: string; canonical?: boolean; cleanup?: () => void } = {}): Parcel {
+    if (this.entries.size >= 64) throw new Refusal(t("待传的文件太多，请稍后再试"));
+    const ref = randomBytes(24).toString("base64url");
+    const source = openRegular(input, options.canonical);
+    const timer = setTimeout(() => this.drop(ref), TTL).unref();
+    this.entries.set(ref, { ...source, timer, until: Date.now() + TTL, busy: false, hashed: 0,
+      hash: createHash("sha256"), cleanup: options.cleanup });
+    return { name: options.name ?? path.basename(input), size: source.size, ref };
+  }
+
+  drop(ref: string) {
+    const e = this.entries.get(ref);
+    if (!e) return;
+    this.entries.delete(ref);
+    clearTimeout(e.timer);
+    try { fs.closeSync(e.fd); } finally { e.cleanup?.(); }
+  }
+
+  close() {
+    for (const ref of this.entries.keys()) this.drop(ref);
+  }
+
+  async get({ ref, from }: CarryCalls["file.get"][0]): Promise<CarryCalls["file.get"][1]> {
+    const e = this.entries.get(ref);
+    if (!e) throw expired();
+    const check = () => {
+      if (this.entries.get(ref) !== e || Date.now() >= e.until) throw expired();
+      verify(e.file, e.fd, e.st);
+    };
+    if (!Number.isSafeInteger(from) || from < 0 || from > e.size) throw invalid();
+    if (e.busy) throw new Refusal(t("这个文件正在传，请稍后再试"));
+    e.busy = true;
+    try {
+      check();
+      const data = Buffer.allocUnsafe(Math.min(CHUNK, e.size - from));
+      const read = (buf: Buffer, at: number) => {
+        let n = 0;
+        while (n < buf.length) {
+          const count = fs.readSync(e.fd, buf, n, buf.length - n, at + n);
+          if (!count) throw changed();
+          n += count;
+        }
+      };
+      // 重取已读区间不重复计入摘要。跳过的前缀也必须用同一描述符补齐。
+      if (from > e.hashed) {
+        const buf = Buffer.allocUnsafe(1024 * 1024);
+        while (from > e.hashed) {
+          const part = buf.subarray(0, from - e.hashed);
+          read(part, e.hashed);
+          e.hash.update(part);
+          e.hashed += part.length;
+          await setImmediate();
+          check();
+        }
+      }
+      read(data, from);
+      check();
+      if (from + data.length > e.hashed) {
+        e.hash.update(data.subarray(e.hashed - from));
+        e.hashed = from + data.length;
+      }
+      const result = { data: data.toString("base64") };
+      if (from + data.length !== e.size) return result;
+      return { ...result, last: true, sum: e.hash.copy().digest("hex") };
+    } catch (err) {
+      this.drop(ref);
+      throw err instanceof Refusal ? err : changed();
+    } finally { e.busy = false; }
+  }
+}

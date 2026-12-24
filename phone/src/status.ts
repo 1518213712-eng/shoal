@@ -39,6 +39,7 @@ export function statusOf(snap: ClientSnapshot, picture: boolean, standalone: boo
     case "expired": return again(t.stateExpiredTitle, t.stateExpiredDesc);
     case "busy": return stop(t.stateBusyTitle, t.stateBusyDesc, t.retry);
     // 记住的手机：只是结束了这一次，随时能再连
+    case "moved":
     case "closed": return snap.usingDevice ? stop(t.stateClosedTitle, t.stateDisconnectedDeviceDesc, t.retry) : again(t.stateClosedTitle, t.stateClosedDesc);
     case "disconnected": return snap.usingDevice ? stop(t.stateDisconnectedTitle, t.stateDisconnectedDeviceDesc, t.retry) : again(t.stateDisconnectedTitle, t.stateDisconnectedDesc);
   }

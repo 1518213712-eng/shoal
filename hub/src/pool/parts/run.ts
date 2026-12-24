@@ -14,6 +14,7 @@ import { subscription } from "./sync";
 import { flush } from "./messages";
 import { refresh, addNote } from "./settle";
 import { tool } from "./tools";
+import { backAt } from "./quotaWait";
 import { allowed, quotaDry, askQuota } from "./quota";
 import { close, askUser } from "./approval";
 
@@ -240,6 +241,11 @@ export async function run(
       r.stop();
     };
     o.hold({ ...r, stop });
+    // 额度检查通过后还可能排队、被取消或启动失败。拿到运行实例才提醒。
+    if (plan ? plan.quotaReady : ctx.autoLeads.has(s)) {
+      if (plan) delete plan.quotaReady;
+      ctx.o.quotaStarted(s.talk.id, job?.id);
+    }
     const waiting = () => [...mine].some((id) => ctx.waits.has(id));
     watch = setInterval(
       () => {
@@ -253,7 +259,7 @@ export async function run(
     const stopForQuota = (choice?: QuotaChoice) => {
       quotaStopped = true;
       quotaChoice = choice;
-      if (job) ctx.o.accounts.spent(job.who);
+      if (job && choice && choice.do !== "wait") ctx.o.accounts.spent(job.who, backAt(ctx, job.who, o.model));
       ctx.o.log(`out of quota: ${o.m.id}`);
       stop();
     };

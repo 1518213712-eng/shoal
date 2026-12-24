@@ -128,7 +128,7 @@ function useRow(row: (typeof rows)[number]): string {
               ? tr("中断")
               : "";
   // 同一种配置同时开着两个对话：前面写上是哪一个，和上面那排标签叫的是同一个名字
-  const amber = r ? r.status === "wait" || r.hold : u.wait || (u.hold && !u.busy);
+  const amber = r ? r.status === "wait" : u.wait;
   const line = hot(r) ? `${row.many ? `${callName(r!.id)} · ` : ""}${doing(r)}` : [state, past].filter(Boolean).join(" · ");
   return (
     `<span><span class="l1"><strong title="${esc(fullModel)}">${esc(model)}` +

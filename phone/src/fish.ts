@@ -35,7 +35,15 @@ const LOOKS: Record<string, [string, Kind]> = {
 };
 const look = (key: string) => LOOKS[key] ?? LOOKS.api!;
 export const kindOf = (key: string): Kind => look(key)[1];
-export const colorOf = (key: string): string => look(key)[0];
+/** 浅色下太淡的几家换深一点的同色，和桌面端（app/src/water.ts 的 DAY）一样。 */
+const DAY: Record<string, string> = { xai: "#4c505c", opencode: "#857a63", workbuddy: "#1aa67a", openai: "#0f8f70", kimi: "#128fd6" };
+export const colorOf = (key: string): string => (!theme.night && DAY[key]) || look(key)[0];
+/** 这一块用哪家的颜色。记下是谁，换深浅时照着重上一遍。 */
+export function dye<T extends HTMLElement>(node: T, face: string): T {
+  node.dataset.dye = face;
+  node.style.setProperty("--who", colorOf(face));
+  return node;
+}
 /** 白天水是浅的，太亮的几家压暗一点才看得见。 */
 export function skinOf(key: string): Rgb {
   const h = look(key)[0], c: Rgb = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)) as unknown as Rgb;

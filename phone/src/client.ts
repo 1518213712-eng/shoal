@@ -1,12 +1,13 @@
-import type { MobileReview } from "../../product/phone";
+import type { Can, DeskPush, RemoteCall, RemoteCalls, CallMsg } from "../../product/desk";
+import type {} from "../../product/far";
+import { ui } from "./gen";
+const far = typeof window === "undefined" ? undefined : window.shoalFar;
+import { pointer, type LocalInput } from "./pointer";
+import type { Hello, FromPhone as PhoneMsg, ToPhone as MacMsg, Quality, MobileReview } from "../../product/phone";
 import {
   FRAME,
   type Display,
-  type InputMsg,
-  type MacMsg,
   type PhoneDetail,
-  type PhoneHello,
-  type PhoneMsg,
   type PhoneTalk,
 } from "../../shared/remote";
 import {
@@ -38,10 +39,12 @@ export type ClientPhase =
   | "expired"
   | "busy"
   | "closed"
-  | "disconnected";
+  | "moved" | "disconnected";
 
 export interface ClientSnapshot {
   phase: ClientPhase;
+  can?: Can[];
+  away?: "sleep"|"restart"|"off";
   usingDevice: boolean;
   home?: boolean;
   codeExpired?: boolean;
@@ -61,7 +64,7 @@ export interface ClientSnapshot {
   asks: MobileReview[];
   talks: PhoneTalk[];
   detail: PhoneDetail | null;
-  quality: "smooth" | "sharp";
+  quality: Quality;
 }
 
 export interface ClientCallbacks {
@@ -97,6 +100,7 @@ interface StoredDevice {
 }
 
 function readStorage(key: string): string | null {
+    if (far) return null;
   try {
     return sessionStorage.getItem(key);
   } catch {
@@ -105,6 +109,7 @@ function readStorage(key: string): string | null {
 }
 
 function writeStorage(key: string, value: string | null): void {
+    if (far) return;
   try {
     if (value === null) sessionStorage.removeItem(key);
     else sessionStorage.setItem(key, value);
@@ -122,6 +127,7 @@ export function decodeScanHash(rawHash: string): { present: boolean; secret: Uin
 }
 
 function readDevice(): StoredDevice | null {
+    if (far) return far.device ?? null;
   try {
     const raw = localStorage.getItem(KEY_DEVICE);
     if (!raw) return null;
@@ -137,7 +143,8 @@ function readDevice(): StoredDevice | null {
   }
 }
 
-function writeDevice(dev: StoredDevice | null): void {
+function writeDevice(dev: StoredDevice | null, near?: string): void {
+    if (far) { if(dev) far.keep({id:dev.id,key:dev.key}, near); else far.lost(); return; }
   try {
     if (dev === null) localStorage.removeItem(KEY_DEVICE);
     else localStorage.setItem(KEY_DEVICE, JSON.stringify(dev));
@@ -178,6 +185,8 @@ export class RemoteClient {
   private stopped = false;
 
   private pc: RTCPeerConnection | null = null;
+  private motion: RTCDataChannel | null = null;
+  private point = false;
   private dc: RTCDataChannel | null = null;
   private iceServers: { urls: string }[] = [];
   private pendingIce: RTCIceCandidateInit[] = [];
@@ -229,6 +238,35 @@ export class RemoteClient {
     quality: "sharp",
   };
 
+  private saved?: StoredDevice;
+  private reported?:import("../../product/far").FarStage;
+  private number = 0;
+  private calls = new Map<number, { resolve(value:unknown):void; reject(reason:Error):void }>();
+  push?: (p:DeskPush)=>void;
+  locale?: Lang;
+  call<K extends RemoteCall>(op:K, arg:RemoteCalls[K][0]): Promise<RemoteCalls[K][1]> {
+    const reason = this.locale === "en" ? ui["连接中断"] : "连接中断";
+    if (!this.connected() || this.snap.phase !== "live") return Promise.reject(Error(reason));
+    const n=++this.number;
+    return new Promise((resolve,reject)=>{
+      const timer=window.setTimeout(()=>{
+        this.calls.delete(n);
+        reject(Error(this.locale === "en" ? ui["请求超时"] : "请求超时"));
+      },15000);
+      this.calls.set(n,{
+        resolve: data=>{clearTimeout(timer); resolve(data as RemoteCalls[K][1]);},
+        reject: err=>{clearTimeout(timer); reject(err);}
+      });
+      try { this.sendJson({t:"call", n, do:op, arg} as CallMsg); }
+      catch { this.calls.get(n)?.reject(Error(reason)); this.calls.delete(n); }
+    });
+  }
+  private failCalls(){
+    for(const call of this.calls.values()) call.reject(Error(this.locale === "en" ? ui["连接中断"] : "连接中断"));
+    this.calls.clear();
+    this.number=0;
+  }
+
   constructor(cb: ClientCallbacks) {
     this.cb = cb;
     this.loadSecret();
@@ -263,31 +301,58 @@ export class RemoteClient {
     return this.snap;
   }
 
-  sendInput(e: InputMsg): void {
-    if (this.snap.phase !== "live" || this.sleeping || document.hidden) return;
-    if (this.snap.link === "direct" && this.dc && this.dc.readyState === "open") {
+  private watching?: boolean;
+  eyes(on: boolean) {
+    if (this.snap.phase !== "live" || this.watching === on || !this.snap.can?.includes("desk")) return;
+    const first = this.watching === undefined;
+    this.watching = on;
+    this.sendJson({ t: "eyes", on });
+    if (!on) {
+      this.clearRelayTimer();
+      this.relayRequested = false;
+      pointer.begin("", 0, false);
+    } else if (!first) {
+      this.lastPicture = Date.now();
+      this.armRelayFallback();
+    }
+  }
+
+  releaseKeys?: () => void;
+
+  sendInput(e: LocalInput): void {
+    if (e.k === "raw" && !this.snap.can?.includes("keys")) return;
+    if (this.snap.phase !== "live" || this.sleeping || (document.hidden && !(e.k === "raw" && !e.down))) return;
+    if (e.k !== "raw" && e.k !== "media" && this.point && !pointer.epoch && e.k !== "text" && e.k !== "key") return;
+    const input = e.k === "raw" || e.k === "media" ? e : pointer.encode(e);
+    const moving = input.k === "point" || input.k === "drag";
+    const lane = moving ? this.motion : this.dc;
+    if (this.snap.link === "direct" && lane?.readyState === "open") {
       try {
-        this.dc.send(JSON.stringify(e));
+        if (moving && lane.bufferedAmount > 8192) return;
+        lane.send(JSON.stringify(input));
         return;
       } catch {
         // 数据通道刚断时退回 WebSocket
       }
     }
-    this.sendJson({ t: "input", e });
+    this.sendJson({ t: "input", e:input });
   }
 
   selectDisplay(displayId: string): void {
     if (this.snap.phase !== "live") return;
     if (displayId === this.snap.display) return;
     this.cb.onSwap?.();
+    pointer.begin("",0,false);
     this.setSnap({ display: displayId });
     this.sendJson({ t: "look", display: displayId, quality: this.snap.quality });
     this.armRelayFallback();
   }
 
-  setQuality(quality: "smooth" | "sharp"): void {
+  setQuality(quality: Quality): void {
+    if (quality === "auto" && !this.point) return;
     if (this.snap.phase !== "live" || this.snap.quality === quality) return;
     this.cb.onSwap?.();
+    pointer.begin("",0,false);
     this.setSnap({ quality });
     this.armRelayFallback();
     this.sendJson({ t: "look", display: this.snap.display || undefined, quality });
@@ -319,6 +384,7 @@ export class RemoteClient {
   }
 
   pairHome(code: string): boolean {
+    if (far) return false;
     const parts = code.trim().split(".");
     const [id, key] = parts;
     if (parts.length !== 2 || !/^[A-Za-z0-9_-]{8,24}$/.test(id) || key.length !== 43 || unb64(key)?.length !== 32) return false;
@@ -359,6 +425,7 @@ export class RemoteClient {
   }
 
   disconnect(): void {
+    this.releaseKeys?.();
     const wasDevice = this.deviceId !== null || this.snap.usingDevice;
     this.stopped = true;
     this.sendJson({ t: "bye" });
@@ -391,6 +458,16 @@ export class RemoteClient {
     this.invalidScan = false;
 
     // 选钥匙优先级：地址栏 #口令 > localStorage 记住的设备 > sessionStorage 上次扫码口令
+    if (far) {
+      const device = this.saved ?? far.device;
+      const key = device?.key ?? far.secret;
+      const bytes = key && unb64(key);
+      if (bytes && bytes.length === (device ? 32 : 16)) {
+        this.psk = bytes;
+        this.deviceId = device?.id ?? null;
+      } else this.invalidScan = true;
+      return;
+    }
     const rawHash = location.hash.slice(1);
     const scan = decodeScanHash(rawHash);
     if (scan.present) {
@@ -443,7 +520,9 @@ export class RemoteClient {
   /** 页面看不见了：让电脑先别截屏，连接和口令留着，回来接着看。 */
   private onBackground(): void {
     if (this.sleeping) return;
+    this.releaseKeys?.();
     this.sleeping = true;
+    pointer.begin("",0,false);
     this.clearAllTimers();
     if (this.connected() && this.snap.phase === "live") {
       this.setSnap({ asks: [] });
@@ -469,6 +548,7 @@ export class RemoteClient {
       this.startPing();
       this.armRelayFallback();
       this.sendJson({ t: "look", quality:this.snap.quality });
+      if (this.watching === false) this.sendJson({ t: "eyes", on: false });
     } else if (this.snap.phase === "wait") {
       return this.armDeadline(ws, WAIT_MS);
     } else this.sendJson({ t: "ping", at: Date.now() });
@@ -509,7 +589,7 @@ export class RemoteClient {
     }
 
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(`${proto}//${location.host}/p`);
+    const ws = new WebSocket(far ? far.base.replace(/^http/, "ws") + "/p" : `${proto}//${location.host}/p`);
     ws.binaryType = "arraybuffer";
     this.ws = ws;
     this.armDeadline(ws, 10000);
@@ -522,12 +602,13 @@ export class RemoteClient {
 
     ws.onopen = () => {
       if (this.ws !== ws) return;
-      const hello: PhoneHello =
+      const hello: Hello =
         !isDevice && this.token
           ? { name: detectDeviceName(), token: this.token }
           : { name: detectDeviceName() };
       // 扫码重新配对时带上以前的设备号：电脑记新的那条时把旧的换掉
       const old = isDevice ? null : readDevice();
+      if (far) hello.kind = "mac";
       if (old) hello.was = old.id;
       const sealed = sealHello(psk, "phone", mine, hello);
       // 设备号是公开的，换掉旧记录要用旧钥匙证明它属于这个扫码会话。
@@ -575,6 +656,7 @@ export class RemoteClient {
     ws.onclose = () => {
       if (this.ws !== ws) return;
       this.ws = null;
+      this.failCalls();
       this.clearDeadline();
       this.clearPingTimer();
       this.clearRelayTimer();
@@ -650,7 +732,7 @@ export class RemoteClient {
     this.handshakeRejects = this.misses = 0;
     this.backoffMs = FIRST_RETRY_MS;
     // 电脑收到第一帧密文后才确认客户端真有钥匙，防止别人重放 Hello 触发连接
-    this.sendJson({ t: "ping", at: Date.now() });
+    this.sendJson({ t: "ping", at: Date.now(), ...(Array.isArray(res.body?.can) && res.body.can.includes("point") ? {point:true} : {}) });
   }
 
   private failDeviceHandshake(): void {
@@ -666,7 +748,8 @@ export class RemoteClient {
     this.closePeer();
     this.closeSocket();
     // 另一标签页可能已经用同一设备号领到了新钥匙。
-    const saved = readDevice();
+    const saved = this.saved ?? readDevice();
+    this.saved = undefined;
     const codeExpired = saved?.pending === true;
     if (saved && saved.id === this.deviceId && this.psk && saved.key === b64(this.psk)) writeDevice(null);
     this.deviceId = null;
@@ -696,6 +779,17 @@ export class RemoteClient {
 
   private handleMacMsg(msg: MacMsg): void {
     switch (msg.t) {
+      case "back": {
+        const pending=this.calls.get(msg.n);
+        this.calls.delete(msg.n);
+        if(msg.ok) pending?.resolve(msg.data);
+        else pending?.reject(Error(msg.error));
+        return;
+      }
+      case "push":
+        if(msg.p.t==="away") this.setSnap({away:msg.p.undo?undefined:msg.p.do});
+        this.push?.(msg.p);
+        return;
       case "home":
         this.cb.onHomeCode?.(msg.code);
         break;
@@ -713,7 +807,8 @@ export class RemoteClient {
         if (msg.keep && typeof msg.keep.id === "string" && msg.keep.id && typeof msg.keep.key === "string") {
           const decoded = unb64(msg.keep.key);
           if (decoded && decoded.length === 32) {
-            writeDevice({ id: msg.keep.id, key: msg.keep.key });
+            if (far) this.saved = msg.keep;
+            writeDevice({ id: msg.keep.id, key: msg.keep.key }, msg.near);
             // 立刻换成记住的钥匙。主屏幕那把剪贴板里的码只能用一次；扫码来的也一样：
             // 记住的手机一断开，电脑就把那张二维码作废了，再拿它重连永远接不上。
             this.deviceId = msg.keep.id;
@@ -724,12 +819,18 @@ export class RemoteClient {
             this.snap.usingDevice = true;
           }
         }
+        if (far && !msg.keep && msg.near && this.deviceId && this.psk)
+          far.keep({ id: this.deviceId, key: b64(this.psk) }, msg.near);
+        this.watching = undefined;
+        this.point = msg.can?.includes("point") === true;
+        pointer.begin("",0,false);
         this.iceServers = msg.ice;
         this.relayRequested = false;
         this.jpegSeq = 0;
         const active = msg.displays.find((d) => d.id === msg.display) ?? msg.displays[0];
         this.setSnap({
-          phase: "live",
+          phase: "live", can:msg.can??[], away:undefined,
+          quality: this.point ? "auto" : "sharp",
           stuck: false,
           // 断线前那几条不算数了，等电脑重新给；免得对着已经处理过的按下去
           asks: [],
@@ -757,6 +858,8 @@ export class RemoteClient {
       }
       case "displays": {
         const d = msg.list.find((x) => x.id === msg.display) ?? msg.list[0];
+        const previous = this.snap.displays.find(x=>x.id === this.snap.display);
+        if (this.point && (d?.id !== previous?.id || d?.w !== previous?.w || d?.h !== previous?.h)) pointer.begin("",0,false);
         this.setSnap({ displays: msg.list, display: msg.display, screenW: d?.w ?? this.snap.screenW, screenH: d?.h ?? this.snap.screenH });
         break;
       }
@@ -778,9 +881,14 @@ export class RemoteClient {
         break;
       }
       case "rtc":
-        if (!this.sleeping) void this.handleRtc(msg.sdp, msg.ice);
+        if (!far && !this.sleeping) void this.handleRtc(msg.sdp, msg.ice);
         break;
       case "look": {
+        if (this.point) {
+          if (msg.display !== this.snap.display || !msg.epoch || msg.epoch < pointer.epoch) return;
+          if (pointer.epoch && pointer.epoch !== msg.epoch) this.cb.onSwap?.();
+          pointer.begin(msg.display, msg.epoch, msg.local === true, this.snap.displays.find(d=>d.id === msg.display));
+        }
         const wasRelay = this.snap.link === "relay";
         if (msg.link === "direct") {
           this.clearRelayTimer();
@@ -801,6 +909,11 @@ export class RemoteClient {
         this.setSnap({ perms: { screen: msg.screen, input: msg.input } });
         break;
       case "cursor":
+        if (this.point) {
+          if (msg.epoch && msg.seq !== undefined && msg.shape && msg.x >= 0 && msg.x <= 1 && msg.y >= 0 && msg.y <= 1)
+            pointer.report({x:msg.x, y:msg.y, shape:msg.shape, seq:msg.seq, epoch:msg.epoch});
+          break;
+        }
         if (typeof msg.x === "number" && typeof msg.y === "number" && msg.x >= 0 && msg.x <= 1 && msg.y >= 0 && msg.y <= 1) this.cb.onCursor?.(msg.x, msg.y);
         break;
       case "asks":
@@ -857,6 +970,8 @@ export class RemoteClient {
         ev.track.onmute = () => {
           if (this.pc !== pc) return;
           this.signalled = this.frameReady = false;
+          if (this.watching === false) return;
+          if (far) return this.requestRelay();
           this.armRelayFallback();
         };
         ev.track.onunmute = () => {
@@ -866,6 +981,7 @@ export class RemoteClient {
 
       pc.ondatachannel = (ev) => {
         if (this.pc !== pc) return;
+        if (ev.channel.label === "motion") this.motion = ev.channel;
         if (ev.channel.label === "input") {
           this.dc = ev.channel;
           ev.channel.onopen = () => { if (this.pc === pc && this.dc === ev.channel) this.confirmFrame(); };
@@ -944,6 +1060,8 @@ export class RemoteClient {
     this.clearRelayTimer();
     this.relayRequested = false;
     this.signalled = this.frameReady = false;
+    if (this.watching === false) return;
+    if(far) return this.requestRelay();
     this.relayTimer = window.setTimeout(() => {
       this.relayTimer = null;
       if (this.snap.phase === "live" && !this.signalled && !this.sleeping) {
@@ -953,7 +1071,7 @@ export class RemoteClient {
   }
 
   private requestRelay(): void {
-    if (this.snap.phase !== "live" || this.sleeping || this.relayRequested) return;
+    if (this.snap.phase !== "live" || this.sleeping || this.relayRequested || this.watching === false) return;
     this.relayRequested = true;
     this.lastPicture = Date.now();
     this.clearRelayTimer();
@@ -969,7 +1087,7 @@ export class RemoteClient {
         if (Date.now() - this.lastMessage > 3 * PING_INTERVAL_MS) {
           this.retryConnection(); return;
         }
-        if (this.snap.perms.screen && (this.snap.link === "relay" || this.relayRequested) && Date.now() - this.lastPicture > 6600) {
+        if (this.watching !== false && this.snap.perms.screen && (this.snap.link === "relay" || this.relayRequested) && Date.now() - this.lastPicture > 6600) {
           // 静止桌面也定期补帧。信令仍在但没有图像时，只重开采集。
           this.lastPicture = Date.now();
           this.cb.onSwap?.();
@@ -1000,6 +1118,8 @@ export class RemoteClient {
   }
 
   private closePeer(): void {
+    this.motion?.close();
+    this.motion = null;
     this.directStream = null;
     this.frameReady = this.signalled = false;
     this.clearDisconnectFallback();
@@ -1019,6 +1139,7 @@ export class RemoteClient {
   }
 
   private closeSocket(): void {
+    this.failCalls();
     this.clearDeadline();
     if (this.ws) {
       const ws = this.ws;
@@ -1070,7 +1191,14 @@ export class RemoteClient {
   }
 
   private setSnap(patch: Partial<ClientSnapshot>): void {
+    if (this.snap.phase === "live" && patch.phase && patch.phase !== "live") this.releaseKeys?.();
+    if (patch.phase && patch.phase !== "live") pointer.begin("",0,false);
     this.snap = { ...this.snap, ...patch };
+    if(far && patch.phase) {
+      const p=patch.phase;
+      const stage=p==="live"?"live":p==="wait"?"asking":p==="connecting"||p==="reconnecting"&&!this.snap.away?"connecting":p==="forgotten"?"lost":p==="away"||p==="reconnecting"&&this.snap.away?"away":"closed";
+      if(stage!==this.reported){this.reported=stage;far.stage(stage)}
+    }
     this.cb.onState(this.snap);
   }
 }

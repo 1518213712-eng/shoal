@@ -16,6 +16,9 @@ import { hueOf, tintOf, type Water } from "../../shared/waters";
 import type { Settings } from "../../shared/contract";
 import type { RemoteStage } from "../../shared/remote";
 import { isSite } from "../../shared/web";
+import { registerFar, setupFar } from "./far";
+import { reportPower, Wake } from "./power";
+import type { ToShell } from "../../product/shell";
 import { fits, keep } from "./term";
 import { askWeb, closeWeb, forgetWeb, openWeb, setupWeb } from "./web";
 import { busyStatus, forceKillAllowed, restartAllowed, safeSend, shouldPromptForBusy } from "./main-reliability";
@@ -25,6 +28,7 @@ const ROOT = path.resolve(__dirname, "../.."), HOME = process.env.SHARK_HOME || 
 let key = "";
 // 改名群游（Shoal）以后，登录过的官网、窗口位置都还在原来的「Shark Pool」目录里，接着用它
 app.setName("Shoal");
+registerFar();
 if (!process.env.SHARK_HOME) app.setPath("userData", path.join(app.getPath("appData"), "Shark Pool"));
 // 测试时窗口的记录也跟着临时目录走，不碰正式的
 if (process.env.SHARK_HOME) app.setPath("userData", path.join(HOME, "shell"));
@@ -42,6 +46,18 @@ interface Hub { readonly connected: boolean; send(m: object): void; kill(s?: Nod
 /** 这会儿为什么不能睡：有活在干，或者手机连着、等着连。屏幕可以黑，电脑不能睡：睡了网就断。 */
 const why = { work: false, phone: false };
 const stay = () => { const on = why.work || why.phone; if (on && up === undefined) up = powerSaveBlocker.start("prevent-app-suspension"); if (!on && up !== undefined) { powerSaveBlocker.stop(up); up = undefined; } };
+let far: ReturnType<typeof setupFar> | undefined, stopPower: (() => void) | undefined;
+const wake = new Wake(message => { if (hub?.connected && port && !leaving) hub.send(message); });
+function connected() {
+  stopPower?.();
+  const current = hub;
+  stopPower = reportPower(powerMonitor, message => { if (current?.connected && !leaving) current.send(message); });
+  open();
+}
+function detach() {
+  stopPower?.(); stopPower = undefined;
+  far?.close();
+}
 const origin = () => `http://127.0.0.1:${port}`;
 
 // ---------- 日志 ----------
@@ -86,15 +102,16 @@ async function startHub(at?: number) {
   c.stdout!.on("data", (b: Buffer) => log(b.toString())); c.stderr!.on("data", (b: Buffer) => log(b.toString()));
   c.on("message", (m: Said) => {
     if (m.t === "key?" && !leaving) hub?.send({ key });
-    if (m.t === "ready" && m.port && !leaving) { port = m.port; log(`shell: hub ready on ${port}`); open(); }
+    if (m.t === "ready" && m.port && !leaving) { port = m.port; log(`shell: hub ready on ${port}`); connected(); }
     if (!leaving) hear(m);
     if (m.t === "failed" && !leaving) c.removeAllListeners("exit").on("exit", () => { if (leaving) return; if (m.why === "EADDRINUSE" && at !== 0) void startHub(0); else fail(); });
   });
   c.on("error", (e) => log(`shell: hub ${e.message}`));
   c.on("exit", (code, sig) => { if (me === hub) fell(born, `${code ?? sig}`); });
 }
-type Said = { t?: string; port?: number; pid?: number; key?: string; why?: string; settings?: Settings; stage?: RemoteStage; busy?: number; sites?: unknown; perm?: unknown };
+type Said = Partial<Omit<ToShell, "t">> & { t?: string; port?: number; pid?: number; key?: string; why?: string; settings?: Settings; stage?: RemoteStage; busy?: number; sites?: unknown; perm?: unknown };
 function hear(m: Said) {
+  if (m.t === "woke" && m.n !== undefined && m.sent !== undefined) wake.reply({ t: "woke", n: m.n, sent: m.sent });
   if (m.t === "settings" && m.settings) dress(m.settings);
   if (m.t === "remote" && m.stage) watch(m.stage);
   if (m.t === "work") { why.work = !!m.busy; stay(); }
@@ -104,6 +121,7 @@ function hear(m: Said) {
 /** 后台没了：再起一个。没做完的活由新的那个自动接上。 */
 function fell(born: number, how: string) {
   if (leaving) return;
+  detach();
   log(`shell: hub exited ${how}`); watch("off"); why.work = false; stay();
   // 先离开旧地址：页面断了会自己重连，这时那个端口上是谁说不准
   const was = port; port = 0; void win?.loadURL(waiting());
@@ -134,7 +152,7 @@ function join() {
     on: (e, fn) => process.on(e, fn as never), off: (e, fn) => process.off(e, fn as never), gone: (fn) => { if (!process.connected) fn(); else process.once("disconnect", fn); }
   };
   process.on("message", (m: Said) => {
-    if (!leaving && m?.t === "adopt" && m.key && m.port) { key = m.key; port = m.port; pid = m.pid ?? 0; log(`shell: back to the running hub on ${port}`); open(); }
+    if (!leaving && m?.t === "adopt" && m.key && m.port) { key = m.key; port = m.port; pid = m.pid ?? 0; log(`shell: back to the running hub on ${port}`); connected(); }
     if (!leaving) hear(m);
   });
   process.on("disconnect", () => fell(born, "gone"));
@@ -235,7 +253,7 @@ function fence(w: BrowserWindow) {
 }
 function dress(s: Settings) { water = s.water ?? "tide"; setLang(s.lang); if (!follow) dark = s.theme !== "light"; tint(); menu(); }
 /** 跟随系统时不锁颜色，网页才问得到系统真正的深浅。 */
-function tint() { nativeTheme.themeSource = follow ? "system" : dark ? "dark" : "light"; win?.setBackgroundColor(background()); }
+function tint() { nativeTheme.themeSource = follow ? "system" : dark ? "dark" : "light"; win?.setBackgroundColor(background()); far?.look(); }
 
 // ---------- 截屏小窗：手机要连的时候才开，断了就关，屏幕录制的小点跟着灭 ----------
 function watch(stage: RemoteStage) {
@@ -365,7 +383,7 @@ function menu() {
   const item = (label: string, k: string): Electron.MenuItemConstructorOptions => ({ label, accelerator: `Cmd+${k}`, registerAccelerator: false, click: press(k) });
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: t("群游"), submenu: [{ role: "about", label: t("关于群游") }, { type: "separator" }, item(t("设置"), ","), { type: "separator" }, { role: "hide", label: t("隐藏群游") }, { role: "hideOthers", label: t("隐藏其他") }, { type: "separator" }, { role: "quit", label: t("退出群游") }] },
-    { label: t("对话"), submenu: [item(t("新对话"), "N"), item(t("搜索"), "K"), { type: "separator" }, { role: "close", label: t("关闭窗口") }] },
+    { label: t("对话"), submenu: [item(t("新对话"), "N"), item(t("搜索"), "K"), { type: "separator" }, { label: t("断开"), click: () => far?.disconnect() }, { role: "close", label: t("关闭窗口") }] },
     { label: t("编辑"), submenu: [{ role: "undo", label: t("撤销") }, { role: "redo", label: t("重做") }, { type: "separator" }, { role: "cut", label: t("剪切") }, { role: "copy", label: t("复制") }, { role: "paste", label: t("粘贴") }, { role: "selectAll", label: t("全选") }] },
     { label: t("显示"), submenu: [{ role: "reload", label: t("重新加载") }, { role: "zoomIn", label: t("放大") }, { role: "zoomOut", label: t("缩小") }, { role: "resetZoom", label: t("原始大小") }, { type: "separator" }, { role: "togglefullscreen", label: t("全屏") }] },
     { role: "windowMenu", label: t("窗口") },
@@ -392,7 +410,7 @@ app.on("before-quit", (e) => {
     const n = status.count ?? 0;
     const how = shouldPromptForBusy(status) ? dialog.showMessageBoxSync({ type: "question", message: status.known ? t("仍有 {n} 段对话在执行任务", { n }) : t("无法确认是否还有任务在执行"), detail: status.known ? t("可以只关闭窗口，任务在后台继续，重新打开后回到当前进度") : t("后台没有回应。选「退出，任务继续」不会停掉正在做的事"), buttons: [t("退出，任务继续"), t("停止并退出"), t("取消")], defaultId: 0, cancelId: 2 }) : 1;
     if (how === 2) { quitting = false; return; }
-    leaving = true; clearTimeout(restart); restart = undefined; watch("off"); closeWeb();
+    leaving = true; clearTimeout(restart); restart = undefined; watch("off"); detach(); closeWeb();
     // 后台看到外壳没了、手里还有活，会自己留下
     if (how === 0) return app.quit();
     const c = hub; if (!c) return app.quit();
@@ -401,7 +419,7 @@ app.on("before-quit", (e) => {
   });
 });
 // 系统关机、重启或注销时不能等待后台回复，也不能弹出退出确认框。
-const leaveForSystem = () => { leaving = true; quitting = true; clearTimeout(restart); restart = undefined; watch("off"); closeWeb(); };
+const leaveForSystem = () => { leaving = true; quitting = true; clearTimeout(restart); restart = undefined; watch("off"); detach(); closeWeb(); };
 powerMonitor.on("shutdown", leaveForSystem);
 /** 贴进来的图存成了文件，对话早过去了还留着：一个月以前的清掉。 */
 function tidy() {
@@ -414,6 +432,12 @@ void app.whenReady().then(() => {
   session.defaultSession.setPermissionRequestHandler((_w, p, done) => done(p === "clipboard-sanitized-write"));
   session.defaultSession.setPermissionCheckHandler((_w, p) => p === "clipboard-sanitized-write");
   screen.on("display-added", screens).on("display-removed", screens).on("display-metrics-changed", (_e: unknown, _d: unknown, what: string[]) => { if (what.some((x) => x !== "workArea")) screens(); }) /* 程序坞、菜单栏一显一隐也会报 workArea 变了，点个窗口就来一次，和画面无关 */;
+  far = setupFar({
+    home: HOME, dir: path.join(ROOT, "phone/dist"), wake, look: () => ({ lang: lang(), water, night: dark }),
+    change: list => { if (!leaving && win?.webContents.getURL().startsWith(origin() + "/")) win.webContents.send("far:change", list); },
+  });
+  app.once("will-quit", () => far?.dispose());
+  for (const [method, fn] of Object.entries(far.api)) on("far:" + method, fn);
   setupWeb({ send: (m) => { if (hub?.connected) hub.send(m); }, log });
   menu();
   if (adopted) return join();

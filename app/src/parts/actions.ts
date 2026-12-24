@@ -177,6 +177,10 @@ export const ACT: Record<string, (id: string, el: HTMLElement) => void> = {
     repanel();
   },
   desc: () => describe(),
+  unwait: () => {
+    const k = talk();
+    if (k?.raw.quotaWait) void call("talk.stop", { talk: k.id, waitOnly: true }).catch(say);
+  },
   resume: () => {
     S.draft = null;
     S.to = "same";

@@ -31,6 +31,8 @@ import { mirror, handoff, checkpoint } from "./sync";
 import { me, unanswered, words } from "./messages";
 import { cutItem, over } from "./control";
 import { run } from "./run";
+import { waitLead } from "./quotaWait";
+import { pump } from "./jobs";
 import { digest } from "./tools";
 
 // ---------- 推进 ----------
@@ -39,7 +41,7 @@ export function refresh(ctx: PoolState, s: Saved) {
     k = s.talk,
     busy = !!l.voice || k.jobs.some((j) => !j.ext && !isDone(j));
   for (const j of k.jobs) if (!j.ext && !isDone(j)) j.state = ctx.asks.some((a) => a.job === j.id) ? "wait" : "work";
-  k.state = ctx.asks.some((a) => a.talk === k.id) ? "wait" : l.run || l.starting || busy ? "work" : "done";
+  k.state = ctx.asks.some((a) => a.talk === k.id) ? "wait" : l.run || l.starting || k.quotaWait || busy ? "work" : "done";
   k.touched = Date.now();
   ctx.store.saveTalk(s);
 }
@@ -92,6 +94,8 @@ async function turn(ctx: PoolState, s: Saved, again = false): Promise<void> {
     // 异常信息里可能含有启动参数或对话内容。
     ctx.o.log("总控回合异常中断");
     cutTurn(ctx, s, "error", (e as Error).message);
+  } finally {
+    if (ctx.autoLeads.delete(s)) pump(ctx);
   }
 }
 
@@ -364,7 +368,6 @@ async function speak(ctx: PoolState, s: Saved, again: boolean, back: { undo?: ()
   if (!end.ok) {
     if (!scribe.any) undo();
     if (!end.stopped && !l.halt) {
-      if (end.why === "quota") ctx.o.accounts.spent(k.boss);
       if (end.why === "login") ctx.o.accounts.expired?.(k.boss);
       if (end.why === "plan") ctx.o.accounts.barred?.(k.boss, t("当前套餐不支持此项"));
       return cutTurn(ctx, s, end.why ?? "error", end.error ?? "");
@@ -377,6 +380,8 @@ function cutTurn(ctx: PoolState, s: Saved, why: Why, text: string) {
   clearTurn(ctx, s);
   lively(ctx, s).halt = why;
   cutItem(ctx, s, why, text);
+  if (why === "quota") return waitLead(ctx, s);
+  s.back.manual = true;
   settle(ctx, s);
 }
 

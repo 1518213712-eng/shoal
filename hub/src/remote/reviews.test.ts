@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import type { Ask } from "../../../shared/contract";
-import { accepts, mobileReview } from "./reviews";
+import type { Member, Talk } from "../../../product/contract";
+import { accepts, mobileReview, origin } from "./reviews";
 
 const ask:Ask={id:"a",kind:"run",who:"codex",at:42,project:"p",talk:"t",title:"运行测试"};
 it("长于旧上限的参数仍能核对到最后一个字",()=>{
@@ -35,10 +36,38 @@ it("手机回来的选项要是这道题里的；没看到选项就按出来的�
 });
 
 it("显示相同、空白或超出传输上限的选项留给电脑处理", () => {
-  for (const titles of [["A B", "A  B"], [" "], ["a".repeat(4097)], Array.from({length: 33}, (_, i) => String(i))]) {
+  for (const titles of [["é", "e\u0301"], ["A B", "A  B"], [" "], ["a".repeat(4097)], Array.from({length: 33}, (_, i) => String(i))]) {
     const a = mobileReview({ ...question, multi: true, options: titles.map(title => ({ title })) }, "Claude");
     expect(a.options).toBeUndefined();
     expect(accepts(a, true, [titles[0]!])).toBe(false);
     expect(accepts(a, false)).toBe(false);
   }
+});
+
+it("同一家接着几件活时按 job 认，不按人名；总控自己问的不带派发人", () => {
+  const members = [{ id: "claude", base: "claude", name: "Claude" }, { id: "codex", base: "codex", name: "Codex" },
+    { id: "mine", base: "", name: "小助手", agent: { of: "codex" } }] as unknown as Member[];
+  const talk = { jobs: [{ id: "j1", who: "codex", title: "编译" }, { id: "j2", who: "codex", title: "测试" }, { id: "j3", who: "mine", title: "检查" }], ses: [] } as unknown as Talk;
+  const by = { name: "Claude", face: "claude" };
+  const from = (a: Partial<Ask>) => origin({ ...ask, ...a }, members, talk);
+  expect(from({ job: "j1", by: "claude" })).toEqual({ who: "Codex", face: "codex", by, task: "编译" });
+  expect(from({ job: "j2", by: "claude" }).task).toBe("测试");
+  expect(from({ job: "j3", by: "claude", who: "mine" })).toEqual({ who: "小助手", face: "codex", by, task: "检查" });
+  expect(from({ who: "claude" })).toEqual({ who: "Claude", face: "claude" });
+  // 那件活已经找不到了：不拿同名的顶上
+  expect(from({ job: "gone", by: "claude" })).toEqual({ who: "Codex", face: "codex", by });
+  expect(origin({ ...ask, who: "left" }, members)).toEqual({ who: "left" });
+});
+it("同一家同时开着两个对话：卡片上的名字和列表一样带号", () => {
+  const members = [{ id: "claude", base: "claude", name: "Claude" }, { id: "codex", base: "codex", name: "Codex" }] as unknown as Member[];
+  const talk = { boss: "claude", ses: [{ id: "s1", who: "codex" }, { id: "s2", who: "codex" }],
+    jobs: [{ id: "j1", who: "codex", ses: "s1", title: "编译", from: 1 }, { id: "j2", who: "codex", ses: "s2", title: "测试", from: 2 }] } as unknown as Talk;
+  expect(["j1", "j2"].map(job => origin({ ...ask, job, by: "claude" }, members, talk).who)).toEqual(["Codex", "Codex 2"]);
+});
+it("完整版和短版都带谁派的、哪件活，短版的标题截短", () => {
+  const by = { name: "Claude", face: "claude" }, from = { face: "codex", by, task: "长".repeat(300) };
+  expect(mobileReview(ask, "Codex", "天气", from)).toMatchObject(from);
+  const short = mobileReview({ ...ask, detail: "字".repeat(9000) }, "Codex", "天气", from);
+  expect(short).toMatchObject({ face: "codex", by, task: "长".repeat(60) + "…", desktopOnly: true });
+  expect(short.detail).toBeUndefined();
 });

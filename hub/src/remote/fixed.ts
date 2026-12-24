@@ -8,12 +8,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { t } from "../../../shared/i18n";
+import { t } from "../../../product/i18n";
 import type { RemoteDevice } from "../../../shared/remote";
 import { b64, unb64 } from "../../../shared/secure";
 import { hire, killTree, plainEnv } from "../own";
 
-interface Device extends RemoteDevice { key: string }
+interface Device extends RemoteDevice { kind?: "app" | "mac"; local?: true; key: string }
 interface Saved {
   fixed?: { host: string; tunnel: string; cred: string };
   always: boolean;
@@ -59,20 +59,28 @@ export class Fixed {
   get always() { return this.v.always; }
   setAlways(on: boolean) { this.v.always = on; this.save(); }
   /** 给界面看的：没有钥匙。 */
-  list(): RemoteDevice[] { return this.v.devices.map(({ key: _, ...d }) => d); }
+  list() {
+    return this.v.devices.map(({ key: _, kind, local, ...d }) => ({ ...d, ...(kind && { kind }) }));
+  }
   private find(id: string) {
     this.expire();
     return this.v.pending?.id === id ? this.v.pending : this.v.devices.find((x) => x.id === id);
   }
-  key(id: string): Uint8Array | undefined { const d = this.find(id); return d ? unb64(d.key) : undefined; }
+  get hasFixed() { return this.v.devices.some(d => !d.local); }
+  get hasNative() { return this.v.devices.some(d => d.kind === "app" || d.kind === "mac"); }
+  key(id: string, near = false): Uint8Array | undefined {
+    const d = this.find(id);
+    if (!d || (near ? !d.kind || d === this.v.pending : d.local)) return;
+    return unb64(d.key);
+  }
   pend(name: string, now: number) {
     const id = b64(randomBytes(8)), key = b64(randomBytes(32));
     this.v.pending = { id, key, name, added: now, until: now + 600000 };
     this.save();
     return { id, key };
   }
-  remember(name: string, now: number, homeId?: string) {
-    const d: Device = { id: homeId ?? b64(randomBytes(8)), key: b64(randomBytes(32)), name, added: now, seen: now, ...(homeId ? { home: true } : {}) };
+  remember(name: string, now: number, homeId?: string, kind?: Device["kind"], local?: true) {
+    const d: Device = { kind, local, id: homeId ?? b64(randomBytes(8)), key: b64(randomBytes(32)), name, added: now, seen: now, ...(homeId ? { home: true } : {}) };
     // 太多了就丢最久没来的：一个人没有这么多手机
     this.v.devices = [d, ...this.v.devices].sort((a, b) => (b.seen ?? b.added) - (a.seen ?? a.added)).slice(0, MOST);
     this.save();
@@ -137,7 +145,7 @@ export class Fixed {
   /** 不用了：隧道删掉，凭据删掉，记住的手机也忘掉（它们只认这个网址）。域名上那条解析 cloudflared 删不了。 */
   async drop(signal?: AbortSignal) {
     const f = this.v.fixed; if (!f) return;
-    delete this.v.fixed; delete this.v.pending; this.v.devices = []; this.save();
+    delete this.v.fixed; delete this.v.pending; this.v.devices = this.v.devices.filter(d => d.local); this.save();
     await this.run(["tunnel", "delete", "-f", f.tunnel], 30000, signal);
     fs.rmSync(f.cred, { force: true });
   }

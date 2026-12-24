@@ -20,6 +20,8 @@ import {
 import { EFFORT } from "./state";
 
 export interface Opt {
+  dot?: import("../../product/far").FarStage;
+  action?: string;
   label: string;
   hint?: string;
   on?: boolean;

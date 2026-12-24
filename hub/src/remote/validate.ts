@@ -1,4 +1,6 @@
-import { KEYS, type HostOut, type InputMsg, type PhoneHello, type PhoneMsg } from "../../../shared/remote";
+import { KEYS } from "../../../shared/remote";
+
+import type { Hello, FromCapture as HostOut, Control as InputMsg, FromPhone as PhoneMsg } from "../../../product/phone";
 
 export function parse(s: string): unknown {
   try {
@@ -27,13 +29,70 @@ export function lanAddress(v: unknown): v is string {
   return a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
 }
 
-export function hello(v: unknown): v is PhoneHello {
-  return object(v) && only(v, "name", "token", "was") && !!name(v.name) && (v.token === undefined || str(v.token)) && (v.was === undefined || str(v.was, 24));
+export function hello(v: unknown): v is Hello {
+  return object(v) && only(v, "name", "token", "was", "kind") && (v.kind === undefined || v.kind === "app" || v.kind === "mac") && !!name(v.name) && (v.token === undefined || str(v.token)) && (v.was === undefined || str(v.was, 24));
 }
+
+const serial = (n: unknown) => Number.isSafeInteger(n) && Number(n) > 0;
+
+const mods = (v: Record<string, unknown>) => v.mods === undefined ||
+  (Array.isArray(v.mods) && v.mods.length <= 4 && new Set(v.mods).size === v.mods.length &&
+    v.mods.every(m => ["cmd", "alt", "shift", "ctrl"].includes(m)));
+
+function point(v: Record<string, unknown>): boolean {
+  const keys = ["k", "seq", "epoch", "x", "y"];
+  if (!serial(v.seq) || !serial(v.epoch) || !range(v.x, 0, 1) || !range(v.y, 0, 1)) return false;
+  switch (v.k) {
+    case "point":
+    case "drag":
+      return only(v, ...keys, "after") && Number.isSafeInteger(v.after) && range(v.after, 0, Number(v.seq) - 1);
+    case "settle": return only(v, ...keys);
+    case "down":
+    case "up": return only(v, ...keys, "b", "mods") && mods(v) && (v.b === "left" || v.b === "right");
+    case "click":
+      return only(v, ...keys, "b", "n", "snap", "mods") && mods(v) && (v.b === "left" || v.b === "right") &&
+        (v.n === undefined || v.n === 1 || v.n === 2 || v.n === 3) &&
+        (v.snap === undefined || typeof v.snap === "boolean");
+    case "scroll":
+      return only(v, ...keys, "phase", "dx", "dy", "vx", "vy") &&
+        ["begin", "change", "end", "cancel"].some(p => p === v.phase) &&
+        range(v.dx, -1, 1) && range(v.dy, -1, 1) && range(v.vx, -8, 8) && range(v.vy, -8, 8);
+    default: return false;
+  }
+}
+
+// 与输入助手的虚拟键码表逐项核对。只传位置，不在这里翻译字符。
+export const rawCodes = {
+  KeyA: 0, KeyS: 1, KeyD: 2, KeyF: 3, KeyH: 4, KeyG: 5,
+  KeyZ: 6, KeyX: 7, KeyC: 8, KeyV: 9, IntlBackslash: 10, KeyB: 11,
+  KeyQ: 12, KeyW: 13, KeyE: 14, KeyR: 15, KeyY: 16, KeyT: 17,
+  Digit1: 18, Digit2: 19, Digit3: 20, Digit4: 21, Digit6: 22, Digit5: 23,
+  Equal: 24, Digit9: 25, Digit7: 26, Minus: 27, Digit8: 28, Digit0: 29,
+  BracketRight: 30, KeyO: 31, KeyU: 32, BracketLeft: 33, KeyI: 34, KeyP: 35,
+  Enter: 36, KeyL: 37, KeyJ: 38, Quote: 39, KeyK: 40, Semicolon: 41,
+  Backslash: 42, Comma: 43, Slash: 44, KeyN: 45, KeyM: 46, Period: 47,
+  Tab: 48, Space: 49, Backquote: 50, Backspace: 51, Escape: 53, MetaRight: 54,
+  MetaLeft: 55, ShiftLeft: 56, CapsLock: 57, AltLeft: 58, ControlLeft: 59, ShiftRight: 60,
+  AltRight: 61, ControlRight: 62, Fn: 63, F17: 64, NumpadDecimal: 65, NumpadMultiply: 67,
+  NumpadAdd: 69, NumLock: 71, AudioVolumeUp: 72, AudioVolumeDown: 73, AudioVolumeMute: 74, NumpadDivide: 75,
+  NumpadEnter: 76, NumpadSubtract: 78, F18: 79, F19: 80, NumpadEqual: 81, Numpad0: 82,
+  Numpad1: 83, Numpad2: 84, Numpad3: 85, Numpad4: 86, Numpad5: 87, Numpad6: 88,
+  Numpad7: 89, F20: 90, Numpad8: 91, Numpad9: 92, IntlYen: 93, IntlRo: 94,
+  NumpadComma: 95, F5: 96, F6: 97, F7: 98, F3: 99, F8: 100,
+  F9: 101, Lang2: 102, F11: 103, Lang1: 104, F13: 105, F16: 106,
+  F14: 107, F10: 109, ContextMenu: 110, F12: 111, F15: 113, Insert: 114,
+  Home: 115, PageUp: 116, Delete: 117, F4: 118, End: 119, F2: 120,
+  PageDown: 121, F1: 122, ArrowLeft: 123, ArrowRight: 124, ArrowDown: 125, ArrowUp: 126,
+  Help: 114, KanaMode: 104, NumpadClear: 71,
+} as const;
 
 export function input(v: unknown): v is InputMsg {
   if (!object(v)) return false;
+  if ("seq" in v) return point(v);
   switch (v.k) {
+    case "raw":
+      return only(v, "k", "code", "down", "again") && str(v.code, 32) && Object.hasOwn(rawCodes, v.code) &&
+        typeof v.down === "boolean" && (!("again" in v) || v.down && v.again === true);
     case "move":
     case "scroll":
       return only(v, "k", "dx", "dy") && range(v.dx, -1, 1) && range(v.dy, -1, 1);
@@ -47,6 +106,8 @@ export function input(v: unknown): v is InputMsg {
         only(v, "k", "b", "n") &&
         (v.n === undefined || (v.k === "click" && (v.n === 1 || v.n === 2 || v.n === 3)))
       );
+    case "media":
+      return only(v, "k", "key") && ["play", "prev", "next", "louder", "quieter", "mute"].some(k => k === v.key);
     case "text":
       return only(v, "k", "s") && str(v.s, 2000) && !/\p{Cs}/u.test(v.s);
     case "key":
@@ -54,11 +115,7 @@ export function input(v: unknown): v is InputMsg {
         only(v, "k", "key", "mods") &&
         str(v.key) &&
         (KEYS.some((k) => k === v.key) || /^[\p{L}\p{N}\p{P}\p{S}]$/u.test(v.key)) &&
-        (v.mods === undefined ||
-          (Array.isArray(v.mods) &&
-            v.mods.length <= 4 &&
-            new Set(v.mods).size === v.mods.length &&
-            v.mods.every((m) => ["cmd", "alt", "shift", "ctrl"].includes(m))))
+        mods(v)
       );
     default:
       return false;
@@ -90,6 +147,10 @@ function rtc(v: Record<string, unknown>, type: string) {
 export function phone(v: unknown): v is PhoneMsg {
   if (!object(v)) return false;
   switch (v.t) {
+    case "eyes": return only(v, "t", "on") && typeof v.on === "boolean";
+    case "call":
+      return only(v, "t", "n", "do", "arg") && Number.isSafeInteger(v.n) && Number(v.n) > 0 &&
+        str(v.do, 64) && v.do.length > 0 && object(v.arg);
     case "rtc":
       return rtc(v, "answer");
     case "input":
@@ -100,14 +161,14 @@ export function phone(v: unknown): v is PhoneMsg {
     case "relay":
       return only(v, "t");
     case "ping":
-      return only(v, "t", "at") && Number.isFinite(v.at);
+      return only(v, "t", "at", "point") && (v.point === undefined || v.point === true) && Number.isFinite(v.at);
     case "ack":
       return only(v, "t", "n") && Number.isSafeInteger(v.n) && Number(v.n) >= 0;
     case "look":
       return (
         only(v, "t", "display", "quality") &&
         (v.display === undefined || id(v.display)) &&
-        (v.quality === undefined || v.quality === "smooth" || v.quality === "sharp")
+        (v.quality === undefined || v.quality === "smooth" || v.quality === "sharp" || v.quality === "auto")
       );
     case "watch":
       return only(v, "t", "talk") && (v.talk === null || (str(v.talk, 256) && v.talk.length > 0));
@@ -138,7 +199,8 @@ export function host(v: unknown): v is HostOut {
       return rtc(v, "offer");
     case "look":
       return (
-        only(v, "t", "display", "w", "h", "link") &&
+        only(v, "t", "display", "w", "h", "link", "epoch", "local") &&
+        (v.epoch === undefined || serial(v.epoch)) && (v.local === undefined || typeof v.local === "boolean") &&
         id(v.display) &&
         size(v.w) &&
         size(v.h) &&

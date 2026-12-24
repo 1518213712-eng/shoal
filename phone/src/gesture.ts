@@ -1,4 +1,5 @@
 import type { InputMsg } from "../../shared/remote";
+import { pointer, type Scroll } from "./pointer";
 import { buzz } from "./feel";
 
 export type ControlMode = "trackpad" | "direct";
@@ -83,6 +84,11 @@ export class StageController {
   private oneStartT = 0;
 
   // 合并高频移动，控制在合理发送节奏
+  private fine?: { dx: number; dy: number; dt: number; timer: number };
+  private scrolling = false;
+  private lastScroll = 0;
+  private vx = 0;
+  private vy = 0;
   private pendingMoveX = 0;
   private pendingMoveY = 0;
   private moveFlushTimer: number | null = null;
@@ -116,6 +122,12 @@ export class StageController {
     this.on = stage;
     this.surface = surface;
     this.cb = cb;
+    pointer.layer.attach(surface);
+    pointer.onMove = ({x, y}) => {
+      this.cursorX = x;
+      this.cursorY = y;
+      if (!this.surface.closest("[data-mouse]") && (this.mode === "trackpad" || this.state === "idle")) this.followCursor();
+    };
 
     document.addEventListener("touchstart", e => {
       if (this.state !== "idle" && !this.on.contains(e.target as Node)) this.interrupt();
@@ -139,6 +151,7 @@ export class StageController {
     if (this.mode === mode) return;
     this.interrupt();
     this.mode = mode;
+    pointer.direct = mode === "direct";
   }
 
   getMode(): ControlMode {
@@ -326,6 +339,7 @@ export class StageController {
     }
     this.on = el;
     this.cb.onActivity();
+    if (pointer.epoch && e.touches.length === 1) this.endScroll(true);
 
     if (e.targetTouches.length === 1) {
       const t = e.targetTouches[0]!;
@@ -363,6 +377,9 @@ export class StageController {
         this.cb.onInput({ k: "up", b: "left" });
         this.cb.onDragChange(false);
       }
+      this.discardFine();
+      this.flushMove();
+      if (this.scrolling) this.endScroll(true);
       this.enterTwoFinger(e.targetTouches[0]!, e.targetTouches[1]!);
       return;
     }
@@ -410,17 +427,22 @@ export class StageController {
       const t = e.targetTouches[0]!;
       if (t.identifier !== this.oneId) return;
       const p = this.point(t.clientX, t.clientY);
-      const dxPx = p.x - this.oneLastX;
-      const dyPx = p.y - this.oneLastY;
+      let dxPx = p.x - this.oneLastX;
+      let dyPx = p.y - this.oneLastY;
       const dtMs = Math.max(4, Math.min(50, now - this.oneLastT));
 
-      if (this.state === "one-pending") {
+      const crossing = this.state === "one-pending";
+      if (crossing) {
         const slop = this.mode === "trackpad" ? MOVE_SLOP_PX : DIRECT_SLOP_PX;
         if (Math.hypot(p.x - this.oneStartX, p.y - this.oneStartY) <= slop) {
           return;
         }
         this.clearHoldTimer();
         if (this.mode === "trackpad") {
+          // 刚越过死区时只走多出来的距离。
+          const excess = 1 - slop / Math.hypot(dxPx, dyPx);
+          dxPx *= excess;
+          dyPx *= excess;
           this.state = "one-move";
         } else {
           // 直接点模式：单指滑动就是滚轮，滚的是手指按着的那个窗口
@@ -454,23 +476,49 @@ export class StageController {
         return;
       }
 
-      // 触控板移动 / 拖拽移动：带速度加速度，慢滑精确、快滑走得远
-      const speed = Math.hypot(dxPx, dyPx) / dtMs;
-      // 整块屏幕缩在手机宽度里，慢滑也按画面一比一走的话，小按钮会一滑就过；放大以后已经够细，不再压
-      const slow = Math.min(0.85, 0.32 * this.zoom);
-      const gain = slow + (3 - slow) * Math.min(1, Math.pow(speed / 1.3, 1.25));
-      // 放大以后手指挪多远，画面上的鼠标也只挪差不多那么远：放大就是为了点准小东西
-      const dx = clamp((dxPx * gain) / (this.baseW * this.zoom), -0.5, 0.5);
-      const dy = clamp((dyPx * gain) / (this.baseH * this.zoom), -0.5, 0.5);
-      this.localT = performance.now();
-
-      this.cursorX = clamp(this.cursorX + dx, 0, 1);
-      this.cursorY = clamp(this.cursorY + dy, 0, 1);
-      this.followCursor();
-      this.showPointer();
-      this.queueMove(dx, dy);
+      // 微动只留最后一个样本。连续细调每帧放行上一个，抬手前 32 ms 的孤立抖动丢掉。
+      if (this.fine) {
+        const {dx, dy, dt} = this.fine;
+        this.discardFine();
+        this.track(dx, dy, dt);
+      }
+      if (!crossing && this.state === "one-move" && Math.hypot(dxPx, dyPx) <= 2.5) {
+        this.fine = {dx:dxPx, dy:dyPx, dt:dtMs, timer:window.setTimeout(() => {
+          this.fine = undefined;
+          this.track(dxPx, dyPx, dtMs);
+        }, 32)};
+        return;
+      }
+      this.track(dxPx, dyPx, dtMs);
     }
   };
+
+  private discardFine() {
+    if (this.fine) window.clearTimeout(this.fine.timer);
+    this.fine = undefined;
+  }
+
+  private track(dxPx: number, dyPx: number, dtMs: number) {
+    // 触控板移动 / 拖拽移动：带速度加速度，慢滑精确、快滑走得远
+    const speed = Math.hypot(dxPx, dyPx) / dtMs;
+    // 整块屏幕缩在手机宽度里，慢滑也按画面一比一走的话，小按钮会一滑就过；放大以后已经够细，不再压
+    const slow = Math.min(0.85, 0.32 * this.zoom);
+    const gain = slow + (3 - slow) * Math.min(1, Math.pow(speed / 1.3, 1.25));
+    // 放大以后手指挪多远，画面上的鼠标也只挪差不多那么远：放大就是为了点准小东西
+    const dx = clamp((dxPx * gain) / (this.baseW * this.zoom), -0.5, 0.5);
+    const dy = clamp((dyPx * gain) / (this.baseH * this.zoom), -0.5, 0.5);
+    this.localT = performance.now();
+
+    if (pointer.epoch) {
+      this.cb.onInput({k:"move", dx, dy});
+      return;
+    }
+    this.cursorX = clamp(this.cursorX + dx, 0, 1);
+    this.cursorY = clamp(this.cursorY + dy, 0, 1);
+    this.followCursor();
+    this.showPointer();
+    this.queueMove(dx, dy);
+  }
 
   private handleTwoMove(t0: Touch, t1: Touch): void {
     const p0 = this.point(t0.clientX, t0.clientY);
@@ -560,6 +608,8 @@ export class StageController {
     if (e.currentTarget !== this.on) return;
     const now = performance.now();
 
+    this.discardFine();
+    if (this.scrolling) this.endScroll(false);
     if (this.state === "two") {
       if (this.twoKind === "pinch" && this.zoom > 1 && this.zoom < ZOOM_SNAP) this.resetZoom();
       if (e.targetTouches.length === 0) {
@@ -617,6 +667,10 @@ export class StageController {
     }
 
     if (this.state === "one-move" && e.targetTouches.length === 0) {
+      if (pointer.epoch) {
+        const last = {k:"to", ...pointer.at, settle:true} as const;
+        this.cb.onInput(last);
+      }
       this.flushMove();
       this.state = "idle";
       return;
@@ -645,6 +699,8 @@ export class StageController {
 
   /** 切屏或打开进度时丢掉排队的移动，只补发必要的松手。 */
   interrupt(): void {
+    this.discardFine();
+    if (this.scrolling) this.endScroll(true);
     this.lastTapT = -Infinity;
     this.pendingMoveX = this.pendingMoveY = this.pendingScrollX = this.pendingScrollY = 0;
     this.cancelGesture();
@@ -690,7 +746,29 @@ export class StageController {
     this.cb.onInput({ k: "move", dx, dy });
   }
 
+  private endScroll(cancel: boolean) {
+    const fling = !cancel && performance.now() - this.lastScroll < 65;
+    this.scroll(cancel ? "cancel" : "end", 0, 0, fling ? this.vx : 0, fling ? this.vy : 0);
+    this.scrolling = false;
+    this.vx = this.vy = 0;
+  }
+
+  private scroll(phase: Scroll["phase"], dx: number, dy: number, vx = 0, vy = 0) {
+    const msg = {k:"scroll", dx:clamp(dx,-1,1), dy:clamp(dy,-1,1), originalX:dx, originalY:dy, phase, vx, vy} as const;
+    this.cb.onInput(msg);
+  }
+
   private queueScroll(dx: number, dy: number): void {
+    if (pointer.epoch) {
+      const now = performance.now();
+      const dt = this.scrolling ? clamp(now - this.lastScroll, 8, 80) : 20;
+      this.vx = clamp(.4*this.vx + .6*dx*1000/dt, -8, 8);
+      this.vy = clamp(.4*this.vy + .6*dy*1000/dt, -8, 8);
+      this.lastScroll = now;
+      this.scroll(this.scrolling ? "change" : "begin", dx, dy, this.vx, this.vy);
+      this.scrolling = true;
+      return;
+    }
     this.pendingScrollX += dx;
     this.pendingScrollY += dy;
     if (this.scrollFlushTimer === null) {

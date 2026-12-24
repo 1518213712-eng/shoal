@@ -6,6 +6,7 @@ import { cutItem, begin, over } from "./control";
 import { settle, addNote } from "./settle";
 import { pump, launchPlan } from "./jobs";
 import { restoreCodexFailureAsk } from "./quota";
+import { waitLead } from "./quotaWait";
 import { close } from "./approval";
 
 // ---------- 起来和退出 ----------
@@ -61,7 +62,14 @@ export function recover(ctx: PoolState) {
       );
     }
     delete s.back.sent;
-    if (k.state === "done" && !s.back.queue.length) {
+    if (k.quotaWait) {
+      lively(ctx, s).halt = "quota";
+      // 构造 Pool 时服务器还不能接收状态推送。
+      queueMicrotask(() => {
+        if (!ctx.closing && k.quotaWait && ctx.store.talks.get(k.id) === s) waitLead(ctx, s);
+      });
+    } else if (s.back.manual) lively(ctx, s).halt = "quit";
+    if (k.state === "done" && (!s.back.queue.length || s.back.manual)) {
       if (s.back.inbox.length) lively(ctx, s).halt = "quit";
       continue;
     }
@@ -89,19 +97,13 @@ export function recover(ctx: PoolState) {
       ctx.store.saveTalk(s, true);
       continue;
     }
-    if (
-      held &&
-      rest.length &&
-      rest.every((j) => j.hold && held[j.id]) &&
-      !rest.some((j) => j.blocked) &&
-      !s.back.queue.length &&
-      !s.back.reply &&
-      !s.back.inbox.length &&
-      !s.back.turning
-    ) {
+    // 总控断在原地时，压着的消息和交回也不能触发崩溃重试。
+    const paused = k.quotaWait || s.back.manual;
+    if ((paused || (rest.length && !s.back.queue.length && !s.back.reply && !s.back.inbox.length && !s.back.turning)) &&
+      rest.every(j => j.hold && held?.[j.id])) {
       reopen();
       for (const j of rest) {
-        const { tried, ...h } = held[j.id]!,
+        const { tried, ...h } = held![j.id]!,
           plan: Plan = { ...h, s, job: j, tried: new Set(tried), started: true, fixed: true };
         ctx.plans.set(j.id, plan);
         queueMicrotask(() => launchPlan(ctx, plan, true));
@@ -223,6 +225,7 @@ export function shut(ctx: PoolState, quit = true) {
   for (const s of ctx.store.talks.values()) {
     const l = ctx.live.get(s);
     if (!l) continue;
+    l.cancelQuota?.("shutdown");
     l.run?.stop();
     l.voice?.abort();
     for (const r of l.jobs.values()) r.stop();

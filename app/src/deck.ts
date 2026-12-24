@@ -47,7 +47,7 @@ function actions(): { id: string; name: string; hint: string; more: string; icon
     page("quota", tr("额度"), tr("各家还剩多少、什么时候恢复"), "bars", also`quota usage 用量 余额`),
     ...(p.id ? [page("memo", tr("共同记忆"), tr("这个项目里每一位都知道的事"), "book", also`memory 记忆`)] : []),
     page("skills", tr("技能"), tr("各家用得上的技能"), "skills", "skills"),
-    page("pair", tr("手机"), tr("扫码，用手机遥控这台电脑"), "phone", also`phone remote 遥控 二维码`),
+    page("pair", tr("连接"), tr("用手机或另一台 Mac 控制本机"), "phone", also`phone remote mac 手机 遥控 二维码`),
     page("settings", tr("设置"), tr("账号、外观和行为"), "gear", also`settings preferences 偏好 语言`, "⌘,"),
     { id: "theme", name: S.night ? tr("切换为浅色") : tr("切换为深色"), hint: "", more: also`theme dark light 主题 外观 深色 浅色`, icon: S.night ? "sun" : "moon", go: () => deck.act("theme") },
     ...(innerWidth > 800 ? [

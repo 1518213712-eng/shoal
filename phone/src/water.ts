@@ -1,3 +1,4 @@
+import { pool } from "./gen";
 // 触控板的水：手指划过有尾迹，点一下一圈波，正在做事的每个 agent 是一条小鲨鱼。
 // 只是背景：自己另外挂被动的监听，手势那边（gesture.ts）不等它、也不知道有它。
 import type { PhoneTalk } from "../../shared/remote";
@@ -6,11 +7,11 @@ import { resolveFace } from "./icons";
 import { Loop, Tank } from "./tank";
 import { calm, onTheme } from "./theme";
 
-const IDLE_MS = 20_000;
+const IDLE_MS = pool.idleMs;
 /** 水里最多几条，再多就挤了。 */
-const MOST = 9;
+const MOST = pool.capacity;
 /** 手指多近开始让（格）。 */
-const SHY = 22;
+const SHY = pool.shy;
 
 interface Swimmer extends Fish { id: string; face: string; way: number; speed: number; turn: number; bye: boolean }
 
@@ -32,7 +33,7 @@ export class PadWater {
   private readonly fingers = new Map<number, { x: number; y: number; px: number; py: number }>();
 
   constructor(private readonly pad: HTMLElement, canvas: HTMLCanvasElement) {
-    this.tank = new Tank(canvas, { top: 0.3, low: 0.1, glow: 1 });
+    this.tank = new Tank(canvas, pool.pad);
     const opt = { passive: true };
     const clear = () => this.fingers.clear();
     window.addEventListener("blur", clear);

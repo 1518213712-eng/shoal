@@ -60,7 +60,7 @@
 .jm-work .spin { width: 10px; height: 10px; }
 .jm-cut.amber { color: var(--amber); }
 .jm-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--amber); }
-.jm-hold { display: flex; align-items: center; gap: 10px; margin: -4px 0 6px; padding-left: 36px; font-size: 13px; color: var(--faint); } .jm-hold.own { margin: 12px 0 0; padding: 0; }
+.jm-hold { display: flex; align-items: center; gap: 10px; margin: -4px 0 6px; padding-left: 36px; font-size: 13px; color: var(--faint); } .jm-hold.own { flex-wrap: wrap; margin: 12px 0 0; padding: 0; }
 .jm-hold button { min-height: 28px; padding: 0 8px; border-radius: 8px; font: 13px var(--sans); color: var(--soft); } .jm-hold button:hover { background: var(--hover); color: var(--ink); }
 .jm-res { display: block; padding-left: 28px; font-size: 13px; line-height: 1.5; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 

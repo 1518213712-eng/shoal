@@ -1,6 +1,6 @@
 # Shoal 群游
 
-**Talk to one lead. Several AIs swim off with the work and come back when it's done.**
+**Talk to one lead. Several AIs swim off with the work and come back when it's done. Away from your desk, carry on from your phone.**
 
 Shoal is an open-source macOS app. You describe the outcome you want. The lead splits the work, hands the pieces to AIs you already use, such as Claude, Codex, Antigravity and Grok, and checks what comes back before passing it to you. In the water on the right of the window, each text-drawn shark is one of them, so you can see who is working on what and how far along they are.
 
@@ -23,8 +23,12 @@ Shoal takes that part over. You give the lead a goal. It picks agents from the r
 - **Work you can watch.** Jobs run side by side with separate progress. Stop one and the rest carry on.
 - **Asks before acting.** See the command, file change or tool call an agent is requesting, then allow it once, always allow it in the project, or decline.
 - **Quotas in one place.** Remaining subscription limits, reset times and API balances are listed together wherever they can be read.
+- **Out of quota? It waits, then carries on.** Work that stopped halfway resumes by itself once the quota resets. If you would rather not wait, hand it to another provider.
 - **Earlier chats, continued.** Sync local conversations from supported CLIs and desktop apps and pick them up inside a project.
-- **Your phone works too.** Scan a code to follow progress, answer requests or control the Mac from a phone browser.
+- **All of Shoal on your phone.** Scan a code, then use a phone browser or the iPhone app to read chats, start work and answer requests. The phone doubles as a trackpad and keyboard, shows windows in portrait, and passes files and the clipboard both ways.
+- **Power from anywhere.** Lock, dim, sleep, restart or shut down the Mac from your phone, or wake it when it is asleep. Set a time for it to start, or let it wake by itself when a quota resets and carry on.
+- **Mac to Mac.** Follow another Mac's work and operate its screen, with everything the phone can do.
+- **It comes to you.** Get a reminder on your phone when something needs your approval, finishes or stops.
 
 <p align="center">
   <picture><source media="(prefers-color-scheme: dark)" srcset="site/media/shots/table-en-black.webp"><img src="site/media/shots/table-en-white.webp" alt="The roster: first choices and backups for each type of task" width="49%"></picture>
@@ -59,6 +63,14 @@ You need an account that can lead: a Claude Code, Codex, Antigravity or Grok sub
 
 If you would rather not run an app that isn't notarized, build it yourself.
 
+> The 0.2.0 installers are still being tried on real devices. Releases currently has 0.1.0, without the iPhone app, resuming after a quota reset, power controls or Mac to Mac. To use those now, build from source.
+
+### On your phone
+
+1. On the Mac, open Connect and pick how to connect (Same Wi-Fi when you're at home). Then create a QR code and scan it with your phone.
+2. The browser is enough, with nothing to install. Each pairing has to be allowed on the Mac.
+3. If you prefer an app, Releases has an unsigned `.ipa`. It needs iOS 26 or later and your own signing tool. You can also build it with Xcode from [ios](ios/README.md). It is not on the App Store.
+
 ### Build from source
 
 - macOS 13 or later. Shoal has only been used on Apple silicon so far; Intel Macs are untested.
@@ -72,7 +84,7 @@ npm ci
 npm run dev
 ```
 
-The first run compiles two small native helpers and downloads Electron.
+The first run compiles a few small native helpers and downloads Electron.
 
 ### Once it opens
 
@@ -92,7 +104,7 @@ npm run pack        # writes dist/群游.app and replaces an older copy there
 ```mermaid
 flowchart TB
   you(["You"]) --> ui["Desktop UI<br/>Electron"]
-  phone(["Phone browser"]) <-->|"LAN or Cloudflare Tunnel"| gate["Phone gateway"]
+  phone(["Phone browser, iPhone app<br/>or another Mac"]) <-->|"LAN or Cloudflare Tunnel"| gate["Phone gateway"]
   ui <--> hub["Local hub<br/>127.0.0.1 only"]
   gate <--> hub
   gate <--> act["Screen capture and input"]
@@ -102,7 +114,7 @@ flowchart TB
 
 The hub manages projects, conversations and assignments. Every AI works through a CLI that you installed and signed in to yourself. For API connections, the CLI sends its requests through a relay on your Mac. Phones connect through a separate gateway.
 
-The design notes are in Chinese: [scheduling and approvals](docs/design.md), [accounts and quotas](docs/accounts.md), [remote control](docs/remote.md).
+The design notes are in Chinese: [scheduling and approvals](docs/design.md), [accounts and quotas](docs/accounts.md), [remote control](docs/remote.md), [power and wake](docs/power.md).
 
 ## Privacy and security
 
@@ -125,13 +137,19 @@ Two actions change files that belong to other tools, and only when you trigger t
 
 **Approvals have limits.** Shoal can only hold back requests that a CLI raises. Some edits and commands may run without a prompt. Commit or back up a folder before handing it to an AI.
 
-**Remote control hands this Mac to that phone.** It needs the Screen Recording and Accessibility permissions. On the same Wi-Fi the page loads over HTTP while screen and input are encrypted separately, so pair only on networks you trust. Away from home, traffic goes through Cloudflare Tunnel and needs `cloudflared`. Setting up a direct connection contacts STUN servers run by Cloudflare and Xiaomi. A phone you chose to remember can reconnect at any time, so remove devices you no longer use.
+**Remote control hands this Mac to the other device.** That goes for a phone and for another Mac. It needs the Screen Recording and Accessibility permissions. On the same Wi-Fi the page loads over HTTP while screen and input are encrypted separately, so pair only on networks you trust. Away from home, traffic goes through Cloudflare Tunnel and needs `cloudflared`. Setting up a direct connection contacts STUN servers run by Cloudflare and Xiaomi. A device you chose to remember can reconnect at any time, so remove the ones you no longer use. On the same Wi-Fi they find this Mac again through Bonjour, which advertises a random identifier instead of its name.
+
+**Power control needs your permission on the Mac first.** Restart and shut down work only after you allow them once on that Mac. Scheduled starts need a small helper and an administrator password, and you can remove the helper from Connect.
+
+**Reminders leave out conversation text by default.** Web push is encrypted on the Mac before it is sent. With Bark, the default message says only that something is waiting for you.
 
 Follow each provider's terms when you use a subscription. If you find a security problem, please [report it privately](https://github.com/1518213712-eng/shoal/security/advisories/new) instead of opening a public issue.
 
 ## Known limits
 
 - macOS only. The installer is for Apple silicon and is not notarized by Apple. You may need to grant Screen Recording and Accessibility again after each update.
+- A Mac that is fully shut down cannot be woken over the network. A sleeping one is woken by another Mac running Shoal on the same local network. Ethernet is more dependable, and Wi-Fi alone may not work. With FileVault on, someone has to enter the password at the Mac after a restart.
+- The iPhone app has been tested only in the simulator. Waking, scheduling and Mac-to-Mac have not been tried on enough real devices yet.
 - Some quota readings rely on interfaces or pages that providers have not formally published, and may stop working when those change.
 - The code still carries the earlier names `shark-pool` and 鲨鱼池.
 
@@ -142,7 +160,7 @@ Follow each provider's terms when you use a subscription. If you find a security
 | [shared](shared/), [product](product/) | Common types, protocols, product settings and translations |
 | [app](app/src/), [shell](shell/), [native](native/) | Desktop UI, Electron shell and native helpers |
 | [hub](hub/src/) | Accounts, CLI drivers, scheduling and phone gateway |
-| [phone](phone/src/), [site](site/) | Phone web client and website |
+| [phone](phone/src/), [ios](ios/), [site](site/) | Phone web client, iPhone app and website |
 | [tools](tools/), [docs](docs/) | Build scripts and design notes |
 
 ```sh
@@ -151,6 +169,8 @@ SHARK_HOME=$(mktemp -d) npm test     # tests
 npm run build                        # UI, hub and phone page
 node tools/i18n.mjs                  # look for missing translations
 bash native/web/build.sh             # helper for signing in to Google sites in development
+ios/test.sh unit                     # iPhone app unit tests, needs Xcode
+ios/build-ipa.sh                     # unsigned iPhone package
 ```
 
 [Issues](https://github.com/1518213712-eng/shoal/issues) and pull requests are welcome. For a bug, include steps to reproduce and your macOS and CLI versions, and remove keys, QR codes and private conversations. For a change, include the results of the checks above.

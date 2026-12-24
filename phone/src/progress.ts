@@ -333,8 +333,8 @@ export class ProgressController {
     }
     this.endMorph();
     const box = this.view.getBoundingClientRect(), row = this.active ? this.entries.get(this.active)?.el.getBoundingClientRect() : undefined;
-    const top = row ? Math.max(0, Math.min(box.height - 40, row.top - box.top)) : box.height * 0.3, low = row ? Math.max(0, box.height - Math.max(top + 40, row.bottom - box.top)) : box.height * 0.3;
-    const small = calm() ? { opacity: 0 } : { clipPath: `inset(${top}px 12px ${low}px 12px round 18px)`, opacity: 1 }, big = calm() ? { opacity: 1 } : { clipPath: "inset(0px 0px 0px 0px round 0px)", opacity: 1 };
+    const top = row ? Math.max(0, Math.min(box.height - 40, row.top - box.top)) : box.height * 0.3;
+    const small = { opacity: 0 }, big = { opacity: 1 };
     const opt = { duration: calm() ? 150 : closing ? 260 : 360, easing: "cubic-bezier(.22,1,.36,1)", fill: "both" as const };
     const clip = this.view.animate(closing ? [big, small] : [small, big], opt), shift = calm() ? 0 : top;
     const body = this.d.page.animate(closing ? [{ transform: "translateY(0)" }, { transform: `translateY(${shift}px)` }] : [{ transform: `translateY(${shift}px)` }, { transform: "translateY(0)" }], opt);

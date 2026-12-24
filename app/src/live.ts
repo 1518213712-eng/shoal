@@ -7,6 +7,8 @@ import { setLang, t } from "../../shared/i18n";
 
 /** 外壳给的几样东西。浏览器里开发时没有，用到的地方要能缺着。 */
 export interface Shell {
+  /** 去连别的 Mac。老外壳和浏览器里没有。 */
+  far?: import("../../product/far").FarShell;
   key: string;
   /** 系统的选文件夹窗口。 */
   pickFolder(o: { title: string; at?: string }): Promise<{ path: string; name: string; reads: string[] } | null>;

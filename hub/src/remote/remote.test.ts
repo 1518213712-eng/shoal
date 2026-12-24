@@ -6,8 +6,9 @@ import { join } from "node:path";
 import { duplexPair } from "node:stream";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
-import { FRAME, type MacMsg, type PhoneMsg, type PhoneDetail } from "../../../shared/remote";
+import { FRAME, type MacMsg, type PhoneDetail } from "../../../shared/remote";
 import { b64, Channel, ephemeral, newSecret, openHello, sealHello, text, unb64, utf8 } from "../../../shared/secure";
+import type { FromPhone as PhoneMsg, ToPhone } from "../../../product/phone";
 import { Remote } from "./remote";
 import { input, phone as phoneMsg } from "./validate";
 
@@ -132,7 +133,7 @@ afterEach(() => {
 });
 
 /** dev：用记住的那把钥匙握手。 */
-async function connect(token?: string, hi = true, dev?: { id: string; key: string }) {
+async function connect(token?: string, hi = true, dev?: { id: string; key: string }, point = false) {
   const ws = socket();
   const mine = ephemeral();
   const psk = dev ? unb64(dev.key)! : secret;
@@ -147,7 +148,7 @@ async function connect(token?: string, hi = true, dev?: { id: string; key: strin
       const opened = openHello(psk, "mac", raw)!;
       channel = new Channel("phone", psk, mine, opened.key);
       // 握手完马上发一帧：电脑收到它才算连上
-      if (hi) ws.send(channel.seal(FRAME.json, utf8(JSON.stringify({ t: "ping", at: 1 }))));
+      if (hi) ws.send(channel.seal(FRAME.json, utf8(JSON.stringify({ t: "ping", at: 1, ...(point ? {point:true} : {}) }))));
       return;
     }
     const frame = channel.open(data)!;
@@ -194,6 +195,16 @@ async function live() {
   await p.wait("perms");
   return p;
 }
+it("旧助手不报 keys，也不转发 raw", async () => {
+  const p = await live();
+  const ok: ToPhone = await p.wait("ok");
+  expect(ok.t === "ok" && ok.can?.includes("keys")).toBeFalsy();
+  p.send({ t: "input", e: { k: "raw", code: "KeyA", down: true } });
+  p.send({ t: "input", e: { k: "key", key: "a" } });
+  await vi.waitFor(() => expect(events().some(e => e.k === "key")).toBe(true));
+  expect(events().some(e => e.k === "raw")).toBe(false);
+});
+
 it("连着的时候把电脑上鼠标的真位置告诉手机，挪了才发；越界的不认", async () => {
   const p = await live();
   await vi.waitFor(() => expect(p.messages.filter((m) => m.t === "cursor").length).toBe(2), { timeout: 3000, interval: 20 });
@@ -272,7 +283,8 @@ it("requires consent, validates input and pending answers, rejects replay", asyn
   const closed = once(p.ws, "close");
   p.ws.send(frame);
   await closed;
-  await vi.waitFor(() => expect(events().map((e) => e.k)).toEqual(["status", "wake", "key", "release"]));
+  // 机器忙时等待回执可能跨过只读的位置轮询，仍严格核对每一条操作。
+  await vi.waitFor(() => expect(events().map((e) => e.k).filter(k => k !== "where")).toEqual(["status", "wake", "key", "release"]));
   expect(answer).toHaveBeenCalledTimes(1);
   expect(answer).toHaveBeenCalledWith("a", false);
 });
@@ -431,7 +443,7 @@ it("shares input validation and rate limit with capture, bounds relay and stops 
   send(move);
   const p = await live();
   expect((await p.wait("ok")).display).toBe("1");
-  expect(sent).toEqual(["start"]);
+  await vi.waitFor(() => expect(sent).toEqual(["start"]));
   send({ t: "look", display: "1", w: 1024, h: 768, link: "direct" });
   send({ t: "input", e: { k: "ask", what: "input" } });
   for (let i = 0; i < 420; i++) send(move);
@@ -474,11 +486,11 @@ it("电脑报屏幕变了但尺寸没变：不重来，画面不黑；真变了�
   await p.wait("ok");
   ready(one);
   ready(one);
-  expect(sent).toEqual(["start"]);
+  await vi.waitFor(() => expect(sent).toEqual(["start"]));
   // 多插一块：手机上多一个可选的，正看着的这块不动
   ready(one, two);
   await p.wait("displays");
-  expect(sent).toEqual(["start"]);
+  await vi.waitFor(() => expect(sent).toEqual(["start"]));
   ready({ ...one, w: 1280 }, two);
   expect(sent).toEqual(["start", "start"]);
 });
@@ -522,6 +534,7 @@ it("中转退后台后保留累计帧号，恢复和切屏时只向采集端确�
   const jpeg = () => capture.emit("message", Buffer.from([255,216,255,217]),true);
   host({t:"ready",displays:[screen]});
   const p=await live(); await p.wait("ok");
+  await vi.waitFor(() => expect(messages[0]?.t).toBe("start"));
   const relay = () => host({t:"look",display:"1",w:1024,h:768,link:"relay"});
   relay(); jpeg(); jpeg();
   await vi.waitFor(()=>expect(p.images()).toBe(2));
@@ -560,7 +573,7 @@ it("手机切到后台：停采集、放掉助手、输入不算数、详情暂�
   const p = await live();
   p.send({ t: "watch", talk: "a" });
   await p.wait("detail");
-  expect(sent).toEqual(["start"]);
+  await vi.waitFor(() => expect(sent).toEqual(["start"]));
 
   deliver({ t: "rest" });
   expect(remote.state().phone?.idle).toBe(true);
@@ -698,7 +711,7 @@ describe("固定地址和记住的手机", () => {
   let data: string, helper: string, cf: string;
   const logs: string[] = [];
   const log = () => (existsSync(join(dir, "cf.log")) ? readFileSync(join(dir, "cf.log"), "utf8") : "");
-  const make = () => new Remote({ phoneDir: dir, helper, cloudflared: () => cf, reach: async () => true, lang: () => "zh", now: () => now, log: (line) => logs.push(line), dir: data, home: dir });
+  const make = () => new Remote({ network: async () => undefined, phoneDir: dir, helper, cloudflared: () => cf, reach: async () => true, lang: () => "zh", now: () => now, log: (line) => logs.push(line), dir: data, home: dir });
   const stage = (v: string) => vi.waitFor(() => expect(remote.state().stage).toBe(v), { interval: 5 });
   async function asking() {
     remote.fix("Shark");
@@ -1084,4 +1097,59 @@ it("sends one initial board, coalesces watched changes and clears the watch on r
 it("网关认得手机切到后台发的 rest：只有 t，多带字段不认", () => {
   expect(phoneMsg({ t: "rest" })).toBe(true);
   expect(phoneMsg({ t: "rest", x: 1 })).toBe(false);
+});
+
+it("点按和移动用同一坐标白名单，拒绝畸形序号、阶段和速度",()=>{
+  const pos={epoch:1,seq:2,x:0,y:1};
+  const move={k:"point",...pos,after:1};
+  expect(input(move)).toBe(true);
+  for(const bad of [{after:2},{seq:-1},{x:Infinity},{y:-.01},{epoch:0},{seq:1.1},{k:"click",b:"left"}])
+    expect(input({...move,...bad})).toBe(false);
+  const scroll={k:"scroll",...pos,dx:0,dy:.1,phase:"end",vx:0,vy:2};
+  expect(input(scroll)).toBe(true);
+  expect(input({...scroll,phase:"bad"})).toBe(false);
+  expect(input({...scroll,vy:100})).toBe(false);
+});
+
+it("跨通道乱序拖动等按下，点按截断旧移动，切回原屏也拒绝上一轮输入",async()=>{
+  const capture = new WebSocket(null as unknown as string, undefined, {});
+  Object.defineProperty(capture,"readyState",{value:WebSocket.OPEN});
+  let epoch=0;
+  capture.send=data=>{const msg=JSON.parse(String(data)); if(msg.t==="start") epoch=msg.epoch;};
+  remote.attachHost(capture);
+  const host=(v:unknown)=>capture.emit("message",Buffer.from(JSON.stringify(v)),false);
+  host({t:"ready",displays:["1","2"].map(id=>({id,name:id,w:1440,h:900}))});
+  const p=await connect(undefined,true,undefined,true);
+  await p.wait("wait");
+  remote.decide(true);
+  expect(await p.wait("ok")).toMatchObject({can:expect.arrayContaining(["point"])});
+  await vi.waitFor(()=>expect(epoch).toBeGreaterThan(0));
+  const look=(display:string,link:string)=>host({t:"look",display,w:2880,h:1800,epoch,local:true,link});
+  look("1","direct");
+  const pos={epoch,x:.25,y:.6};
+  host({t:"input",e:{k:"drag",seq:2,after:1,...pos}});
+  host({t:"input",e:{k:"down",seq:1,b:"left",...pos}});
+  host({t:"input",e:{k:"up",seq:3,b:"left",...pos}});
+  p.send({t:"input",e:{k:"click",seq:5,b:"left",...pos}});
+  p.send({t:"input",e:{k:"point",seq:4,after:3,...pos}});
+  await vi.waitFor(()=>expect(events().some(e=>e.seq===5)).toBe(true));
+  deliver({t:"look",display:"2"}); look("2","relay");
+  deliver({t:"look",display:"1"}); look("1","relay");
+  p.send({t:"input",e:{k:"click",seq:8,b:"left",...pos}});
+  p.send({t:"input",e:{k:"point",seq:1,after:0,...pos,epoch}});
+  await vi.waitFor(()=>expect(events().filter(e=>e.seq).map(e=>e.k)).toEqual(["down","drag","up","click","point"]));
+});
+
+it("媒体键、点按修饰键和画面开关都按白名单校验", () => {
+  expect(phoneMsg({ t: "eyes", on: false })).toBe(true);
+  expect(phoneMsg({ t: "eyes", on: 0 })).toBe(false);
+  expect(phoneMsg({ t: "eyes", on: true, extra: true })).toBe(false);
+  for (const key of ["play", "next", "prev", "louder", "quieter", "mute"]) expect(input({ k: "media", key })).toBe(true);
+  expect(input({ k: "media", key: "power" })).toBe(false);
+  expect(input({ k: "media", key: "play", mods: [] })).toBe(false);
+  for (const k of ["down", "click", "up"]) {
+    const e = { k, b: "left", seq: 1, epoch: 2, x: 0, y: 0 };
+    expect(input({ ...e, mods: ["alt", "shift", "cmd", "ctrl"] })).toBe(true);
+    for (const mods of [false, ["cmd", "cmd"], ["bad"], "alt"]) expect(input({ ...e, mods })).toBe(false);
+  }
 });

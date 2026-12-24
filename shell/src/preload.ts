@@ -3,7 +3,20 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { Shell } from "../../app/src/live";
 
 const call = (name: string, ...a: unknown[]) => ipcRenderer.invoke(name, ...a);
+// Electron 会在异常前加上 IPC 方法名。这里只把外壳给人的那句话交给界面。
+const farCall = async (name: string, ...args: unknown[]) => {
+  try { return await call("far:" + name, ...args); }
+  catch (e) {
+    if (e instanceof Error) throw new Error(e.message.replace(/^Error invoking remote method 'far:\w+': Error: /, ""));
+    throw e;
+  }
+};
 const api: Shell = {
+  far: {
+    list: () => farCall("list"), add: link => farCall("add", link), open: id => farCall("open", id),
+    rename: (id, name) => farCall("rename", id, name), forget: id => farCall("forget", id), wake: id => farCall("wake", id),
+    onChange: fn => { ipcRenderer.on("far:change", (_, list) => fn(list)); },
+  },
   key: ipcRenderer.sendSync("key") as string,
   pickFolder: (o) => call("folder", o) as ReturnType<Shell["pickFolder"]>, pickFiles: (o) => call("files", o) as Promise<string[]>,
   pathOf: (f) => webUtils.getPathForFile(f), keepImage: (b, type) => call("image", b, type) as Promise<string>,

@@ -198,7 +198,7 @@ it("界面上每句固定文案都能在它用的词典里找到英文", () => {
       ),
     );
   const shared = keys("shared/en.ts"),
-    desktop = keys("product/en.ts"),
+    desktop = new Set(["en", "en-connect", "en-remote", "en-shell"].flatMap((name) => [...keys(`product/${name}.ts`)])),
     missing: string[] = [];
   for (const file of readdirSync(src, { recursive: true }) as string[]) {
     if (!file.endsWith(".ts") || file.endsWith(".test.ts")) continue;

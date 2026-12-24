@@ -1,4 +1,5 @@
-import type { Display, HostIn, HostOut, InputMsg } from "../../shared/remote";
+import type { ToCapture as HostIn, FromCapture as HostOut, Control as InputMsg, Quality } from "../../product/phone";
+import type { Display } from "../../shared/remote";
 
 interface SharkCaptureBridge {
   url: string;
@@ -181,6 +182,19 @@ class CaptureHost {
   private displays: Display[] = [];
   private activeStream: MediaStream | null = null;
   private activeDisplay = "";
+  private epoch?: number;
+  private native?: HTMLCanvasElement;
+  private frameReady?: (stream?: MediaStream) => void;
+  private cropped = false;
+  private cropFrame?: Uint8Array;
+  private relayedFrame?: Uint8Array;
+  private decoding = false;
+  private latest?: ArrayBuffer;
+  private auto = false;
+  private refresh = false;
+  private stillTimer?: number;
+  private resample?: number;
+  private monitor?: number;
   private activeQuality: "smooth" | "sharp" = "sharp";
   private activeW = 0;
   private activeH = 0;
@@ -252,6 +266,8 @@ class CaptureHost {
     };
 
     ws.onmessage = (ev) => {
+      if (ws !== this.ws) return;
+      if (ev.data instanceof ArrayBuffer) return this.frame(ev.data);
       if (typeof ev.data !== "string") return;
       let msg: HostIn;
       try {
@@ -288,7 +304,7 @@ class CaptureHost {
   private async handleMessage(msg: HostIn): Promise<void> {
     switch (msg.t) {
       case "start":
-        await this.startCapture(msg.display, msg.quality, msg.ice);
+        await this.startCapture(msg.display, msg.quality, msg.ice, msg.epoch, msg.crop !== undefined);
         break;
       case "rtc":
         await this.handleRtc(msg.sdp, msg.ice);
@@ -315,18 +331,111 @@ class CaptureHost {
     }
   }
 
+  private source(id: string, seq: number): Promise<MediaStream> {
+    if (!this.epoch) {
+      if (this.cropped) throw new Error("crop");
+      return this.bridge.stream(id);
+    }
+    this.native = document.createElement("canvas");
+    // 权限不足或系统过旧时只用带光标的视频，绝不叠画第二个。
+    return new Promise<MediaStream | undefined>(resolve => {
+      const timer = window.setTimeout(() => this.frameReady?.(), 1600);
+      this.frameReady = stream => {
+        clearTimeout(timer);
+        this.frameReady = undefined;
+        if (!stream) this.native = undefined;
+        resolve(stream);
+      };
+    }).then(stream => {
+      if (seq !== this.sessionSeq) throw new Error("stale");
+      if (this.cropped && !stream) throw new Error("crop");
+      return stream ?? this.bridge.stream(id);
+    });
+  }
+
+  private frame(data: ArrayBuffer) {
+    const canvas = this.native;
+    if (!canvas || data.byteLength < 9 || new DataView(data).getUint32(0) !== this.epoch) return;
+    if (this.decoding) { this.latest = data; return; }
+    this.decoding = true;
+    void createImageBitmap(new Blob([data.slice(8)], {type:"image/jpeg"})).then(bitmap => {
+      try {
+        if (canvas !== this.native) return;
+        const resized = this.cropped && (canvas.width !== bitmap.width || canvas.height !== bitmap.height);
+        if (this.frameReady || resized) {
+          canvas.width = bitmap.width;
+          canvas.height = bitmap.height;
+        }
+        const sharp = Math.max(bitmap.width,bitmap.height) > 1280;
+        if (this.auto && !this.cropped) this.tune(sharp ? "sharp" : "smooth");
+        canvas.getContext("2d")!.drawImage(bitmap,0,0,canvas.width,canvas.height);
+        if (this.cropped) {
+          this.cropFrame = new Uint8Array(data, 8);
+          // 只挪窗口也可能改变屏内可见宽高。
+          if (resized && this.currentLink) {
+            this.activeW = canvas.width;
+            this.activeH = canvas.height;
+            this.sendLook(this.currentLink);
+          }
+        }
+        if (this.frameReady) {
+          const stream = canvas.captureStream(60);
+          this.frameReady(stream);
+        }
+      } finally { bitmap.close(); }
+    }).catch(() => {}).finally(() => {
+      if (canvas !== this.native) return;
+      this.decoding = false;
+      const next = this.latest;
+      this.latest = undefined;
+      if (next) this.frame(next);
+    });
+  }
+
+  private tune(quality: "smooth" | "sharp") {
+    if (this.activeQuality === quality) return;
+    this.activeQuality = quality;
+    this.refresh = quality === "sharp";
+    const track = this.activeStream?.getVideoTracks()[0];
+    if (track) this.applyTrackHint(track,quality);
+    const sender = this.pc?.getSenders().find(s => s.track === track);
+    if (sender) void this.applySenderBitrate(sender, quality);
+    if (this.refresh && this.relayActive) this.scheduleRelayTick(25);
+    if (this.refresh && this.native) {
+      // setParameters 异步生效，再送一次原图，避免最后一帧仍按运动分辨率编码。
+      clearTimeout(this.resample);
+      this.resample = window.setTimeout(() => {
+        const canvas = this.native;
+        if (canvas && this.activeQuality === "sharp") canvas.getContext("2d")?.drawImage(canvas,0,0);
+      },65);
+    }
+  }
+
+  private captureFailed(why: string): void {
+    // 失败消息在路上时可能已经切了窗口，后台要能认出旧轮次。
+    this.send({ t: "failed", why: this.cropped ? "crop" : why, epoch: this.epoch });
+    this.stopAll();
+  }
+
   private async startCapture(
     displayId: string,
-    quality: "smooth" | "sharp",
+    quality: Quality,
     ice: { urls: string }[],
+    epoch: number | undefined,
+    cropped: boolean,
   ): Promise<void> {
     const seq = ++this.sessionSeq;
     this.stopRelay();
     this.closePeer();
     this.currentLink = null;
-    this.activeQuality = quality;
-
-    const reuseStream =
+    this.frameReady?.();
+    this.cropped = cropped;
+    this.auto = quality === "auto";
+    this.activeQuality = quality === "smooth" ? "smooth" : "sharp";
+    this.refresh = false;
+    const legacy = !cropped && !epoch && !this.epoch;
+    this.epoch = epoch;
+    const reuseStream = legacy &&
       this.activeStream !== null &&
       this.activeDisplay === displayId &&
       this.activeStream.getVideoTracks().some((t) => t.readyState === "live");
@@ -334,7 +443,7 @@ class CaptureHost {
     if (!reuseStream) {
       this.stopStream();
       try {
-        const stream = await this.bridge.stream(displayId);
+        const stream = await this.source(displayId, seq);
         if (seq !== this.sessionSeq) {
           stream.getTracks().forEach((t) => t.stop());
           return;
@@ -346,20 +455,17 @@ class CaptureHost {
 
         const videoTrack = stream.getVideoTracks()[0];
         if (!videoTrack) {
-          this.send({ t: "failed", why: "no-video-track" });
-          this.stopAll();
+          this.captureFailed("no-video-track");
           return;
         }
         videoTrack.onended = () => {
           if (this.activeStream === stream) {
-            this.send({ t: "failed", why: "stream-ended" });
-            this.stopAll();
+            this.captureFailed("stream-ended");
           }
         };
       } catch (err) {
         if (seq === this.sessionSeq) {
-          this.send({ t: "failed", why: err instanceof Error ? err.message : "stream-failed" });
-          this.stopAll();
+          this.captureFailed(err instanceof Error ? err.message : "stream-failed");
         }
         return;
       }
@@ -369,11 +475,30 @@ class CaptureHost {
     const videoTrack = stream?.getVideoTracks()[0];
     if (!stream || !videoTrack) return;
 
-    this.applyTrackHint(videoTrack, quality);
+    this.applyTrackHint(videoTrack, this.activeQuality);
     this.updateDimensions(videoTrack, displayId);
 
+    if (this.auto && !this.native && previewVideo.requestVideoFrameCallback) {
+      let last: Uint8ClampedArray | undefined;
+      let sample = 0;
+      const watch = (now: number) => {
+        if (seq !== this.sessionSeq) return;
+        this.monitor = previewVideo.requestVideoFrameCallback(watch);
+        if (this.relayActive || now-sample < 60) return;
+        sample = now;
+        this.diffCtx.drawImage(previewVideo,0,0,DIFF_W,DIFF_H);
+        const data = this.diffCtx.getImageData(0,0,DIFF_W,DIFF_H).data;
+        if (last && this.hasFrameChanged(last,data)) {
+          this.tune("smooth");
+          clearTimeout(this.stillTimer);
+          this.stillTimer = window.setTimeout(()=>this.tune("sharp"),125);
+        }
+        last = data;
+      };
+      this.monitor = previewVideo.requestVideoFrameCallback(watch);
+    }
     if (this.waitingRelay) this.startRelay();
-    try { await this.setupPeer(stream, videoTrack, quality, ice, seq); }
+    try { await this.setupPeer(stream, videoTrack, this.activeQuality, ice, seq); }
     catch { if (seq === this.sessionSeq) this.startRelay(); }
   }
 
@@ -389,6 +514,11 @@ class CaptureHost {
   }
 
   private updateDimensions(track: MediaStreamTrack, displayId: string): void {
+    if (this.native) {
+      this.activeW = this.native.width;
+      this.activeH = this.native.height;
+      return;
+    }
     const settings = track.getSettings();
     const meta = this.displays.find((d) => d.id === displayId);
     this.activeW = previewVideo.videoWidth || settings.width || meta?.w || 1280;
@@ -413,6 +543,16 @@ class CaptureHost {
 
     const dc = pc.createDataChannel("input", { ordered: true });
     this.dc = dc;
+    if (this.epoch) {
+      const motion = pc.createDataChannel("motion", { ordered: false, maxRetransmits: 0 });
+      motion.onmessage = ev => {
+        if (this.pc !== pc || typeof ev.data !== "string" || ev.data.length > 512) return;
+        try {
+          const e = JSON.parse(ev.data) as InputMsg;
+          if (e.k === "point" || e.k === "drag") this.send({t:"input", e});
+        } catch { /* 丢弃损坏的移动 */ }
+      };
+    }
     dc.onmessage = (ev) => {
       if (typeof ev.data !== "string" || this.pc !== pc || this.dc !== dc) return;
       if (ev.data === "shoal:frame-ready") { handleConnected(); return; }
@@ -440,14 +580,8 @@ class CaptureHost {
         this.currentLink = "direct";
         this.updateDimensions(videoTrack, this.activeDisplay);
         // 刚开始时可能还不知道真实尺寸，连上了再按真的算一次
-        void this.applySenderBitrate(sender, quality);
-        this.send({
-          t: "look",
-          display: this.activeDisplay,
-          w: this.activeW,
-          h: this.activeH,
-          link: "direct",
-        });
+        void this.applySenderBitrate(sender, this.activeQuality);
+        this.sendLook("direct");
       }
     };
 
@@ -491,9 +625,9 @@ class CaptureHost {
       enc.maxFramerate = quality === "sharp" ? 30 : 60;
       // 手机用不上整块视网膜屏的像素，照发只会让编码、传输、解码都变慢
       const edge = Math.max(this.activeW, this.activeH);
-      enc.scaleResolutionDownBy = Math.max(1, edge / (quality === "sharp" ? 1920 : 1280));
+      enc.scaleResolutionDownBy = this.cropped ? 1 : Math.max(1, edge / (quality === "sharp" ? 1920 : 1280));
       params.degradationPreference =
-        quality === "sharp" ? "maintain-resolution" : "maintain-framerate";
+        this.cropped || quality === "sharp" ? "maintain-resolution" : "maintain-framerate";
       await sender.setParameters(params);
     } catch {
       // 忽略个别平台不支持的参数
@@ -528,6 +662,13 @@ class CaptureHost {
     }
   }
 
+  private sendLook(link: "direct" | "relay") {
+    this.send({
+      t: "look", display: this.activeDisplay, w: this.activeW, h: this.activeH, link,
+      ...(this.epoch ? { epoch: this.epoch, local: !!this.native } : {}),
+    });
+  }
+
   private startRelay(): void {
     if (!this.activeStream) return;
     this.waitingRelay = false;
@@ -546,13 +687,7 @@ class CaptureHost {
 
     if (this.currentLink !== "relay") {
       this.currentLink = "relay";
-      this.send({
-        t: "look",
-        display: this.activeDisplay,
-        w: this.activeW,
-        h: this.activeH,
-        link: "relay",
-      });
+      this.sendLook("relay");
     }
     this.scheduleRelayTick(0);
   }
@@ -584,17 +719,40 @@ class CaptureHost {
       return;
     }
 
-    const vw = previewVideo.videoWidth;
-    const vh = previewVideo.videoHeight;
-    if (vw <= 0 || vh <= 0 || previewVideo.readyState < 2) {
+    // 助手的 JPEG 已经裁好。直接转发可避免二次压缩，也不会读到预览视频上一轮的尾帧。
+    const frame = this.cropFrame;
+    if (this.cropped && (!frame || frame === this.relayedFrame)) {
+      this.scheduleRelayTick(RELAY_INTERVAL_MS);
+      return;
+    }
+    if (frame && frame.byteLength <= 4 * 1024 * 1024) {
+      if (this.ws.bufferedAmount <= 512 * 1024) {
+        this.ws.send(frame);
+        this.relayedFrame = frame;
+        this.sentAt.set(++this.relaySent, now);
+        this.lastRelayAt = now;
+      }
+      this.scheduleRelayTick(RELAY_INTERVAL_MS);
+      return;
+    }
+    const source = this.native ?? previewVideo;
+    const vw = this.native?.width ?? previewVideo.videoWidth;
+    const vh = this.native?.height ?? previewVideo.videoHeight;
+    if (vw <= 0 || vh <= 0 || (!this.native && previewVideo.readyState < 2)) {
       this.scheduleRelayTick(50);
       return;
     }
 
     // 缩到 64×36 做帧差，画面没变就不发
-    this.diffCtx.drawImage(previewVideo, 0, 0, DIFF_W, DIFF_H);
+    this.diffCtx.drawImage(source, 0, 0, DIFF_W, DIFF_H);
     const curDiff = this.diffCtx.getImageData(0, 0, DIFF_W, DIFF_H).data;
-    if (now - this.lastRelayAt < 1800 && this.lastDiffData && !this.hasFrameChanged(this.lastDiffData, curDiff)) {
+    const changed = !this.lastDiffData || this.hasFrameChanged(this.lastDiffData,curDiff);
+    if (this.auto && !this.native && changed) {
+      this.tune("smooth");
+      clearTimeout(this.stillTimer);
+      this.stillTimer = window.setTimeout(() => this.tune("sharp"), 125);
+    }
+    if (!frame && !this.refresh && now - this.lastRelayAt < 1800 && !changed) {
       this.scheduleRelayTick(RELAY_INTERVAL_MS);
       return;
     }
@@ -602,15 +760,16 @@ class CaptureHost {
     // 用采集到确认的往返耗时降档，静止桌面也定期补一帧，避免漏掉小幅变化。
     const slow = this.relayCost > 350, sharp = this.activeQuality === "sharp";
     const maxEdge = slow ? (sharp ? 1200 : 820) : (sharp ? 1600 : 1100);
-    const scale = Math.min(1, maxEdge / Math.max(vw, vh));
+    const scale = frame ? 1 : Math.min(1, maxEdge / Math.max(vw, vh));
     const tw = Math.max(2, Math.round(vw * scale));
     const th = Math.max(2, Math.round(vh * scale));
     if (this.jpegCanvas.width !== tw || this.jpegCanvas.height !== th) {
       this.jpegCanvas.width = tw;
       this.jpegCanvas.height = th;
     }
-    this.jpegCtx.drawImage(previewVideo, 0, 0, tw, th);
+    this.jpegCtx.drawImage(source, 0, 0, tw, th);
 
+    this.refresh = false;
     this.relayEncoding = true;
     const epoch = this.relayEpoch;
     this.lastRelayAt = now;
@@ -621,10 +780,15 @@ class CaptureHost {
         if (epoch !== this.relayEpoch) return;
         try {
           if (!this.relayActive || !blob || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+          if (frame && blob.size > 4 * 1024 * 1024) {
+            this.captureFailed("crop");
+            return;
+          }
           const buf = await blob.arrayBuffer();
           if (!this.relayActive || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
           if (epoch !== this.relayEpoch || this.ws.bufferedAmount > 512 * 1024) return;
           this.ws.send(buf);
+          this.relayedFrame = frame;
           this.lastDiffData = diffCopy;
           this.sentAt.set(++this.relaySent, now);
         } catch {
@@ -638,7 +802,7 @@ class CaptureHost {
         }
       },
       "image/jpeg",
-      slow ? 0.48 : 0.6,
+      frame ? 0.55 : this.auto && sharp ? 0.9 : slow ? 0.48 : 0.6,
     );
   }
 
@@ -659,6 +823,7 @@ class CaptureHost {
     this.waitingRelay = false;
     this.relayEpoch++; this.sentAt.clear();
     this.relayActive = false;
+    this.relayedFrame = undefined;
     if (this.relayTimer !== null) {
       window.clearTimeout(this.relayTimer);
       this.relayTimer = null;
@@ -686,6 +851,15 @@ class CaptureHost {
   }
 
   private stopStream(): void {
+    this.frameReady?.();
+    this.native = undefined;
+    this.decoding = false;
+    this.cropFrame = undefined;
+    clearTimeout(this.resample);
+    if (this.monitor !== undefined) previewVideo.cancelVideoFrameCallback(this.monitor);
+    this.monitor = undefined;
+    this.latest = undefined;
+    clearTimeout(this.stillTimer);
     if (this.activeStream) {
       for (const track of this.activeStream.getTracks()) {
         try {

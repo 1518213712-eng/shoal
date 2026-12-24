@@ -1,5 +1,8 @@
 // 桌面端支持的额外档位。公共协议的普通档仍是子任务和其他厂商的上限。
 import * as Core from "../shared/contract";
+import type { RemoteState } from "../shared/remote";
+import type { DeskCalls } from "./desk";
+import type { NightCalls } from "./extras";
 import type { Trail } from "./trail";
 export * from "../shared/contract";
 
@@ -32,7 +35,9 @@ type Selection<T> = Omit<T, "effort"> & { effort: Effort; fast?: boolean; ultrac
 export type Lead = Selection<Core.Lead>;
 /** 子 agent 的历史记录保存速度和 Codex 专属档位。公共 effort 字段保持兼容，避免改变派单协议。 */
 export type Ses = Core.Ses & { fast?: boolean; codexEffort?: Exclude<Effort, WorkerEffort> };
-export type Talk = Selection<Omit<Core.Talk, "leads" | "ses" | "jobs">> & { leads?: Lead[]; ses: Ses[]; jobs: Job[] };
+/** until 是官方恢复时间，retry 是下一次查询的墙上时间。旧任务可能只有 until。 */
+export interface QuotaWait { until?: number; retry?: number; source?: string }
+export type Talk = Selection<Omit<Core.Talk, "leads" | "ses" | "jobs">> & { leads?: Lead[]; ses: Ses[]; jobs: Job[]; quotaWait?: QuotaWait };
 export type Note = Exclude<Core.Note, { k: "lead" }> | Selection<Extract<Core.Note, { k: "lead" }>>;
 export type Item = Exclude<Core.Item, { t: "note" }> | (Omit<Extract<Core.Item, { t: "note" }>, "note"> & { note: Note });
 export type ItemOf<T extends Item["t"]> = Extract<Item, { t: T }>;
@@ -48,11 +53,13 @@ export interface JobBlock {
   at: number;
 }
 /** 派活记录的桌面扩展字段。旧记录没有这些字段时仍按 Core.Job 读取。 */
-export type Job = Core.Job & { blocked?: JobBlock; worker?: WorkerChoice; /** 一路上的动静，画航迹、看谁卡住了用。 */ trail?: Trail };
+export type Job = Core.Job & { hold?: QuotaWait; blocked?: JobBlock; worker?: WorkerChoice; /** 一路上的动静，画航迹、看谁卡住了用。 */ trail?: Trail };
 
 // 只有主对话、模型目录和历史记录携带附加选项。派单和自建成员的协议不变。
 export interface Settings extends Core.Settings { preferReuse?: boolean }
-export type AppState = Omit<Core.AppState, "members" | "talks" | "settings"> & { members: Member[]; talks: Talk[]; settings: Settings };
+/** near：在同一个 Wi‑Fi 里等着记住的 App 和 Mac。here 是眼下这个网络打开了没有，open 是门真的开着；没连着能用的网络时不带。 */
+export type Remote = Omit<RemoteState, "phone" | "devices"> & { /** kind 没有的是网页。 */ devices: (RemoteState["devices"][number] & { kind?: "app" | "mac" })[]; near?: { here: boolean; open: boolean }; phone?: NonNullable<RemoteState["phone"]> & { kind?: "app" | "mac"; /** 这台能「允许并记住」：走固定地址的都能，局域网里只有 App 和 Mac 能。 */ keepable?: true } };
+export type AppState = Omit<Core.AppState, "members" | "talks" | "settings" | "remote"> & { members: Member[]; talks: Talk[]; settings: Settings; remote: Remote };
 type Replace<T> = T extends object ? {
   [K in keyof T]: T[K] extends Core.AppState ? AppState : T[K] extends Core.Talk ? Talk :
     T[K] extends Core.Item ? Item : K extends "members" ? Member[] : T[K]
@@ -63,7 +70,8 @@ type Base = Core.Calls;
 export interface Found { talk: string; sub?: string; item: string; at: number; who: string; text: string }
 type SkillSet = Base["skills.set"][0] & { scope?: SkillScope; project?: string; refresh?: boolean; public?: boolean };
 type SkillAdd = Base["skills.add"][0] & { public?: boolean; scope?: SkillScope; project?: string };
-export interface Calls extends Omit<Base, "talk.send" | "talk.plan" | "lanes.set" | "thread" | "talk.unsay" | "settings.set" | "skills.list" | "skills.set" | "skills.add"> {
+export interface Calls extends Omit<Base, "talk.stop" | "talk.send" | "talk.plan" | "lanes.set" | "thread" | "talk.unsay" | "settings.set" | "skills.list" | "skills.set" | "skills.add"> {
+  "talk.stop": [{ talk: string; waitOnly?: boolean }, object];
   "settings.set": [Partial<Settings>, Base["settings.set"][1]];
   /** aside：有题在等你答，可这句是题弹出来之前就在写的，不是回答。题留着，不收掉。 */
   "talk.send": [Omit<Selection<Base["talk.send"][0]>, "lanes"> & { lanes?: WorkerLane[] | null; aside?: boolean }, Base["talk.send"][1]];
@@ -76,6 +84,17 @@ export interface Calls extends Omit<Base, "talk.send" | "talk.plan" | "lanes.set
   "skills.list": [{ project?: string; scope?: SkillScope }, ShoalBook];
   "skills.set": [SkillSet, Base["skills.set"][1]];
   "skills.add": [SkillAdd, Base["skills.add"][1]];
+  // 这台电脑自己的界面用。手机和别的 Mac 走 desk.ts 里同名的那几个，不走这里。
+  "power.state": DeskCalls["power.state"];
+  "power.awake": DeskCalls["power.awake"];
+  "power.plan": DeskCalls["power.plan"];
+  "power.night": NightCalls["power.night"];
+  /** 弹一次系统的管理员授权，装上或拆掉定时助手。远程没有这个入口。 */
+  "power.timer": [{ on: boolean }, object];
+  /** 远程重启、关机要系统允许一次，趁人在电脑前先问掉。ok 是系统答应了。 */
+  "power.allow": [object, { ok: boolean }];
+  /** 眼下这个 Wi‑Fi 里，要不要一直等着记住的 App 和 Mac。每个网络各记各的，到了别处不开门。 */
+  "remote.near": [{ on: boolean }, object];
 }
 // 未读只由完成时间和已读游标决定，与本轮的模型选项无关。
 export const unread = Core.unread as (k: Pick<Talk, "state" | "gone" | "seen" | "rounds">) => boolean;

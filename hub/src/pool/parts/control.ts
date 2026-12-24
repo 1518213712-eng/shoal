@@ -9,13 +9,27 @@ import { launchPlan, finishJob } from "./jobs";
 import { slotKey, keep } from "./quota";
 import { close } from "./approval";
 
-export function stopTalk(ctx: PoolState, id: string) {
-  halt(ctx, getSaved(ctx, id), "you");
+function cancelWait(ctx: PoolState, s: Saved, reason: string) {
+  const l = lively(ctx, s);
+  l.cancelQuota?.(reason);
+  delete l.cancelQuota;
+  delete s.talk.quotaWait;
+}
+
+export function stopTalk(ctx: PoolState, id: string, waitOnly = false) {
+  const s = getSaved(ctx, id);
+  if (!waitOnly) return halt(ctx, s, "you");
+  if (!s.talk.quotaWait) return;
+  cancelWait(ctx, s, "declined");
+  s.back.manual = true;
+  refresh(ctx, s);
+  ctx.store.saveTalk(s, true, true);
 }
 
 export function halt(ctx: PoolState, s: Saved, why: Why, note = true) {
   const l = lively(ctx, s),
     was =
+      s.talk.quotaWait ||
       l.run ||
       l.starting ||
       l.voice ||
@@ -23,6 +37,8 @@ export function halt(ctx: PoolState, s: Saved, why: Why, note = true) {
       s.back.open ||
       ctx.asks.some((x) => x.talk === s.talk.id);
   if (!was) return;
+  cancelWait(ctx, s, s.talk.gone === "deleted" ? "deleted" : "stopped");
+  s.back.manual = true;
   l.halt = why;
   l.run?.stop();
   l.voice?.abort();
@@ -50,7 +66,7 @@ export function stopJob(ctx: PoolState, talk: string, id: string) {
 }
 
 export function cutItem(ctx: PoolState, s: Saved, why: Why, text: string) {
-  ctx.store.item(s.talk.id, { id: newId("i"), at: Date.now(), t: "cut", why, text });
+  ctx.store.item(s.talk.id, { id: newId("i"), at: Date.now(), t: "cut", why, text }, why === "quota");
   recordMark(s, { at: Date.now(), kind: "cut", who: s.talk.boss, text, why });
   over(s);
 }
@@ -76,6 +92,8 @@ export function over(s: Saved) {
 /** 断了之后又接着做了：那条断点标成「已经接上」。 */
 export function resumed(ctx: PoolState, s: Saved) {
   const l = lively(ctx, s);
+  cancelWait(ctx, s, "manual");
+  delete s.back.manual;
   delete l.halt;
   for (const it of ctx.store.thread(s.talk.id)) if (it.t === "cut" && !it.done) ctx.store.item(s.talk.id, { ...it, done: true });
 }
@@ -109,6 +127,12 @@ export function resumeTalk(ctx: PoolState, id: string) {
     l = lively(ctx, s),
     b = s.back;
   if (s.talk.away || l.run || l.starting) return;
+  if (s.talk.quotaWait) {
+    resumed(ctx, s);
+    begin(ctx, s);
+    settle(ctx, s, true);
+    return;
+  }
   // Codex 子任务的失败或用户停止都必须由这个显式入口恢复。沿用原 job/ses，
   // 不重新按分工表挑人，也不把它改成 Claude。
   const blocked = s.talk.jobs.filter((j) => !!j.blocked && !isDone(j));

@@ -1,0 +1,449 @@
+import XCTest
+import CryptoKit
+@testable import Shoal
+
+@MainActor final class DeskTests: XCTestCase {
+    private func object(_ data: Data) throws -> JSON {
+        try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? JSON)
+    }
+    private func oracle(_ link: DeskLink) throws {
+        let names = try XCTUnwrap(ask(["op":"desk-reset"])["methods"] as? [String])
+        XCTAssertEqual(names.count,40)
+        XCTAssertTrue(names.contains(Methods.jobs.name))
+        link.send = { [weak link] data in
+            do {
+                let m = try self.object(data)
+                XCTAssertTrue(names.contains(m["do"] as? String ?? ""))
+                XCTAssertEqual(try ask(["op":"check","what":"phone","value":m])["ok"] as? Bool,true)
+                let reply = try ask(["op":"desk","msg":m])
+                link?.receive(Data(encode(reply)))
+                return true
+            } catch { XCTFail("oracle"); return false }
+        }
+        link.start(Set(Capability.allCases),language:"en")
+    }
+    func testCourseAndOldRows() throws {
+        let row: JSON = ["id":"j","who":"a","face":"claude","name":"A","title":"X","state":"work"]
+        let old = try JSONDecoder().decode(DeskTalk.Work.self,from:Data(encode(row)))
+        XCTAssertNil(old.from); XCTAssertNil(old.trail)
+        var rich = row
+        rich["from"] = 1000; rich["to"] = 2500
+        rich["trail"] = ["every":1,"k":1,"n":"90","at":1]
+        rich["now"] = "x"; rich["effort"] = "high"
+        let work = try JSONDecoder().decode(DeskTalk.Work.self,from:Data(encode(rich)))
+        XCTAssertEqual(work.trail?.n,"90"); XCTAssertEqual(work.from,1000)
+        XCTAssertEqual(work.to,2500); XCTAssertEqual(work.now,"x"); XCTAssertEqual(work.effort,.high)
+    }
+    func testSessionPagesPushAndUpload() async throws {
+        let clock = FakeClock(), link = DeskLink(clock:clock)
+        try oracle(link)
+        XCTAssertNil(link.lastError)
+        XCTAssertEqual(link.recent.desk?.talks.first?.id,"a")
+        XCTAssertEqual(link.recent.items.count,40)
+        XCTAssertTrue(link.recent.more)
+        link.page("a",older:true)
+        XCTAssertEqual(link.recent.items.count,43)
+        XCTAssertFalse(link.recent.more)
+        let list = try XCTUnwrap(ask(["op":"push","p":["t":"add","thread":"a","id":"42","from":2,"text":"x"]])["list"] as? [JSON])
+        XCTAssertEqual(list.count,1)
+        for m in list { link.receive(Data(encode(m))); link.receive(Data(encode(m))) }
+        XCTAssertEqual(link.recent.items.last?.text?.utf16.count,3)
+        let windows = try await link.call(Methods.windows,Empty())
+        XCTAssertEqual(windows.list.first?.w,800)
+        let bytes = Data(repeating:255,count:400000)
+        let path = try await link.upload(bytes,name:"file.bin")
+        XCTAssertTrue(try Data(contentsOf:URL(fileURLWithPath:path)) == bytes)
+    }
+    func testNumberTimeoutDisconnectAndLock() throws {
+        let clock = FakeClock(), link = DeskLink(clock:clock)
+        var sent = [JSON](), failures = [DeskError]()
+        link.send = { sent.append(try! self.object($0)); return true }
+        link.start([.desk,.power],language:"zh")
+        link.open("en")
+        XCTAssertEqual(sent.compactMap { $0["n"] as? Int },[1,2])
+        XCTAssertEqual((sent.last?["arg"] as? JSON)?["lang"] as? String,"en")
+        for t in [10.0,100,200] {
+            link.request(Methods.power,Empty(),timeout:t) { if case .failure(let e) = $0 { failures.append(e as! DeskError) } }
+        }
+        clock.pass(11); link.disconnect(); clock.pass(20000)
+        XCTAssertEqual(failures,[.timeout,.disconnected,.disconnected])
+        link.start([.desk],language:"zh")
+        XCTAssertEqual(sent.last?["n"] as? Int,1)
+        let cache = RecentCache(file:FileManager.default.temporaryDirectory.appending(path:UUID().uuidString))
+        defer { cache.erase() }
+        let key = [UInt8](repeating:1,count:32)
+        try cache.save(Recent(thread:"privateThread",items:[.init(id:"1",at:1,t:.say,text:"privateText")]),origin:"a",secret:key)
+        XCTAssertNil(try Data(contentsOf:cache.file).range(of:Data("privateText".utf8)))
+        XCTAssertNil(cache.load(origin:"b",secret:key))
+        XCTAssertNil(cache.load(origin:"a",secret:Array(repeating:2,count:32)))
+        XCTAssertEqual(cache.load(origin:"a",secret:key)?.items.count,1)
+    }
+    func testDownloadChecksumAndResume() async throws {
+        let link = DeskLink(clock:FakeClock())
+        link.start([.clip],language:"en")
+        let content = Data(repeating:7,count:100)
+        var corrupt = false, offsets = [Int]()
+        link.send = { [weak link] d in
+            let obj = try! self.object(d), from = (obj["arg"] as! JSON)["from"] as! Int
+            offsets.append(from)
+            let end = min(from+40,100)
+            var reply: JSON = ["data":content[from..<end].base64EncodedString()]
+            if end == 100 {
+                reply["last"] = true
+                reply["sum"] = corrupt ? "bad" : SHA256.hash(data:content).map{String(format:"%02x",$0)}.joined()
+            }
+            link?.receive(Data(encode(["t":"back","n":obj["n"]!,"ok":true,"data":reply])))
+            return true
+        }
+        let parcel = Parcel(name:"f",size:100,ref:"r")
+        var part = content.prefix(30)
+        try await link.download(parcel,partial:&part)
+        XCTAssertEqual(offsets,[30,70]); XCTAssertTrue(part == content)
+        corrupt = true; part = Data()
+        do { try await link.download(parcel,partial:&part); XCTFail() } catch DeskError.invalid { XCTAssertTrue(part.isEmpty) }
+    }
+    func testPointOracleAndCorrection() throws {
+        let clock = FakeClock(), p = PointerSession(clock)
+        p.begin(5,local:true,display:Display(id:"1",name:"a",w:100,h:50))
+        let move = try XCTUnwrap(p.encode(.move(dx:0.2,dy:1)))
+        XCTAssertEqual(move.y,0.98)
+        p.report(.init(x:0.71,y:0.98,seq:1,epoch:5,shape:.hand)); clock.pass(18)
+        let click = try XCTUnwrap(p.encode(.click(.left,n:1)))
+        clock.pass(200); XCTAssertEqual(p.at.x,click.x)
+        let down = p.encode(.down(.left)), drag = p.encode(.move(dx:0.01,dy:0))
+        XCTAssertEqual(drag?.after,down?.seq)
+        let events = [move,click,down,drag,p.encode(.up(.left)),p.end(cancel:false,settle:true),p.encode(.scroll(dx:0,dy:0.01)),p.encode(.scroll(dx:0,dy:0.02)),p.end(cancel:false,settle:false)]
+        for e in events {
+            let o = try object(JSONEncoder().encode(XCTUnwrap(e)))
+            XCTAssertEqual(try ask(["op":"check","what":"input","value":o])["ok"] as? Bool,true)
+        }
+        XCTAssertEqual(events.suffix(3).compactMap { $0?.phase },[.begin,.change,.end])
+        XCTAssertGreaterThan(events.last??.vy ?? 0,0)
+    }
+    func testNewAndLegacyWires() throws {
+        let clock = FakeClock(), mac = FakeMac(), peer = FakePeer()
+        let c = RemoteClient(vault:Vault(MemoryStore()),clock:clock,dial:mac.dial,makePeer:{ _ in peer })
+        let link = PairLink(origin:"https://a.example.com",secret:mac.psk!)
+        c.connect(link); mac.ok(mac.wire)
+        XCTAssertNil(mac.wire.last("call"))
+        c.disconnect(); c.connect(link)
+        let w = mac.wire
+        w.say(["t":"ok","token":"tok","mac":"A","displays":[],"display":"1","ice":[],"can":["desk","point","future"]])
+        XCTAssertEqual(w.last("call")?["do"] as? String,"desk.open")
+        XCTAssertEqual(w.last("look")?["quality"] as? String,"auto")
+        w.say(["t":"rtc","sdp":["type":"offer","sdp":"v=0"]]); peer.up()
+        w.say(["t":"look","display":"1","w":100,"h":100,"link":"direct","epoch":8,"local":true])
+        c.input(.move(dx:0.1,dy:0)); c.input(.click(.left,n:1))
+        XCTAssertEqual(peer.motions.count,1); XCTAssertEqual(peer.sent.filter { $0 != "shoal:frame-ready" }.count,1)
+        let click = try object(Data(XCTUnwrap(peer.sent.last).utf8))
+        XCTAssertEqual(click["k"] as? String,"click"); XCTAssertEqual(click["x"] as? Double,0.6)
+        w.say(["t":"push","p":["t":"away","do":"sleep"]])
+        XCTAssertEqual(c.snap.away,.sleep)
+        w.say(["t":"push","p":["t":"away","do":"sleep","undo":true]])
+        XCTAssertNil(c.snap.away)
+        w.say(["t":"push","p":["t":"view","window":["id":4,"app":"B","title":"T"]]])
+        XCTAssertEqual(c.desk.window?.id,4)
+        w.say(["t":"no","why":"moved"])
+        clock.pass(60000); XCTAssertTrue(c.stopped); XCTAssertEqual(c.snap.phase,.moved)
+    }
+}
+
+extension DeskTests {
+    func testLockedConnectionKeepsSequenceAndFailsOutstandingRequests() {
+        let link = DeskLink(clock:FakeClock())
+        var numbers = [Int]()
+        link.send = { data in
+            numbers.append(try! self.object(data)["n"] as! Int)
+            return true
+        }
+        link.start([.desk],language:"en")
+        link.clear(locked:true)
+        link.start([.desk],language:"zh")
+        XCTAssertEqual(numbers,[1,2])
+        link.disconnect(); link.start([.desk],language:"zh")
+        XCTAssertEqual(numbers,[1,2,1])
+    }
+    func testLanguageAndPalettesWithoutDialing() {
+        let old = Language.shared.code
+        defer { Language.shared.code = old }
+        let m = AppModel(demo:Demo(.home,water:"abyss"),store:MemoryStore(),available:{ false })
+        let before = m.settings.language
+        defer { m.settings.language = before }
+        m.settings.language = "en"; m.updateLanguage()
+        XCTAssertEqual(L("state.wait.title"),Mobile.remote.en.stateWaitTitle)
+        XCTAssertEqual(T("水色"),"Water"); XCTAssertEqual(L("settings.title"),"Settings")
+        m.settings.language = "zh"; m.updateLanguage()
+        XCTAssertEqual(L("settings.title"),"设置")
+        m.settings.language = ""; m.snap.lang = "en"; m.updateLanguage()
+        XCTAssertEqual(m.client.language,"en")
+        XCTAssertTrue(m.client.stopped)
+    }
+    func testPointDropsOnlyTheLastTwitch() {
+        let clock = FakeClock(), g = GestureEngine(clock:clock)
+        var inputs = [InputMsg](), settled = false
+        g.hooks.input = { inputs.append($0) }
+        g.endInput = { cancelled, end in settled = !cancelled && end }
+        g.pointing = true
+        g.layout(stage:CGRect(x:0,y:0,width:400,height:250),pad:CGRect(x:0,y:250,width:400,height:400))
+        func f(_ x:Double) -> [Finger] { [Finger(id:1,at:CGPoint(x:x,y:300))] }
+        g.began(f(100)); g.moved(f(106)); XCTAssertTrue(inputs.isEmpty)
+        clock.pass(20); g.moved(f(108)); g.moved(f(109)); g.ended([])
+        clock.pass(50); XCTAssertTrue(settled); XCTAssertEqual(inputs.count,1)
+        guard case let .move(dx,_) = inputs.first else { return XCTFail() }
+        XCTAssertLessThan(dx,0.002)
+    }
+}
+
+@MainActor final class RealDeskTests: XCTestCase {
+    private func frames() throws -> JSON {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "Frames", withExtension: "json"))
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? JSON)
+    }
+    private func decode<R: Decodable>(_ type: R.Type, _ value: Any?) throws -> R {
+        let data = try JSONSerialization.data(withJSONObject: XCTUnwrap(value))
+        return try JSONDecoder().decode(type, from: data)
+    }
+
+    func testWireVariants() throws {
+        let base = try frames()
+        func variant(_ value: Any, _ mode: Int, _ key: String = "") -> Any {
+            if let row = value as? JSON {
+                var copy = row
+                for (k,v) in row { copy[k] = variant(v, mode, k) }
+                if mode == 1 {
+                    for k in ["why","by","task","on","model","effort","efforts","wins","from","hold","pair","more","count","trail","live","used","options","detail","now","cut","ok","out","font","water"] {
+                        if k != "more" || row["items"] == nil { copy.removeValue(forKey: k) }
+                    }
+                }
+                if mode == 2 { copy["future"] = ["v": 1] }
+                if mode == 3 && row["state"] != nil { copy["state"] = "future" }
+                return copy
+            }
+            if let rows = value as? [Any] {
+                var copy = rows.map { variant($0,mode) }
+                if mode == 3 {
+                    if key == "efforts" { copy.append("future") }
+                    else if key == "push" { copy.append(["t":"push","p":["t":"future"]]) }
+                    else if key == "wins" { copy.append(["name":"future","left":0]) }
+                    else { copy.append(["id":"other","t":"future","verb":"future"]) }
+                }
+                return copy
+            }
+            return value
+        }
+        for mode in 0...3 {
+            let data = try XCTUnwrap(variant(base,mode) as? JSON)
+            let desk = try decode(Desktop.self, data["desk"])
+            let jobs = try decode(Methods.Jobs.self, data["jobs"])
+            let page = try decode(Page.self, data["page"])
+            XCTAssertEqual(desk.talks.count,60)
+            XCTAssertEqual(desk.projects.count,8)
+            XCTAssertEqual(desk.members.count,6)
+            XCTAssertEqual(desk.members[0].models.count,1)
+            if mode != 1 {
+                XCTAssertEqual(desk.members[0].wins?.count,3)
+                XCTAssertEqual(desk.members[0].models[0].efforts,[.low,.high])
+            }
+            XCTAssertEqual(jobs.jobs.count,12)
+            XCTAssertEqual(page.items.count,17)
+            XCTAssertEqual(Set(page.items.map(\.t)).count,9)
+            XCTAssertEqual(Set(page.items.compactMap { $0.note?.k }).count,7)
+            XCTAssertEqual(Set(page.items.flatMap { $0.list ?? [] }.map(\.verb)).count,7)
+            XCTAssertEqual(try decode(Methods.Windows.self,data["windows"]).list.count,1)
+            XCTAssertEqual(try decode(Methods.Changes.self,data["files"]).files.count,4)
+            guard case .asks(let asks) = MacMsg.parse(encode(try XCTUnwrap(data["review"] as? JSON))) else { return XCTFail() }
+            XCTAssertEqual(asks.count,7)
+            if mode != 1 { XCTAssertEqual(asks[2].options?.count,2) }
+            let pushes = try XCTUnwrap(data["push"] as? [JSON])
+            XCTAssertEqual(Set(pushes.compactMap { try? decode(DeskPush.self,$0["p"]).t }).count,10)
+            if mode == 0 {
+                XCTAssertEqual(asks[0].heading,"Compile")
+                XCTAssertEqual(asks[0].sender,"Claude")
+                XCTAssertEqual(asks[1].heading,"Index")
+                XCTAssertNil(asks[4].sender)
+                XCTAssertEqual(asks[4].heading,"Project 0")
+                XCTAssertTrue(desk.projects.allSatisfy { $0.at != nil })
+            }
+            if mode == 3 {
+                XCTAssertTrue(desk.talks.allSatisfy { !$0.canStop && $0.state == .unknown })
+                XCTAssertTrue(jobs.jobs.allSatisfy { !$0.running && $0.state == .unknown && $0.status == nil })
+            } else {
+                XCTAssertEqual(Set(desk.talks.map(\.state)).count,5)
+                XCTAssertEqual(Set(jobs.jobs.map(\.state)).count,4)
+            }
+        }
+    }
+
+    func testRawBoundaryAndJobSubscription() throws {
+        let base = try frames()
+        let unknown: JSON = ["t":"future","id":"raw","at":0]
+        let badNote: JSON = ["t":"note","id":"n","at":0,"note":["k":"future"]]
+        let empty: JSON = ["more":true,"items":[unknown,badNote]]
+        let next: JSON = ["more":false,"items":[["id":"start","t":"say","at":1,"text":"x"]]]
+        let link = DeskLink(clock:FakeClock())
+        var requests = [String]()
+        link.send = { [weak link] bytes in
+            guard let call = try? JSONSerialization.jsonObject(with: bytes) as? JSON,
+                  let n = call["n"], let arg = call["arg"] as? JSON else { return false }
+            let id = arg["id"] as? String ?? ""
+            let before = arg["before"] as? String ?? ""
+            requests.append(id + before)
+            let page = before == "raw" ? next : empty
+            let value: Any = id.isEmpty ? base["desk"]! : page
+            link?.receive(Data(encode(["t":"back","n":n,"ok":true,"data":value])))
+            return true
+        }
+        link.start([.desk], language:"zh")
+        XCTAssertTrue(link.recent.items.isEmpty)
+        XCTAssertEqual(link.recent.cursor,"raw")
+        link.page("a0",older:true)
+        XCTAssertEqual(link.recent.items.first?.id,"start")
+        link.watchJob("s11")
+        XCTAssertEqual(link.jobPage?.find("start"),.earlier)
+        link.watchJob("s11",older:true)
+        XCTAssertEqual(link.jobPage?.find("start"),.show)
+        XCTAssertEqual(link.jobPage?.items.first?.id,"start")
+        func send(_ p: JSON) { link.receive(Data(encode(["t":"push","p":p]))) }
+        send(["t":"future"])
+        send(["t":"add","thread":"s11","id":"start","from":1,"text":"y"])
+        XCTAssertEqual(link.jobPage?.items.first?.text,"xy")
+        XCTAssertEqual(link.recent.items.first?.text,"x")
+        let revision = link.revision
+        send(["t":"step","thread":"s11","id":"x","step":["id":"1","verb":"edit","at":0,"what":"a"]])
+        XCTAssertGreaterThan(link.revision,revision)
+        link.watchJob(nil)
+        XCTAssertNil(link.jobPage)
+        XCTAssertEqual(requests.suffix(4),["a0raw","s11","s11raw","a0"])
+        XCTAssertEqual(link.recent.items.first?.text,"x")
+    }
+
+    func testSearchChildHistoryAndAuthors() throws {
+        let data = try frames()
+        let hit = try XCTUnwrap(decode(SearchResults.self, data["search"]).hits.first)
+        let jobs = try decode(Methods.Jobs.self,data["jobs"]).jobs
+        let job = try XCTUnwrap(jobs.first { $0.id == hit.sub })
+        XCTAssertEqual(hit.talk,"a0")
+        XCTAssertEqual(job.thread,"s11")
+        var child = Recent(thread: job.thread)
+        child.prepend(try decode(Page.self,data["child"]))
+        XCTAssertEqual(child.items.count,40)
+        XCTAssertEqual(child.find(hit.item),.earlier)
+        child.prepend(try decode(Page.self,data["older"]))
+        XCTAssertEqual(child.items.count,49)
+        XCTAssertEqual(child.find(hit.item),.show)
+        XCTAssertFalse(child.more)
+        let members = try decode(Desktop.self,data["desk"]).members
+        let full = try decode(Page.self,data["full"]).items
+        let replies = full.filter { $0.t == .say }
+        XCTAssertEqual(replies.count,2)
+        XCTAssertEqual(members.name(replies.first?.by),"Claude")
+        let assignee = try XCTUnwrap(jobs.first { $0.thread == "s5" })
+        XCTAssertEqual(members.name(replies.last?.by ?? assignee.name),"Codex")
+    }
+
+    func testPresentation() throws {
+        let data = try frames()
+        var desk = try decode(Desktop.self,data["desk"])
+        let page = try decode(Page.self,data["page"])
+        let jobs = try decode(Methods.Jobs.self,data["jobs"]).jobs
+        let old = Language.shared.code
+        defer { Language.shared.code = old }
+        Language.shared.code = "zh"
+        XCTAssertEqual(desk.members.first?.remaining,0)
+        XCTAssertEqual(desk.members.model("m-v3","codex"),"Atlas Three")
+        let labels = page.items.compactMap { $0.note?.label(desk.members) }
+        XCTAssertTrue(labels.contains("更早的 37 条没有读进来"))
+        XCTAssertTrue(labels.contains("Kimi 额度已用尽，已由 Codex 接替"))
+        XCTAssertTrue(labels.contains("总控调整为 Claude · Atlas Three，推理强度高"))
+        XCTAssertEqual(page.items.first { $0.t == .end }?.ending,"耗时 1 小时 3 分，派发 5 项任务，修改 2 个文件")
+        XCTAssertNil(DeskItem(id:"e",at:0,t:.end,ms:500).ending)
+        var memo = try XCTUnwrap(page.items.first { $0.t == .memo })
+        XCTAssertTrue(memo.on == true)
+        memo.on = nil
+        XCTAssertEqual(memo.memory,"未记入共同记忆")
+        memo.on = true
+        XCTAssertTrue(memo.memory.hasPrefix("已记入共同记忆："))
+        let statuses = jobs.batch(["j1","j2","j3","j6","j5"])
+        XCTAssertEqual(statuses.compactMap(\.status).prefix(3), ["发生错误","已手动停止","额度已用尽"])
+        XCTAssertTrue(statuses[3].status?.hasPrefix("等待额度恢复") == true)
+        XCTAssertFalse(statuses[3].running)
+        XCTAssertEqual(statuses[4].status,"已交回")
+        XCTAssertNotEqual(jobs.first { $0.id == "j0" }?.state,.done)
+        XCTAssertEqual(jobs.batch(["j1","j5","j2","j1"]).map(\.id),["j1","j2","j5"])
+        XCTAssertEqual(Recent(items:page.items).orderedItems.first?.note?.k,.older)
+        XCTAssertFalse(page.items.first { $0.t == .steps }?.list?[2].out?.contains("\u{1B}") ?? true)
+        XCTAssertEqual(memo.on,true)
+        let picked = try XCTUnwrap(page.items.first { $0.t == .picked })
+        XCTAssertEqual(desk.members.name(picked.who),"Codex")
+        XCTAssertNotNil(picked.ask)
+        XCTAssertNotNil(picked.text)
+        XCTAssertEqual(page.items.first { $0.t == .steps }?.cut,true)
+        XCTAssertEqual(page.items.first { $0.t == .steps }?.list?[2].ok,false)
+        XCTAssertEqual(Effort.allCases.map(\.title),["低","中","高","很高","最高","Ultra","Persistent"])
+        let now = Date()
+        XCTAssertNotEqual(moment(now.addingTimeInterval(86400).timeIntervalSince1970 * 1000,now:now),moment(now.timeIntervalSince1970 * 1000,now:now))
+        var talk = desk.talks[0]
+        XCTAssertEqual(talk.totals.summary,"1 已交回 · 1 在做 · 5 等你确认 · 1 等额度 · 4 没做完")
+        XCTAssertEqual(talk.more,8)
+        XCTAssertNotNil(talk.from)
+        XCTAssertTrue(talk.canStop)
+        XCTAssertFalse(talk.waiting)
+        XCTAssertTrue(desk.talks.contains { $0.waiting && $0.canStop })
+        XCTAssertFalse(desk.talks.contains { $0.state == .cut && $0.waiting })
+        talk.count = .init(back:2,work:6,ask:1,held:1,lost:2)
+        XCTAssertEqual(talk.interrupted,7)
+        XCTAssertEqual(talk.totals.summary,"2 已交回 · 6 在做 · 1 等你确认 · 1 等额度 · 2 没做完")
+        XCTAssertNil(desk.blocker)
+        desk.members = []
+        XCTAssertEqual(desk.blocker?.0,"电脑上还没有能用的 AI")
+        desk.members = [.init(id:"a",name:"Claude",face:"claude",ready:false,state:"login",models:[])]
+        XCTAssertEqual(desk.blocker?.0,"Claude 要在电脑上重新登录")
+        desk.projects = []
+        XCTAssertEqual(desk.blocker?.0,"先在电脑上建一个项目")
+        Language.shared.code = "en"
+        XCTAssertEqual(counted("修改 {n} 个文件",2),"modified 2 files")
+    }
+
+    func testFileBatchAndOriginalError() async throws {
+        let link = DeskLink(clock:FakeClock())
+        link.start([.files,.clip],language:"zh")
+        var methods = [String]()
+        link.send = { [weak link] data in
+            guard let request = try? JSONSerialization.jsonObject(with: data) as? JSON,
+                  let n = request["n"], let op = request["do"] as? String else { return false }
+            methods.append(op)
+            var back: JSON = ["t":"back","n":n,"ok":false,"error":"电脑原话"]
+            if op == "file.look" {
+                let arg = request["arg"] as? JSON
+                XCTAssertEqual(arg?["paths"] as? [String],["a.ts","b.ts"])
+                let list: [Any] = [NSNull(),["path":"/project/b.ts","size":1,"kind":"file"]]
+                back["ok"] = true
+                back["data"] = ["list":list]
+            }
+            link?.receive(Data(encode(back)))
+            return true
+        }
+        let paths = try await link.existing(["a.ts","b.ts"], project:"p")
+        XCTAssertEqual(paths,["b.ts":"/project/b.ts"])
+        do {
+            _ = try await link.call(Methods.file,.init(talk:"a0",path:"photo.png",want:.image))
+            XCTFail()
+        } catch DeskError.remote(let text) { XCTAssertEqual(text,"电脑原话") }
+        XCTAssertEqual(methods,["file.look","desk.file"])
+    }
+
+    func testReviewAndFiles() throws {
+        var card = Ask(id:"a",who:"Codex",title:"x",project:"P",by:.init(name:"Claude",face:"claude"))
+        XCTAssertNil(card.sender)
+        XCTAssertEqual(card.heading,"P")
+        card.task = "X"
+        XCTAssertEqual(card.sender,"Claude")
+        XCTAssertEqual(card.heading,"X")
+        let files = try decode(FileList.self,["list":[["kind":"future"],["kind":"image","path":"x","size":1]]])
+        XCTAssertEqual(files.list.count,2)
+        XCTAssertNil(files.list[0])
+        XCTAssertEqual(files.list[1]?.path,"x")
+        XCTAssertEqual(prose("`src/a.ts`\n\n> `src/b.ts` and `src/a.ts`").paths,["src/a.ts","src/b.ts"])
+        XCTAssertEqual(FileReader.kind("photo.png",original:true),.image)
+    }
+}

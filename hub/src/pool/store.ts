@@ -51,6 +51,7 @@ export interface Back {
   /** 你答了，还没送到它手里。 */ reply?: string;
   /** 你叫停的活：下次说话时顺带告诉总控，不为它单独叫醒。 */ quiet?: string[];
   /** 这一轮送进去的话，听说它读到之前先记着。 */ sent?: string[];
+  /** 断点仍有没送到的消息，重启时也要等用户。 */ manual?: boolean;
   /** 总控这一轮还没说完。 */ turning?: boolean;
   /** 总控问的那条原样留着，重新打开还能答。 */ asked?: Ask;
   /** 正在生成配音。 */ speaking?: boolean;

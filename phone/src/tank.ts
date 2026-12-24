@@ -1,9 +1,10 @@
+import { pool } from "./gen";
 // 一缸水：一格一个像素的小画布，放大了看，格子之间的缝由上面那层网线盖出来（style.css 的 .cells）。
 // 为什么不直接按屏幕分辨率画：手机屏有几百万像素，这样每帧只写几千个，剩下的交给合成器，才省电。
 import { rasterize, type Fish } from "./fish";
 import { mix, theme, type Rgb } from "./theme";
 
-const PITCH = 5;
+const PITCH = pool.pitch;
 
 export class Tank {
   cols = 0;

@@ -46,6 +46,7 @@ interface Options {
   fetchFn?: typeof fetch;
   now?: () => number;
   hidden?: () => string[];
+  reread?: (sites: Site[]) => void;
   /** 读取 Mac 实用工作台偏好设置 XML plist（测试注入假输出，不读宿主偏好设置）。 */
   benchPlist?: () => string | undefined;
 }
@@ -348,10 +349,15 @@ export class Accounts {
   modelLeft(id: string, model: string): number | null {
     const base = this.source(id);
     if ((this.exhausted.get(base) ?? -Infinity) > this.now()) return 0;
-    const m = this.cache.get(base);
+    const wins = this.modelWindows(id, model);
+    return wins.length ? Math.min(...wins.map(w => w.left)) : null;
+  }
+  /** 保留模型独有的窗口和猜测标记，等恢复时不能只看通用额度。 */
+  modelWindows(id: string, model: string) {
+    const base = this.source(id), m = this.cache.get(base);
     const wins = [...(m ? this.withQuota(m).wins ?? [] : [])];
     if (base === "claude") for (const [key, win] of this.special) if (model.toLowerCase().includes(key)) wins.push(win);
-    return wins.length ? Math.min(...wins.map((w) => this.current(w).left)) : null;
+    return wins.map(w => this.current(w));
   }
 
   private deadline(ms = 20000) {
@@ -382,17 +388,21 @@ export class Accounts {
       });
     return this.checking;
   }
-  /** 活做完了：只把点到的这几个成员重新问一遍，每个 20 秒内问过就跳过。 */
-  async fresh(ids: string[]): Promise<void> {
+  /** 活做完后只查涉及的成员，20 秒内不重复问。等额度到点时强制重查。 */
+  async fresh(ids: string[], force = false): Promise<void> {
     if (this.stopSignal.signal.aborted) return;
     if (this.checking) await this.checking.catch(() => undefined);
     const at = this.now();
     const hidden = this.hiddenSet();
     const todo = [...new Set(ids.map((id) => this.source(id)))].flatMap((id) => {
       const m = this.cache.get(id);
-      return m && !(m.kind === "sub" && hidden.has(m.id)) && m.state !== "missing" && at - (this.asked.get(id) ?? -Infinity) >= 20000 ? [m] : [];
+      return m && !(m.kind === "sub" && hidden.has(m.id)) && m.state !== "missing" && (force || at - (this.asked.get(id) ?? -Infinity) >= 20000) ? [m] : [];
     });
     if (!todo.length) return;
+    if (force && todo.some(m => this.withQuota(m).quota?.via === "web")) {
+      const sites = this.webSites();
+      if (sites.length) this.o.reread?.(sites);
+    }
     for (const m of todo) this.asked.set(m.id, at);
     await Promise.all(todo.map((m) => this.refresh(m)));
     this.o.changed();

@@ -1,5 +1,12 @@
 // 桌面端扩展的英文词条，和基础词典一起校对。
+import { connectWords } from "./en-connect";
+import { remoteWords } from "./en-remote";
+import { shellWords } from "./en-shell";
 export const desktop: Record<string, string> = {
+  ...remoteWords, ...connectWords, ...shellWords,
+  "预计 {at} 恢复，届时自动接着做": "Expected to reset at {at}. Work will resume automatically",
+  "现在接着做": "Resume now",
+  "不等了": "Stop waiting",
   "例如 https://中转站地址，http 也可以": "e.g. https://your-relay — http works too",
   "模型和运行方式会自动识别，连接后可以再改": "Models and runtime are detected automatically. You can change them after connecting.",
   "模型名称": "Model name",

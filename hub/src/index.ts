@@ -11,6 +11,7 @@ import { randomBytes } from "node:crypto";
 import { sweep } from "./own";
 import { serve } from "./server";
 import { buildOf, leftAt } from "../../shared/hub";
+import type { FromShell } from "../../product/shell";
 import type { WebReport } from "../../shared/web";
 
 const dir = process.env.SHARK_HOME || path.join(os.homedir(), ".sharkpool"), port = Number(process.env.SHARK_PORT || 4790), root = process.env.SHARK_ROOT || path.resolve(import.meta.dirname, "../..");
@@ -31,6 +32,9 @@ process.on("uncaughtException", (e) => log(`uncaught: ${e.stack ?? e.message}`))
 process.on("unhandledRejection", (e) => log(`unhandled: ${e instanceof Error ? e.stack : String(e)}`));
 try {
   const mark = leftAt(dir); let awake: ChildProcess | undefined, quiet = 0, watch: NodeJS.Timeout | undefined;
+  const early: Msg[] = [];
+  const buffer = (m: Msg) => early.push(m);
+  process.on("message", buffer);
   const h = await serve({ dir, port, key, root, log, wake, tell: (m) => tell({ t: "settings" in m ? "settings" : "busy" in m ? "work" : "sites" in m ? "web?" : "perm" in m ? "perm" : "remote", ...m }) });
   log(`hub on 127.0.0.1:${h.port}`);
   const left = sweep(path.join(dir, "run", "pids.json")); if (left) log(`cleared ${left} left from last time`);
@@ -42,6 +46,8 @@ try {
   const hear = (m: Msg) => {
     if (m?.t === "busy?") tell({ t: "busy", n: h.going() });
     if (m?.t === "bye") bye(true);
+    if (m?.t === "power" || m?.t === "idle" || m?.t === "wake")
+      void h.shell(m as FromShell).then(reply => { if (reply) tell(reply); }).catch(() => log("power update failed"));
     if (m?.t === "web") h.web(m as unknown as WebReport);
   };
   /** 外壳没了。没有活就一起走；有就留下，电脑也别睡。 */
@@ -79,7 +85,10 @@ try {
   };
   process.on("SIGTERM", () => bye()).on("SIGINT", () => bye());
   process.on("disconnect", lost);
+  process.off("message", buffer);
   process.on("message", hear);
+  for (const m of early.splice(0)) hear(m);
+  if (process.send && !process.connected) lost();
 } catch (e) {
   const x = e as NodeJS.ErrnoException;
   log(x.code === "EADDRINUSE" ? `port ${port} is taken` : `hub failed: ${x.message}`);

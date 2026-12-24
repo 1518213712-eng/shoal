@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CADisableMinimumFrameDurationOnPhone</key><true/>
+	<key>UIAppFonts</key><array><string>ShoalSerif-400.otf</string><string>ShoalSerif-600.otf</string></array>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleLocalizations</key><array><string>en</string><string>zh-Hans</string></array>
+	<key>CFBundleDisplayName</key><string>Shoal</string>
+	<key>CFBundleName</key><string>Shoal</string>
+	<key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSRequiresIPhoneOS</key><true/>
+	<key>ITSAppUsesNonExemptEncryption</key><false/>
+	<key>NSPhotoLibraryAddUsageDescription</key><string>Save the photo you chose from your Mac.</string>
+	<key>NSCameraUsageDescription</key><string>The camera reads the QR code on your Mac to connect. Nothing is recorded.</string>
+	<key>NSBonjourServices</key><array><string>_shoal._tcp</string></array>
+    <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>shoal</string></array></dict></array>
+    <key>NSLocalNetworkUsageDescription</key><string>Shoal uses the local network to reach your Mac directly when both are on the same Wi-Fi.</string>
+	<key>NSFaceIDUsageDescription</key><string>Face ID keeps other people from controlling your Mac with this phone.</string>
+	<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+	<key>UIApplicationSupportsIndirectInputEvents</key><true/>
+	<key>UILaunchStoryboardName</key><string>LaunchScreen</string>
+	<key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
+	<key>UIRequiredDeviceCapabilities</key><array><string>arm64</string><string>metal</string></array>
+	<key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
+</dict>
+</plist>

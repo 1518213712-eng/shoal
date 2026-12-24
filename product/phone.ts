@@ -1,10 +1,14 @@
-import type { PhoneAsk } from "../shared/remote";
+import type { HelperIn, HostIn, HostOut, InputMsg, MacMsg, Mod, PhoneAsk, PhoneHello, PhoneMsg } from "../shared/remote";
+import type { BackMsg, CallMsg, Can, PushMsg } from "./desk";
 
 /** 超出手机展示预算的请求能拒绝，允许须回到电脑核对完整内容。 */
 export interface MobileReview extends PhoneAsk {
   desktopOnly?: true;
   project?: string;
   why?: string;
+  /** 谁来问的，用哪家的图标。 */ face?: string;
+  /** 派出去的活来问时：by 是派它的人，task 是那件活的标题。卡顶写「Claude 派发给 Codex　写七天天气卡片」，不许按名字去猜。 */
+  by?: { name: string; face: string }; task?: string;
   /**
    * 选择题。有 options 就能在手机上选；没有的（要自己写，或者内容太长）回电脑上答。
    * 一律同时标 desktopOnly：手机上还开着的旧网页不认识选项，这样它会显示「在电脑上确认」，不会把题目当成批准。
@@ -13,3 +17,60 @@ export interface MobileReview extends PhoneAsk {
   options?: { title: string; why?: string; best?: true }[];
   multi?: true;
 }
+
+export type Shape = "arrow" | "hand" | "text";
+export type Quality = "smooth" | "sharp" | "auto";
+export type Position = { x: number; y: number };
+export type Cursor = Position & { seq: number; epoch: number; shape: Shape };
+/** epoch 随每次重新采集递增，切回同一块屏也不能复用。after 是最近一次可靠定位的序号。 */
+export type PointInput = Position & { epoch: number; seq: number } & (
+  | { k: "point" | "drag"; after: number }
+  | { k: "settle" }
+  /** mods：按着 ⌘、⇧ 点。 */
+  | { k: "click"; b: "left" | "right"; n?: 1 | 2 | 3; snap?: boolean; mods?: Mod[] }
+  | { k: "down" | "up"; b: "left" | "right"; mods?: Mod[] }
+  | { k: "scroll"; phase: "begin" | "change" | "end" | "cancel"; dx: number; dy: number; vx: number; vy: number }
+);
+/** 键盘上那排媒体键。 */
+export type Media = "play" | "next" | "prev" | "louder" | "quieter" | "mute";
+/**
+ * 实体键盘的一次按下或抬起。code 是 DOM 的 KeyboardEvent.code，说的是键的位置：打出什么字由被控的电脑自己的键盘布局和输入法决定，
+ * 所以中文、按住不放、组合键都和坐在它面前一样。again 是按住不放时的重复。
+ * 只在 ok.can 里有 keys 时发；手机的软键盘照旧发 text 和 key。
+ * 断线、切后台、eyes 为 false、换了一台来接手，电脑都要把还按着的键全部松开，不等客户端说。
+ */
+export type RawKey = { k: "raw"; code: string; down: boolean; again?: true };
+export type Control = InputMsg | PointInput | { k: "media"; key: Media } | RawKey;
+export type FromPhone = Exclude<PhoneMsg, { t: "input" | "look" | "ping" }>
+  | { t: "input"; e: Control }
+  | { t: "look"; display?: string; quality?: Quality }
+  | { t: "ping"; at: number; point?: true }
+  /** 人在不在看画面。false 停采集，连接、待确认、推送照旧，不算切到后台；true 接着传。连上后直接在对话页，就先发 false。 */
+  | { t: "eyes"; on: boolean }
+  | CallMsg;
+/** App 和另一台 Mac 握手时带 kind。网页不带：它的钥匙存在 http 页面里，同一个 Wi‑Fi 里的人改得了页面，所以局域网里不记网页。 */
+export type Hello = PhoneHello & { kind?: "app" | "mac" };
+/** 同一个 Wi‑Fi 里找电脑：Bonjour 服务，实例名和 TXT 里的 id 都是 ok 里给的 near，不带电脑名字。 */
+export const NEAR = { type: "_shoal._tcp", v: "1" } as const;
+export type ToPhone = (MacMsg & { can?: Can[]; epoch?: number; local?: boolean; seq?: number; shape?: Shape; /** 这台电脑在局域网里报的随机编号。记住的 App 和 Mac 存下来，地址变了靠它找。 */ near?: string }) | BackMsg | PushMsg
+  /** 另一台设备接手了：别自动连回去。只发给用过 desk.open 的，老客户端仍收 closed。 */
+  | { t: "no"; why: "moved" };
+export type FromCapture = Exclude<HostOut, { t: "input" }>
+  & { epoch?: number; local?: boolean } | { t: "input"; e: Control };
+export type ToCapture = Exclude<HostIn, { t: "start" }>
+  | { t: "start"; display: string; quality: Quality; ice: { urls: string }[]; epoch?: number; crop?: Crop };
+/**
+ * 只看一个窗口：仍然采它所在的那块屏幕，只裁出这一块。右键菜单、下拉框是另外的窗口，这样才看得见；看见什么就点到什么。
+ * 全局点坐标，左上角为原点。look 回的 w、h 是裁完的像素。
+ * 只有助手自己采的画面裁得了；采不到就回 failed，why 写 "crop"，后台退回整屏，不断开，也不许悄悄改发整屏。
+ */
+export interface Crop { id: number; x: number; y: number; w: number; h: number }
+/** 后台 → 输入助手。窗口只挪了地方发 crop，轮次不变；换窗口、变了大小就重来一轮 display。 */
+export type ToHelper = HelperIn | PointInput
+  | { k: "display"; id: string; epoch?: number; quality: Quality; crop?: Crop }
+  | { k: "crop"; epoch: number; crop: Crop }
+  | { k: "stopFrames" }
+  | { k: "media"; key: Media }
+  | RawKey
+  /** 立刻锁屏，屏幕黑着也要能锁。助手回 {k:"locked", ok}。 */
+  | { k: "lock" };

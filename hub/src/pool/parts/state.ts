@@ -29,13 +29,14 @@ import { skillList } from "../prompts";
 import { dayOf, Store, type Delivery, type Native, type Saved } from "../store";
 
 export type Members = Pick<Accounts, "members" | "left" | "spent" | "launch" | "check"> &
-  Partial<Pick<Accounts, "modelLeft" | "expired" | "barred" | "fresh" | "draw" | "speaker" | "speak">>;
+  Partial<Pick<Accounts, "modelLeft" | "modelWindows" | "expired" | "barred" | "fresh" | "draw" | "speaker" | "speak">>;
 export interface PoolOpts {
   env?: NodeJS.ProcessEnv;
   command?: RunCommand;
   dir: string;
   accounts: Members;
   start(o: RunOpts): Run;
+  quotaStarted?(talk: string, job?: string): void;
   push(p: Push): void;
   log?(s: string): void;
   /** 多久一点动静都没有算卡住（毫秒）。 */ stall?: number;
@@ -74,6 +75,7 @@ export interface Live {
   run?: Run;
   starting?: boolean;
   halt?: Why;
+  cancelQuota?: (reason: string) => void;
   jobs: Map<string, Run>;
   /** 要停的活，和谁要停的。 */ stop: Map<string, Why>;
   files: Set<string>;
@@ -88,6 +90,7 @@ export interface RoutingNote {
   swaps: number;
 }
 export interface Plan {
+  quotaReady?: boolean;
   perm?: Mode;
   resume?: string;
   direct?: boolean;
@@ -141,6 +144,8 @@ export class PoolState {
   readonly live = new WeakMap<Saved, Live>();
   /** 等人点头的配音：问题的 id → 要生成的几段。 */
   readonly voices = new Map<string, Clip[]>();
+  readonly quotaChecks = new Map<string, Promise<void>>();
+  readonly autoLeads = new Set<Saved>();
   readonly plans = new Map<string, Plan>();
   readonly o: Required<Omit<PoolOpts, "reload">> & Pick<PoolOpts, "reload">;
   readonly skills: Skills;
@@ -159,7 +164,7 @@ export class PoolState {
   following = false;
   spendTimer?: NodeJS.Timeout;
   constructor(o: PoolOpts) {
-    this.o = { env: process.env, command: runCommand, log: () => undefined, stall: 8 * MIN, tick: 30000, ...o };
+    this.o = { env: process.env, command: runCommand, quotaStarted: () => {}, log: () => undefined, stall: 8 * MIN, tick: 2000, ...o };
     const { env, command } = this.o;
     this.scanner = new Scanner(env, command, new Protocol(o.accounts), o.dir);
     const home = env.HOME || os.homedir();

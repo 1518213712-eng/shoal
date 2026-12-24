@@ -1,0 +1,45 @@
+import type { Can, Desk } from "../../../product/desk";
+import type { ClientLike } from "../demo";
+import { t, toast, button, el, small, type Word } from "./base";
+export let client: ClientLike;
+export let desk: Desk;
+export function bind(c: ClientLike) { client = c; }
+export function replace(d: Desk) { desk = d; }
+export const can = (k: Can) => client?.snapshot().can?.includes(k);
+export const call: ClientLike["call"] = (op, arg) => client.call(op, arg);
+export const problem = (e: unknown) => toast(e instanceof Error ? e.message : t("稍后再试"));
+export function run(fn: () => Promise<unknown>) { void fn().catch(problem); }
+/** 新版电脑才报的几样，有一样就是新版。旧版不说一条记忆还在不在，不能当成撤掉了。 */
+export const modern = () => desk.projects.some(p => p.at !== undefined) || desk.talks.some(s => s.count || s.from !== undefined);
+/** 回复里提到的文件在不在，一条回复一次问完。问不到就都当不在：老版电脑有一个路径看不得，整批都不回。 */
+export function present(project: string) {
+  const known = new Set<string>();
+  return async (paths: string[]) => {
+    const ask = paths.filter(p => !known.has(p)).slice(0, 100);
+    if (ask.length && can("files")) try {
+      const { list } = await call("file.look", { project, paths: ask });
+      list?.forEach((x, i) => { if (x) known.add(ask[i]!); });
+    } catch { /* 只认改过的那份名单 */ }
+    return paths.filter(p => known.has(p));
+  };
+}
+export function connection() {
+  const { link, rttMs } = client.snapshot();
+  return [link ? t(link === "direct" ? "直连" : "中转") : "", rttMs === null ? "" : rttMs + " ms"].filter(Boolean).join(" · ");
+}
+export function toggle(label: Word, on: boolean, change: (next: boolean) => Promise<unknown>, hint = "") {
+  const b = button(t(label), () => run(async () => {
+    b.disabled = true;
+    try {
+      await change(!on);
+      on = !on;
+      b.setAttribute("aria-checked", String(on));
+    }
+    finally {
+      b.disabled = false;
+    }
+  }), "choice", el("div", "grow", t(label), ...(hint ? [small(hint)] : [])), el("i", "toggle"));
+  b.setAttribute("role", "switch");
+  b.setAttribute("aria-checked", String(on));
+  return b;
+}

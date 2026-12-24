@@ -1,3 +1,4 @@
+import { computerMenu } from "../connect";
 import { toast } from "./notice";
 import { say, type Talk, type Project, member, PROJECTS, ai, LEADS } from "../data";
 import { forgetConversationDrafts, forgetDraft, draftId, forgetProjectDrafts } from "./draft";
@@ -84,6 +85,7 @@ export const archiveProject = (p: Project) =>
     p.quiet ? undefined : tr("撤销归档项目"),
   );
 export const MENUS: Record<string, (el: HTMLElement) => Opt[]> = {
+  computers: computerMenu,
   ...tableMenus,
   speed: () => {
     const id = who(),

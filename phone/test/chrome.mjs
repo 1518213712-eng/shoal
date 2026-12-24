@@ -37,6 +37,10 @@ export class CdpClient {
       this.ws.once("open", resolve);
       this.ws.once("error", reject);
     });
+    this.ws.on("close", () => {
+      for (const request of this.pending.values()) request.reject(new Error("Chrome 调试连接已断开"));
+      this.pending.clear();
+    });
     this.ws.on("message", (buf) => {
       const msg = JSON.parse(buf.toString());
       if (msg.id) {
@@ -58,7 +62,15 @@ export class CdpClient {
     const payload = sessionId ? { id, method, params, sessionId } : { id, method, params };
     this.ws.send(JSON.stringify(payload));
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      // Chrome 偶尔吞掉触摸回执，不能让测试连同随机端口一直挂着。
+      const timeout = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error("Chrome 未回复 " + method));
+      }, 30000);
+      this.pending.set(id, {
+        resolve(value) { clearTimeout(timeout); resolve(value); },
+        reject(error) { clearTimeout(timeout); reject(error); },
+      });
     });
   }
 
@@ -76,11 +88,12 @@ export class CdpClient {
   }
 }
 
-export async function launchChrome(userDataDir) {
+export async function launchChrome(userDataDir, flags = []) {
   const proc = spawn(
     CHROME_BIN,
     [
       "--headless=new",
+      ...flags,
       // 和 tools/try/shot.mjs 一样：在别的沙箱里跑时 Chrome 自己的沙箱套不上，会一直崩；这里只开本机的页面
       "--no-sandbox",
       // 无人值守时系统钥匙串的弹窗会一直挡住首个本地请求。

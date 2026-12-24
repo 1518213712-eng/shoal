@@ -267,8 +267,8 @@ const menuHtml = (list: Opt[]) =>
       (o, i) =>
         `${o.head ? `<h4>${esc(o.head)}</h4>` : ""}<button type="button" role="menuitem"` +
         ` data-opt="${i}"${o.disabled ? " disabled" : ""}${o.on || o.back ? ` class="${o.on ? "on" : "backto"}"` : ""}` +
-        `>${o.back ? ic("right") : o.icon ? logo(o.icon) : ""}<span>${esc(o.label)}` +
-        `${o.hint ? `<small>${esc(o.hint)}</small>` : ""}</span>${o.on ? ic("check") : o.more ? ic("right") : ""}` +
+        `>${o.dot ? `<i class="mac-dot" data-stage="${o.dot}"></i>` : ""}${o.back ? ic("right") : o.icon ? logo(o.icon) : ""}<span>${esc(o.label)}` +
+        `${o.hint ? `<small>${esc(o.hint)}</small>` : ""}</span>${o.action ? `<b class="mac-action">${esc(o.action)}</b>` : ""}${o.on ? ic("check") : o.more ? ic("right") : ""}` +
         `</button>`,
     )
     .join("");

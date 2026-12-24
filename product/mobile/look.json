@@ -1,0 +1,30 @@
+{
+  "cell": [4, 6],
+  "surface": 30,
+  "wave": {"lift": 8, "base": 6, "snap": 2, "wide": 2, "crest": 3, "high": [3, 2], "long": [0.018, 0.043], "fast": [1.1, -0.8]},
+  "glint": {"long": 0.006, "fast": 0.45, "sharp": 10, "base": 0.66, "more": 0.34},
+  "wash": {"at": [-6, 3, 24, 46], "far": [0.34, 0.76, 1], "least": 60},
+  "ring": {"speed": 520, "reach": 420, "wide": 40, "push": 26, "most": 6},
+  "refract": {"bezel": 22, "depth": 26, "cell": 3, "blur": 3, "saturate": 1.5, "ior": 1.5, "slope": 2.6, "fringe": 1.2, "fringeIn": 8, "thin": 0.6},
+  "hush": {"menu": 0.25, "side": 0.3, "blur": 2.5},
+  "segment": {"tall": 36, "pick": 30},
+  "edge": {"angle": 155, "wide": 1, "night": [0, 0.26, 0.48, 0.7, 1], "day": [0, 0.3, 0.55, 1]},
+  "grain": {"pitch": 5, "dot": 0.8, "wide": 150, "high": 90},
+  "touch": {"reach": 190, "far": 0.46, "fade": 600, "tilt": 12},
+  "radius": {"panel": 24, "menu": 20, "well": 17, "row": 11, "button": 12, "icon": 10, "bubble": 20, "tail": 6},
+  "inset": 8,
+  "track": {"pitch": 5, "cell": 3, "tall": 4, "cap": 6, "head": 8, "beat": 1200, "ripple": 520},
+  "work": {"wide": 14, "high": 6, "beat": 1400},
+  "kin": {"size": 7, "radius": 2, "gap": 5},
+  "rail": {"wide": 3, "pitch": 6},
+  "effort": {"wide": 3, "high": 10, "gap": 1.5},
+  "read": {"size": 17, "line": 29},
+  "prose": {
+    "gap": 11, "head": [20, 18, 17], "above": 22, "rule": 20,
+    "indent": 24, "item": 5, "dot": 5, "num": 14, "tick": 16,
+    "code": 14, "codeLine": 22, "padX": 16, "padY": 12, "radius": 17,
+    "inline": 0.88, "inlineX": 5, "inlineY": 2, "inlineRadius": 6,
+    "table": 15, "th": 13, "cellX": 14, "cellY": 8, "columns": 3,
+    "quote": 15, "host": 12
+  }
+}

@@ -42,7 +42,7 @@ const app = {
 };
 /** 后台打成一个文件，装进应用里时不用带 node_modules。 */
 const hub = { entryPoints: [at("hub/src/index.ts")], outfile: at("hub/dist/hub.mjs"), bundle: true, format: "esm", platform: "node", target: ["node22"], logLevel: "warning", banner: { js: 'import { createRequire as __r } from "node:module"; const require = __r(import.meta.url);' } };
-const shell = { entryPoints: [at("shell/src/main.ts"), at("shell/src/preload.ts"), at("shell/src/eye.ts")], outdir: at("shell/dist"), bundle: true, format: "cjs", outExtension: { ".js": ".cjs" }, platform: "node", target: ["node22"], external: ["electron"], logLevel: "warning" };
+const shell = { entryPoints: [at("shell/src/main.ts"), at("shell/src/preload.ts"), at("shell/src/far-pre.ts"), at("shell/src/eye.ts")], outdir: at("shell/dist"), bundle: true, format: "cjs", outExtension: { ".js": ".cjs" }, platform: "node", target: ["node22"], external: ["electron"], logLevel: "warning" };
 
 await page(); if (!only) await buildPhone();
 if (only) await build(app); else if (watch) { const c = await context(app); await c.watch(); console.log("app: watching"); } else { await build(app); await build(hub); await copyFile(at("hub/src/engine/mcp.cjs"), at("hub/dist/mcp.cjs")); await build(shell); console.log("built app, phone, capture, hub, shell"); }

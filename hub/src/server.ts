@@ -1,4 +1,5 @@
-import { mobileReview } from "./remote/reviews";
+import { translated, originalPicks } from "./language";
+import { mobileReview, origin } from "./remote/reviews";
 // 后台的门面：只听 127.0.0.1。
 //
 // 谁能进来：
@@ -27,11 +28,19 @@ import { startRun } from "./engine/engine";
 import { Files } from "./files";
 import { phoneBoard, phoneDetail } from "./pool/board";
 import { Pool, type PoolOpts } from "./pool/pool";
-import { Remote } from "./remote/remote";
+import { Remote, executable, type RemoteDeps } from "./remote/remote";
+import { Uploads } from "./remote/desk-files";
+import { DeskSession } from "./remote/desk";
+import { Windows, WindowsHelper } from "./windows";
+import { PowerError } from "./power/actions";
+import { powerService, type Driver } from "./power/service";
+import { reminders } from "./notify/events";
+import type { FromShell } from "../../product/shell";
+import type { Helper } from "./windows/helper";
 import { Skills } from "./skills/skills";
 import { Finder } from "./pool/find";
 
-export interface ServerOpts { dir: string; port: number; key: string; root: string; log(s: string): void; /** 外壳要跟着变的：语言、黑白、手机连没连、有几段在干活、权限申请。 */ tell?(m: { settings: Settings } | { stage: RemoteState["stage"] } | { busy: number } | { sites: Site[] } | { perm: "input" | "screen" }): void; env?: NodeJS.ProcessEnv; /** 窗口没了、后台自己留着的时候，重新打开应用会来敲一下：把窗口叫回来。不用口令，能做的也只有开窗口。 */ wake?(look: boolean): object | undefined; /** 试界面用的假引擎和假账号（tools/try/stage.ts）。 */ fake?: { command?: PoolOpts["command"]; start: PoolOpts["start"]; accounts(changed: () => void): Accounts } }
+export interface ServerOpts { dir: string; port: number; key: string; root: string; log(s: string): void; /** 外壳要跟着变的：语言、黑白、手机连没连、有几段在干活、权限申请。 */ tell?(m: { settings: Settings } | { stage: RemoteState["stage"] } | { busy: number } | { sites: Site[] } | { perm: "input" | "screen" }): void; env?: NodeJS.ProcessEnv; /** 窗口没了、后台自己留着的时候，重新打开应用会来敲一下：把窗口叫回来。不用口令，能做的也只有开窗口。 */ wake?(look: boolean): object | undefined; /** 试界面用的假引擎和假账号（tools/try/stage.ts）。 */ fake?: { power?: Driver; windows?: Helper; tunnel?: Pick<RemoteDeps, "cloudflared" | "reach" | "network" | "register" | "listen" | "addresses">; command?: PoolOpts["command"]; start: PoolOpts["start"]; accounts(changed: () => void): Accounts } }
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp", ".woff2": "font/woff2", ".json": "application/json" };
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self'; font-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const same = (a: string, b: string) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
@@ -75,11 +84,18 @@ export async function previewUnknown(base: string | undefined, target: string): 
 
 export async function serve(o: ServerOpts) {
   let closed = false;
+  const watchers = new Set<(p: Push) => void>();
+  let events: ReturnType<typeof reminders> | undefined;
+  let power: ReturnType<typeof powerService> | undefined;
   const clients = new Set<WebSocket>();
   // 后台窗口或休眠中的客户端读不动时，重连按快照恢复，避免持续积压整段正文。
   const highWater = new WeakMap<WebSocket, number>();
   const push = (p: Push) => {
-    if (closed || !clients.size) return;
+    if (closed) return;
+    for (const fn of watchers) fn(p);
+    events?.push(p);
+    if (p.t === "talk" || p.t === "talk-gone") later("night", () => power?.sync());
+    if (!clients.size) return;
     // 多个窗口共用同一份 UTF-8 字节，仍按文本帧发送。
     let message: string | Buffer | undefined;
     for (const client of clients) {
@@ -93,7 +109,7 @@ export async function serve(o: ServerOpts) {
   };
   let port = o.port, pool!: Pool;
   const moved = () => later("members", () => { pool?.exportLanes(); push({ t: "set", members: accounts.members(), ...(pool ? { lanes: pool.lanes() } : {}), setups: accounts.setups(), town: accounts.town(), bench: accounts.bench?.() ?? [] }); });
-  const accounts: Accounts = o.fake?.accounts(moved) ?? new Accounts({ dir: o.dir, env: o.env ?? process.env, log: o.log, changed: moved, hidden: () => pool?.store.base.settings.hidden ?? [] });
+  const accounts: Accounts = o.fake?.accounts(moved) ?? new Accounts({ dir: o.dir, env: o.env ?? process.env, log: o.log, changed: moved, reread: sites => o.tell?.({ sites }), hidden: () => pool?.store.base.settings.hidden ?? [] });
   // 一家一家查完都会叫一次：攒一下再推
   const timers = new Map<string, NodeJS.Timeout>();
   const later = (k: string, fn: () => void) => { if (!closed && !timers.has(k)) timers.set(k, setTimeout(() => { timers.delete(k); fn(); }, 80)); };
@@ -105,7 +121,7 @@ export async function serve(o: ServerOpts) {
     const members = new Map(accounts.members().map(m => [m.id, m]));
     return {
       talks: Array.from(pool.store.talks.values(), s => s.talk), projects: pool.store.base.projects,
-      asks: pool.asks, thread: (id: string) => detail ? pool.store.thread(id) : pool.store.cachedThread(id),
+      asks: pool.asks.map(translated), thread: (id: string) => detail ? pool.store.thread(id) : pool.store.cachedThread(id),
       member: (id: string) => members.get(id), now: Date.now(),
     };
   };
@@ -131,24 +147,96 @@ export async function serve(o: ServerOpts) {
     remote.changed(id);
     if (!boardTimer) boardTimer = setTimeout(() => {
       boardTimer = undefined;
-      if (stage === "live") remote.setBoard(board());
+      if (stage === "live") remote.setBoard(remote.local(board));
     }, Math.max(0, boardAt + 1000 - Date.now()));
   };
-  const remote = new Remote({ board, detail: id => phoneDetail(source(true), id), phoneDir: path.join(o.root, "phone/dist"), helper: path.join(o.root, "native/input/dist/sp-input"), lang, log: o.log, dir: o.dir, ask: (what) => o.tell?.({ perm: what }), water: () => pool.store.base.settings.water ?? "tide", onInstall: (remoteInstall) => push({ t: "set", remoteInstall }) });
+  const native = (name: string) => {
+    const file = path.join(o.root, "native", name, "dist", "sp-" + name);
+    return process.platform === "darwin" && executable(file) ? file : "";
+  };
+  let version = "";
+  try {
+    const app = JSON.parse(fs.readFileSync(path.join(o.root, "package.json"), "utf8"));
+    if (typeof app.version === "string") version = app.version;
+  } catch { /* 独立启动时可能没有包信息 */ }
+  const input = native("input"), clip = native("clip"), win = native("windows");
+  const helper = native("power");
+  const windowHelper = o.fake?.windows ?? (win ? new WindowsHelper(win) : undefined);
+  const windows: Windows | undefined = windowHelper && new Windows({
+    home: o.dir, helper: windowHelper, view: v => remote.view(v), error: () => o.log("window restore failed"),
+  });
+  await windows?.ready;
+  const uploads = new Uploads(o.dir);
+  const remote: Remote = new Remote({
+    windows, ...o.fake?.tunnel, home: o.env?.HOME,
+    reviews: () => reviews(), activity: injected => power?.activity(injected),
+    devicesChanged: () => events?.notify.syncDevices(),
+    desk: (send, can, device, owner) => {
+      can.push("desk", "files");
+      const perms = remote.state().perms;
+      if (windows && (o.fake?.windows || executable(win)) && can.includes("point") && perms.screen && perms.input) can.push("windows");
+      const controls = power && (o.fake?.power || executable(helper)) ? power.controls : undefined;
+      if (controls) {
+        if (executable(input)) can.push("power");
+        can.push("wake", "night");
+      }
+      if (clip && executable(clip)) can.push("clip");
+      if (device) can.push("notify");
+      return new DeskSession({
+        state: () => ({ talks: Array.from(pool.store.talks.values(), s => s.talk), members: accounts.members(), projects: pool.store.base.projects, asks: pool.asks.map(translated), settings: pool.store.base.settings }), calls,
+        subscribe: fn => { watchers.add(fn); return () => watchers.delete(fn); },
+        mac: { name: os.hostname(), os: os.release(), app: version },
+        home: o.dir, now: Date.now, log: o.log, push: send, uploads, owner,
+        root: id => pool.store.project(id)?.path, thread: id => pool.store.thread(id),
+        cached: id => pool.store.cachedThread(id), opened: lang => {
+          if (device) events?.notify.language(device, lang);
+          remote.refresh();
+        },
+        windows: windows && can.includes("windows") ? remote.windowCalls(windows) : undefined,
+        power: can.includes("power") ? controls : controls && { wake: controls.wake, "power.night": controls["power.night"] },
+        board: can.includes("clip") ? { bin: clip, general: true } : undefined,
+        notify: device ? (op, a) => events!.notify.call(device, op, a) : undefined,
+      });
+    },
+    board, detail: id => phoneDetail(source(true), id), phoneDir: path.join(o.root, "phone/dist"), helper: input, lang, log: o.log, dir: o.dir, ask: (what) => o.tell?.({ perm: what }), water: () => pool.store.base.settings.water ?? "tide", onInstall: (remoteInstall) => push({ t: "set", remoteInstall }) });
   const env = o.env ?? process.env;
-  pool = new Pool({ env, ...(o.fake?.command ? { command: o.fake.command } : {}), dir: o.dir, accounts, start: o.fake?.start ?? ((r) => startRun(r, bridge)), push: (p) => { push(p); tellBoard(p); if (p.t === "set" && p.asks) tellPhone(); if (p.t === "talk") working(); }, log: o.log });
+  pool = new Pool({ env, quotaStarted: (talk, job) => events?.quota(talk, job), ...(o.fake?.command ? { command: o.fake.command } : {}), dir: o.dir, accounts, start: o.fake?.start ?? ((r) => startRun(r, bridge)), push: (p) => { push(p); tellBoard(p); if (p.t === "set" && p.asks) tellPhone(); if (p.t === "talk") working(); }, log: o.log });
+  events = reminders(o.dir, pool, remote, () => power);
+  let recovered = false;
+  const startPower = () => {
+    if (!helper && !o.fake?.power) return;
+    power = powerService({
+      home: o.dir, helper, pool, remote, driver: o.fake?.power,
+      report: e => push({ t: "oops", text: e instanceof PowerError ? e.message : t("未能更改定时，请检查电脑上的定时权限和已有安排") }),
+      battery: () => events?.battery(),
+    });
+    if (recovered) power.recovered();
+  };
+  startPower();
   // 有活在干的时候外壳不让电脑自己睡：睡了网就断，活全停
   let busy = 0;
   const working = () => later("busy", () => { const n = pool.busy(); if (n !== busy) o.tell?.({ busy: (busy = n) }); });
-  const name = (id: string) => accounts.members().find((m) => m.id === id)?.name ?? id;
   // 手机上只有「允许一次」「拒绝」和选选项；「始终允许」和自己写的回答回电脑上做
-  const tellPhone = () => remote.setAsks(pool.asks.slice(0, 20)
-    .map(a => mobileReview(a, name(a.who), pool.store.project(a.project)?.name)));
-  remote.onAnswer((id, ok, picks) => pool.answer(picks ? { id, do: "choose", picks } : { id, do: ok ? "yes" : "no" }));
+  const reviews = () => {
+    const members = accounts.members();
+    return pool.asks.slice(0, 20).map(a => {
+      const from = origin(a, members, pool.store.talks.get(a.talk)?.talk);
+      return mobileReview(translated(a), from.who, pool.store.project(a.project)?.name, from);
+    });
+  };
+  const tellPhone = () => remote.setAsks(remote.local(reviews));
+  remote.onAnswer((id, ok, picks) => {
+    if (!picks) return pool.answer({ id, do: ok ? "yes" : "no" });
+    const ask = pool.asks.find(a => a.id === id);
+    if (!ask) return;
+    const original = remote.local(() => originalPicks(ask, picks));
+    if (original.every((x): x is string => x !== undefined)) pool.answer({ id, do: "choose", picks: original });
+  });
   remote.onChange((r) => {
     push({ t: "set", remote: r });
     if (r.stage === stage) return;
     stage = r.stage;
+    power?.sync();
     if (stage !== "live") {
       clearTimeout(boardTimer);
       boardTimer = undefined;
@@ -160,13 +248,23 @@ export async function serve(o: ServerOpts) {
   const none = {};
   // 测试的临时主目录从 env.HOME 来
   const skills = new Skills(o.env?.HOME ?? os.homedir(), o.dir), finder = new Finder(pool.store);
+  const localPower = () => {
+    if (!power) throw new Error(t("这台电脑还不支持"));
+    return power.calls;
+  };
   const calls: { [K in Call]: (a: Calls[K][0]) => Calls[K][1] | Promise<Calls[K][1]> } = {
+    "power.allow": () => localPower()["power.allow"](),
+    "power.timer": a => localPower()["power.timer"](a),
+    "power.state": () => localPower()["power.state"](),
+    "power.awake": a => localPower()["power.awake"](a),
+    "power.plan": a => localPower()["power.plan"](a),
+    "power.night": a => localPower()["power.night"](a),
     "project.add": (a) => pool.addProject(a), "project.set": (a) => (pool.setProject(a), none), "project.drop": (a) => (pool.dropProject(a.id), none),
     "memo.add": (a) => pool.addMemo(a), "memo.set": (a) => (pool.setMemo(a), none), "memo.drop": (a) => (pool.dropMemo(a), none),
     "sync.run": (a) => (pool.sync(a.who), none),
     "outside.list": (a) => pool.outside(a.project), "talk.adopt": (a) => pool.adopt(a),
     "talk.where": (a) => pool.where(a.talk), "talk.show": (a) => pool.show(a.talk),
-    "talk.send": (a) => pool.send(a), "talk.unsay": (a) => pool.unsay(a.talk, a.item), "talk.find": (a) => finder.find(typeof a.q === "string" ? a.q : ""), "talk.stop": (a) => (pool.stop(a.talk), none), "talk.resume": (a) => (pool.resume(a.talk), none), "talk.move": (a) => (pool.move(a.talk, a.job), none), "job.stop": (a) => (pool.stopJob(a.talk, a.job), none), "talk.plan": (a) => (pool.plan(a), none), "talk.set": (a) => (pool.setTalk(a), none),
+    "talk.send": (a) => pool.send(a), "talk.unsay": (a) => pool.unsay(a.talk, a.item), "talk.find": (a) => finder.find(typeof a.q === "string" ? a.q : ""), "talk.stop": (a) => (pool.stop(a.talk, a.waitOnly === true), none), "talk.resume": (a) => (pool.resume(a.talk), none), "talk.move": (a) => (pool.move(a.talk, a.job), none), "job.stop": (a) => (pool.stopJob(a.talk, a.job), none), "talk.plan": (a) => (pool.plan(a), none), "talk.set": (a) => (pool.setTalk(a), none),
     thread: (a) => ({ items: pool.known(a.id) ? pool.store.thread(a.id) : [] }),
     "file.preview": async a => {
       const base = pool.store.project(a.project)?.path;
@@ -206,9 +304,10 @@ export async function serve(o: ServerOpts) {
     "api.bench": async (a) => { const r = await accounts.importBench(a.ids); if (r.added) void accounts.check(true); return r; },
     "agent.add": (a) => { const r = accounts.addAgent(a); changed(); return r; }, "agent.set": (a) => { accounts.setAgent(a); changed(); return none; },
     "agent.drop": (a) => { accounts.dropAgent(a.id); pool.forget(a.id); changed(); return none; },
-    "remote.start": (a) => { void remote.start(a.via === "lan" ? "lan" : a.via === "fixed" ? "fixed" : "tunnel", false, typeof a.address === "string" ? a.address : undefined); return none; }, "remote.install": () => { void remote.install(); return none; }, "remote.install.cancel": () => (remote.cancelInstall(), none), "remote.decide": (a) => (remote.decide(a.ok === true, a.keep === true), none), "remote.stop": () => (remote.stop(), none),
+    "remote.start": (a) => { void remote.start(a.via === "lan" ? "lan" : a.via === "fixed" ? "fixed" : "tunnel", false, typeof a.address === "string" ? a.address : undefined); return none; }, "remote.install": () => { void remote.install(); return none; }, "remote.install.cancel": () => (remote.cancelInstall(), none), "remote.decide": async (a) => { await remote.decide(a.ok === true, a.keep === true); return none; }, "remote.stop": () => (remote.stop(), none),
     // 固定地址、记住的手机：只有应用自己的窗口点得到这里
     "remote.fixed": (a) => (remote.fix(String(a.host ?? "")), none), "remote.unfix": () => { void remote.unfix(); return none; }, "remote.cf": () => (remote.cloudflare(), none),
+    "remote.near": async a => { if (typeof a.on === "boolean") await remote.setNear(a.on); return none; },
     "remote.always": (a) => (remote.setAlways(a.on === true), none), "remote.forget": (a) => (remote.forget(String(a.id ?? "")), none),
     "remote.perm": (a) => (remote.askPermission(a.what === "screen" ? "screen" : "input"), none),
     "skills.list": () => skills.list(), "skills.set": (a) => skills.set(a), "skills.sync": (a) => skills.sync(a), "skills.unify": (a) => skills.unify(a),
@@ -280,22 +379,31 @@ export async function serve(o: ServerOpts) {
   const reread = () => { const sites = accounts.webSites(); if (sites.length) o.tell?.({ sites }); };
   let ticks = 0; let idle = 0;
   // 窗口关着也每 5 分钟读一次额度：外面的会话派活前读 dispatch.md，哪家用完了要跟着标出来
-  const tick = setInterval(() => { if (clients.size) { void accounts.check(); pool.folders(); pool.sync(); if (ticks++ % 10 === 0) reread(); } else if (idle++ % 5 === 4) void accounts.check(); }, 60000);
+  const tick = setInterval(() => { void power?.refresh().catch(() => {}); if (clients.size) { void accounts.check(); pool.folders(); pool.sync(); if (ticks++ % 10 === 0) reread(); } else if (idle++ % 5 === 4) void accounts.check(); }, 60000);
   return {
     port, pool, accounts,
+    shell: async (m: FromShell) => {
+      if (m.t === "power" && (m.why === "resume" || m.why === "suspend")) await remote.network(m.why === "suspend");
+      if (power) return power.shell(m);
+      if (m.t === "wake") return { t: "woke" as const, n: m.n, sent: 0 };
+    },
     busy: () => pool.busy(), going: () => pool.going(),
     /** 上次没做完的接上。等成员查过一遍再接，不然会当成谁都不在；查得太久也不干等。 */
     carryOn: async () => {
       let timer: NodeJS.Timeout | undefined;
       try {
         await Promise.race([first.catch(() => undefined), new Promise(resolve => { timer = setTimeout(resolve, 15000); })]);
+        if (closed) return;
         pool.carryOn();
+        recovered = true;
+        power?.recovered();
+        events?.push({ t: "set", asks: pool.asks });
       } finally {
         clearTimeout(timer);
       }
     },
     /** 窗口没了：手机遥控要靠窗口截屏，先收起来；回来了再照原样等着。 */
-    alone: () => remote.stop(), back: () => { remote.boot(); o.tell?.({ settings: pool.store.base.settings }); if (stage) o.tell?.({ stage }); o.tell?.({ busy }); },
+    alone: () => { power?.close(); power = undefined; remote.suspend(); }, back: () => { if (!power) startPower(); remote.boot(); o.tell?.({ settings: pool.store.base.settings }); if (stage) o.tell?.({ stage }); o.tell?.({ busy }); },
     /** 外壳交进来的「登录官网读到的数」。校验在 accounts 里做。 */
     web: (report: WebReport) => accounts.web(report),
     async close(quit = true) {
@@ -304,13 +412,17 @@ export async function serve(o: ServerOpts) {
       clearTimeout(boardTimer);
       for (const timer of timers.values()) clearTimeout(timer);
       timers.clear();
-      remote.shutdown();
+      power?.close();
+      events?.notify.close();
+      const disconnected = remote.shutdown();
+      uploads.close();
       pool.shut(quit);
       accounts.stop();
       for (const c of clients) c.terminate();
       wss.close();
       server.closeAllConnections();
-      await new Promise((r) => server.close(r));
+      await Promise.all([disconnected, new Promise((r) => server.close(r))]);
+      await windows?.close().catch(() => o.log("window restore failed"));
     },
   };
 }

@@ -18,6 +18,18 @@ function source(talks: Talk[], items?: Item[], asks: Ask[] = []) {
     thread: () => items, member: (id: string) => members.find(m => m.id === id) };
 }
 
+it("总控等额度时手机列表和详情保留进行中状态", () => {
+  const o = source([talk("q", { state: "work", quotaWait: { until: now + 60_000 } })],
+    [{ id: "c", at: now, t: "cut", why: "quota", text: "" }]);
+  expect(phoneBoard(o)[0]).toMatchObject({ state: "work", now: "等待额度恢复" });
+  expect(phoneDetail(o, "q")).toMatchObject({ state: "work", now: "等待额度恢复" });
+});
+
+it("排着还没开做的活算在做，不写成做完", () => {
+  const o = source([talk("q", { state: "work", jobs: [job(1), job(2, { state: "wait", result: undefined })] })], []);
+  expect(phoneBoard(o)[0]!.jobs.map(j => j.state)).toEqual(["work", "done"]);
+});
+
 it("filters before limiting and keeps older active talks first", () => {
   const o = source([
     talk("gone", { gone: "deleted" }), talk("archived", { gone: "archived" }), talk("quiet", { project: "q" }),

@@ -2,6 +2,7 @@
 
 /** 安卓才有，苹果的浏览器不给。 */
 export function buzz(ms: number): void {
+  if(document.documentElement?.dataset.haptics==="false")return;
   try { navigator.vibrate?.(ms); } catch { /* 有的环境一碰就抛 */ }
 }
 
@@ -47,7 +48,7 @@ const stack: (() => void)[] = [];
 let owed = 0, going = false, late = 0;
 /** 开了一层：返回键（或者侧滑返回）先收这一层，不是离开网页把连接断了。 */
 export function pushLayer(close: () => void): void {
-  if (stack.includes(close)) return;
+  if (window.shoalFar || stack.includes(close)) return;
   stack.push(close);
   // 刚关一层又开一层：那一格历史接着用，不退了再加
   if (owed) owed--;

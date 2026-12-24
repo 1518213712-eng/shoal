@@ -96,7 +96,7 @@ export function drawBox() {
     routeState.permissionScope = key;
     S.mode = startingMode();
   }
-  const no = p.id ? stuck(me) : "";
+  const no = p.id && !(to.of?.raw.quotaWait && to.of.boss === me) ? stuck(me) : "";
   if (a && editor.expandedDraft) {
     editor.expandedDraft = false;
     grow(text);

@@ -367,6 +367,9 @@ export class KeyboardController {
     this.appRoot.style.top = `${offsetTop}px`;
     this.appRoot.style.height = `${height}px`;
     this.appRoot.style.setProperty("--app-h", `${height}px`);
+    const dialog = document.getElementById?.("pocket-layer");
+    dialog?.style.setProperty("--panel-height",height+"px");
+    dialog?.style.setProperty("--panel-offset",Math.max(0,window.innerHeight-height-offsetTop)+"px");
     this.watchDismiss(height);
     this.cb.onViewportChange();
   };

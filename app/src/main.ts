@@ -1,4 +1,7 @@
 import "./style.css";
+import { initComputers } from "./connect";
+import { redrawPair } from "./pair";
+import { drawSide } from "./parts/sidebar";
 import "./side.css";
 import "./polish.css";
 import "./composer.css";
@@ -128,5 +131,6 @@ new ResizeObserver(() => {
 }).observe($("#chat"));
 shell?.onGo((id) => see(id));
 drawAll();
+initComputers(drawSide, redrawPair);
 connect();
 requestAnimationFrame(loop);

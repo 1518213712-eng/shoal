@@ -1,4 +1,5 @@
 // 界面看的样子。后台存的是时间戳和记录，这里换算成画面要的：谁、什么颜色、在时间轴的哪儿、还剩多少。
+import { keysOf, nth } from "../../product/names";
 import { codexOnly, total, type WorkerSlot, type Effort, type Job, type WorkerLane as RawLane, type Lead, type Member, type Memo as RawMemo, type Project as RawProject, type Talk as RawTalk, type Why, type Win } from "../../product/contract";
 import { lang, t } from "../../product/i18n";
 import type { SharkKind } from "./ascii-sharks/world";
@@ -81,7 +82,7 @@ export const effortsOf = (who: string, model: string) => {
   return m?.kind === "sub" && m.harness === "codex" ? list : list?.filter(x => !codexOnly(x));
 };
 /** 子 agent 在界面上怎么叫：一律叫它那一家的名字（自建 agent 叫它自己的名字）；同一位同时开着第二个对话，后面带序号。用的哪个模型另外写，不拿模型名当名字。 */
-export const whoName = (key: string) => { const n = key.split("^")[1]; return `${ai(whoOf(key)).name}${n ? ` ${n}` : ""}`; };
+export const whoName = (key: string) => ai(whoOf(key)).name + nth(key);
 /** 归到哪一家：自建 agent 算它底下那一家的，API 各算各的。 */
 export const provOf = (id: string): string => { const m = member(id); return m?.kind === "agent" ? m.agent!.of : whoOf(id); };
 /** 这个模型的推理强度调不调得了。调不了的不显示强度：后台记的那一档只是个默认值，没真用上。 */
@@ -261,20 +262,6 @@ function ruler(k: RawTalk, now: number) {
   const back = (q: number) => { for (const [a, b, u, v] of at) if (q <= v) return q <= u ? a : a + ((q - u) / (v - u)) * (b - a); return at.at(-1)![1]; };
   return { f, back, rounds: at.map(([, , u, v]) => [u, v] as [number, number]), ms: l.reduce((n, [a, b]) => n + b - a, 0) };
 }
-/** 每个子 agent 对话算哪条鲨鱼：总控派给自家人，是另一条；同一位同时开着两个对话，再分一条。 */
-function keysOf(k: RawTalk) {
-  const out = new Map<string, string>(), taken = new Map<string, [number, number][]>();
-  for (const s of k.ses) {
-    // 「自家人」看的是派这件活的时候谁当总控：中途换过总控的，不能拿现在这一位去比
-    const span = k.jobs.filter((j) => j.ses === s.id).map((j) => [j.from, j.to ?? Infinity] as [number, number]), at = Math.min(...span.map(([a]) => a)), lead = (k.leads?.findLast((l) => l.at <= at) ?? k.leads?.[0])?.who ?? k.boss, base = s.who === lead ? `${s.who}~${s.model}` : s.who;
-    for (let n = 1; ; n++) {
-      const key = n > 1 ? `${base}^${n}` : base, had = taken.get(key) ?? [];
-      if (had.some(([a, b]) => span.some(([c, d]) => a < d && c < b))) continue;
-      taken.set(key, [...had, ...span]); out.set(s.id, key); break;
-    }
-  }
-  return (j: Job) => out.get(j.ses) ?? j.who;
-}
 const cache = new WeakMap<RawTalk, { at: number; v: Talk; seen: number }>();
 function look(k: RawTalk): Talk {
   const now = Date.now(), tick = k.state === "done" ? 0 : Math.floor(now / 1000), had = cache.get(k);
@@ -392,10 +379,15 @@ function count(talks: Talk[]): Use[] {
     for (const x of led) x.lead++;
     b.tokens += Math.max(0, mine);
     for (const who of new Set(k.leads.map((l) => l.who))) if (who !== k.boss) at(who, k.leads.findLast((l) => l.who === who)!.model, k.leads.findLast((l) => l.who === who)!.effort).tokens += Math.max(0, (k.tokens[who] ?? 0) - k.subs.filter((u) => u.job.who === who).reduce((n, u) => n + total(u.job.tokens), 0));
-    if (A.asks.some((q) => q.talk === k.id && !q.job)) b.wait++; else if (k.state !== "done") b.busy++;
+    if (A.asks.some((q) => q.talk === k.id && !q.job)) b.wait++; else if (k.raw.quotaWait) {
+      b.hold++;
+      const at = k.raw.quotaWait.until;
+      if (at) b.until = Math.min(b.until ?? Infinity, at);
+    } else if (k.state !== "done") b.busy++;
   }
   return [...m.values()];
 }
 /** 额度用完停着的：等到几点。 */
-export const holdText = (until?: number) => (until ? t("等待额度恢复，预计 {at}", { at: moment(until) }) : t("等待额度恢复"));
+export const resetTime = (at: number) => daysAgo(at) === 0 ? hm(at) : `${date(at)} ${hm(at)}`;
+export const holdText = (until?: number) => (until ? t("等待额度恢复，预计 {at}", { at: resetTime(until) }) : t("等待额度恢复"));
 export type { Why };

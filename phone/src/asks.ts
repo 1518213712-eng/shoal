@@ -1,3 +1,4 @@
+import { t as word } from "./ui/base";
 // 待确认的卡片：手机上最要紧的东西。一条一张，多了左右滑；每张自己带按钮，按到的就是看到的那条。
 // 批准前的几道核对一条都不能少：内容没露全先展开、刚冒出来的那一下不算、按下和抬起之间内容变了不算、一张只答一次。
 import type { MobileReview } from "../../product/phone";
@@ -27,7 +28,7 @@ interface Card {
   shownAt: number;
   openedAt: number;
   picked: Set<string>;
-  parts: { tag: HTMLElement; count: HTMLElement; icon: HTMLImageElement; who: HTMLElement; project: HTMLElement; body: HTMLElement; title: HTMLElement; detail: HTMLElement; why: HTMLElement; options: HTMLElement; more: HTMLButtonElement; deny: HTMLButtonElement; allow: HTMLButtonElement };
+  parts: { tag: HTMLElement; count: HTMLElement; bossIcon: HTMLImageElement; by: HTMLElement; icon: HTMLImageElement; who: HTMLElement; project: HTMLElement; body: HTMLElement; title: HTMLElement; detail: HTMLElement; why: HTMLElement; options: HTMLElement; more: HTMLButtonElement; deny: HTMLButtonElement; allow: HTMLButtonElement };
 }
 
 const make = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, ...kids: Node[]): HTMLElementTagNameMap[K] => {
@@ -161,15 +162,15 @@ export class AskDeck {
 
   private build(ask: MobileReview): Card {
     const p: Card["parts"] = {
-      tag: make("span", "ask-tag"), count: make("span", "ask-count"), icon: createFaceIcon("", "ai-icon"), who: make("b", "ask-who"), project: make("span", "ask-project"),
+      tag: make("span", "ask-tag"), count: make("span", "ask-count"), bossIcon: createFaceIcon("", "ai-icon"), by: make("span", "ask-by"), icon: createFaceIcon("", "ai-icon"), who: make("b", "ask-who"), project: make("span", "ask-project"),
       body: make("div", "ask-body"), title: make("h2", "ask-title"), detail: make("div", "ask-detail"), why: make("p", "ask-why"), options: make("div", "ask-options"),
       more: make("button", "ask-more"), deny: make("button", "ask-btn ask-deny"), allow: make("button", "ask-btn ask-allow"),
     };
     p.detail.dir = "auto";
     p.options.setAttribute("role", "group");
     p.body.dataset.scroll = "";
-    p.body.append(p.title, p.detail, p.why, p.options);
-    const el = make("article", "ask-card", make("header", "ask-head", p.tag, make("span", "ask-from", p.icon, p.who, p.project), p.count), p.body, p.more, make("footer", "ask-actions", p.deny, p.allow));
+    p.body.append(p.title, p.why, p.detail, p.options);
+    const el = make("article", "ask-card pane", make("header", "ask-head", p.tag, make("span", "ask-from", make("span", "ask-pair", p.bossIcon, p.by), make("span", "ask-pair", p.icon, p.who), p.project), p.count), p.body, p.more, make("footer", "ask-actions", p.allow, p.deny));
     const c: Card = { ask, sig: "", el, open: false, shownAt: performance.now(), openedAt: -Infinity, picked: new Set(), parts: p };
     el.dataset.id = ask.id;
     p.tag.parentElement!.dataset.scroll = "";
@@ -187,13 +188,22 @@ export class AskDeck {
 
   private fill(c: Card, open = false): void {
     const { ask: a, parts: p } = c, t = this.t;
-    p.tag.textContent = a.question ? t.askQuestionTag : t.askLabel;
-    const face = knownFace(a.who);
-    p.icon.hidden = !face;
-    if (face) applyFaceIcon(p.icon, face);
+    p.tag.setAttribute("role", "img");
+    p.tag.setAttribute("aria-label", a.question ? t.askQuestionTag : t.askLabel);
+    const put = (img: HTMLImageElement, name?: string) => {
+      const face = name && knownFace(name);
+      img.hidden = !face;
+      if (face) applyFaceIcon(img, face);
+    };
+    // 谁派的、哪件活只听电脑说：同一家可能同时接着两件，按名字去找会把这张卡标成另一件
+    if (a.face) { p.icon.hidden = false; applyFaceIcon(p.icon, a.face); }
+    else put(p.icon, a.who);
+    p.by.parentElement!.hidden = !a.by;
+    if (a.by) applyFaceIcon(p.bossIcon, a.by.face);
+    p.by.textContent = a.by ? word("{name} 派发给", { name: a.by.name }) : "";
     p.who.textContent = a.who;
-    p.project.textContent = a.project ?? "";
-    p.project.hidden = !a.project;
+    p.project.textContent = a.task ?? a.project ?? "";
+    p.project.hidden = !p.project.textContent;
     p.title.textContent = a.title;
     const detail = (a.options || !a.desktopOnly ? a.detail : a.question ? t.askQuestion : t.askDesktop) ?? "";
     // 命令按空格一截一截放，换行只在截与截之间：「--out」不会被拆成行尾一个「-」、行首一个「-out」，看错意思
@@ -208,9 +218,11 @@ export class AskDeck {
     p.options.replaceChildren();
     for (const o of a.options ?? []) {
       const b = make("button", "ask-option", make("b", "", document.createTextNode(o.title)));
+      b.dataset.number = String(p.options.childElementCount+1);
       b.dataset.pick = o.title;
       if (o.best) b.firstElementChild!.append(make("em", "", document.createTextNode(t.askBest)));
       if (o.why) b.append(make("small", "", document.createTextNode(o.why)));
+      if (a.multi) b.querySelector("b")!.dataset.number=b.dataset.number;
       if (a.multi) { b.setAttribute("role", "checkbox"); b.setAttribute("aria-checked", String(c.picked.has(o.title))); }
       p.options.append(b);
     }
@@ -222,7 +234,7 @@ export class AskDeck {
 
   private unseen(c: Card): boolean {
     const p = c.parts;
-    return !c.open && (p.body.scrollHeight > p.body.clientHeight + 1 || [p.title, p.detail, p.why, p.project, p.who].some(clipped));
+    return !c.open && (p.body.scrollHeight > p.body.clientHeight + 1 || [p.title, p.why, p.detail, p.project, p.by, p.who].some(clipped));
   }
 
   private label(c: Card): void {
@@ -237,6 +249,8 @@ export class AskDeck {
     p.deny.hidden = !!a.question && !(a.options && a.multi && open);
     p.deny.parentElement!.hidden = p.deny.hidden && p.allow.hidden;
     say(p.deny, a.question ? t.askNone : t.askDeny);
+    p.allow.dataset.hint = !a.question && !a.desktopOnly && !unseen && !more ? word("下次仍会询问") : "";
+    p.deny.dataset.hint = !a.question ? word("将尝试其他方式继续") : "";
     say(p.more, open ? t.askFold : t.askMore);
     // 收着的时候底下那个按钮就是展开；只有它点不了（得去电脑上批）才另外给一个
     p.more.hidden = !open && (!unseen || !p.allow.disabled);
@@ -256,7 +270,7 @@ export class AskDeck {
     this.label(c);
     const grown = c.el.offsetHeight - h;
     // 底边不动，往上长出来
-    if (!calm() && grown > 0) c.el.animate([{ clipPath: `inset(${grown}px 0 0 round 22px)` }, { clipPath: "inset(0 0 0 round 22px)" }], { duration: 280, easing: "cubic-bezier(.22,1,.36,1)" });
+    if (!calm() && grown > 0) c.el.animate([{ opacity: .4, transform: "translateY(12px)" }, { opacity: 1, transform: "none" }], { duration: 280, easing: "cubic-bezier(.22,1,.36,1)" });
   }
 
   private settled(c: Card, now: number): boolean {

@@ -3,6 +3,8 @@ html[data-font="serif"], html[data-font="sans"] { --sans: "Shark Sans", "PingFan
 html[data-font="serif"] { --read: "Shark Serif", "Songti SC", "Shark Sans", "PingFang SC", serif; }
 /* 对话正文：AI 说的话。你自己说的那句留在界面字体里，和 Claude 一样。 */
 .say { font-family: var(--read); }
+/* 中文字体里的弯引号占一个汉字宽，整段没有汉字的回复用窄的 */
+.say.lat { font-variant-east-asian: proportional-width; }
 html[data-font="serif"] .say { font-size: 15.5px; line-height: 1.8; letter-spacing: .01em; }
 html[data-font="serif"] .me .say { font-size: 14.5px; line-height: 1.75; }
 html[data-font="serif"] .say :is(h3, h4, h5) { font-family: var(--sans); }

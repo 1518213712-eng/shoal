@@ -1,13 +1,13 @@
+import { choice } from "../../language";
 import fs from "node:fs";
-import { type Ask, type Job, type Member, type Slot, type Why } from "../../../../product/contract";
+import { backAt, quotaDeadline, watchQuota } from "./quotaWait";
+import { type Job, type Member, type Slot, type Why } from "../../../../product/contract";
 import { t } from "../../../../product/i18n";
 import { clip, str } from "../../engine/text";
 import { type RunEnd } from "../../engine/types";
 import { quickTier } from "../../../../product/speed";
 import { newId, type Saved } from "../store";
 import {
-  MIN,
-  waitForAccount,
   RESULT,
   type RoutingNote,
   type Plan,
@@ -77,10 +77,8 @@ export async function codexFailure(ctx: PoolState, plan: Plan, end: RunEnd, last
   job.hold = {};
   keep(ctx, plan);
   refresh(ctx, s);
-  const resume = t("继续由 {name} 执行", { name: m.name }),
-    next = nextOf(ctx, plan, end.why ?? "error"),
-    move = next ? t("改派给 {name}", { name: next.m.name }) : t("交回总控处理");
-  const ask: Ask = {
+  const next = nextOf(ctx, plan, end.why ?? "error");
+  const ask = choice({
     id: newId("a"),
     project: s.talk.project,
     talk: s.talk.id,
@@ -89,13 +87,15 @@ export async function codexFailure(ctx: PoolState, plan: Plan, end: RunEnd, last
     who: job.who,
     at: Date.now(),
     kind: "choice",
+  }, () => ({
     title: t("{name} 的任务已中断：「{title}」", { name: m.name, title: job.title }),
     why: [t("原成员：{name}", { name: m.name }), t("失败原因：{reason}", { reason: error ?? end.why ?? "error" })].join("\n"),
     options: [
-      { title: resume, why: t("保留原会话、模型和推理设置") },
-      ...(next ? [{ title: move, why: t("只有明确选择后才改派") }] : [{ title: move, why: t("没有可用候补，交回总控处理") }]),
+      { title: t("继续由 {name} 执行", { name: m.name }), why: t("保留原会话、模型和推理设置") },
+      { title: next ? t("改派给 {name}", { name: next.m.name }) : t("交回总控处理"), why: next ? t("只有明确选择后才改派") : t("没有可用候补，交回总控处理") },
     ],
-  };
+  }));
+  const [resume, move] = ask.options!.map(o => o.title);
   let wake!: (choice: FailureChoice) => void;
   const done = new Promise<FailureChoice>((r) => {
     wake = r;
@@ -134,10 +134,8 @@ export function restoreCodexFailureAsk(ctx: PoolState, plan: Plan) {
   if (!block || ctx.asks.some((a) => a.job === job.id)) return;
   const m = getMember(ctx, block.who) ?? getMember(ctx, job.who);
   if (!m) return;
-  const next = nextOf(ctx, plan, block.why),
-    resume = t("继续由 {name} 执行", { name: m.name });
-  const move = next ? t("改派给 {name}", { name: next.m.name }) : t("交回总控处理");
-  const ask: Ask = {
+  const next = nextOf(ctx, plan, block.why);
+  const ask = choice({
     id: newId("a"),
     project: s.talk.project,
     talk: s.talk.id,
@@ -146,13 +144,15 @@ export function restoreCodexFailureAsk(ctx: PoolState, plan: Plan) {
     who: block.who,
     at: Date.now(),
     kind: "choice",
+  }, () => ({
     title: t("{name} 的任务已中断：「{title}」", { name: m.name, title: job.title }),
     why: [t("原成员：{name}", { name: m.name }), t("失败原因：{reason}", { reason: block.error ?? block.why })].join("\n"),
     options: [
-      { title: resume, why: t("保留原会话、模型和推理设置") },
-      { title: move, why: next ? t("只有明确选择后才改派") : t("没有可用候补，交回总控处理") },
+      { title: t("继续由 {name} 执行", { name: m.name }), why: t("保留原会话、模型和推理设置") },
+      { title: next ? t("改派给 {name}", { name: next.m.name }) : t("交回总控处理"), why: next ? t("只有明确选择后才改派") : t("没有可用候补，交回总控处理") },
     ],
-  };
+  }));
+  const [resume, move] = ask.options!.map(o => o.title);
   const live = lively(ctx, s);
   live.jobs.set(job.id, {
     done: Promise.resolve({ ok: false }),
@@ -165,7 +165,7 @@ export function restoreCodexFailureAsk(ctx: PoolState, plan: Plan) {
     if (!r) return finishJob(ctx, s, job, { ok: false, stopped: true, why: live.stop.get(job.id) ?? "you" });
     // 每张选择卡只授权自己的任务，不能顺带重启其他失败的进程。
     if (r?.picks?.includes(resume)) {
-      resumed(ctx, s);
+      if (!s.talk.quotaWait) resumed(ctx, s);
       begin(ctx, s);
       delete job.blocked;
       delete job.hold;
@@ -177,7 +177,7 @@ export function restoreCodexFailureAsk(ctx: PoolState, plan: Plan) {
       return;
     }
     if (r?.picks?.includes(move) && next) {
-      resumed(ctx, s);
+      if (!s.talk.quotaWait) resumed(ctx, s);
       begin(ctx, s);
       delete job.hold;
       plan.started = false;
@@ -290,25 +290,17 @@ export function keep(ctx: PoolState, p: Plan) {
   ctx.store.saveTalk(p.s, true, true);
 }
 
-/** 官方给的额度条见底了。只看它，不看 spent() 记的那半小时：那是别的活撞出来的。 */
+/** 官方给的额度条见底了。只看它，不看 spent() 记的期限：那是别的活撞出来的。 */
 export function quotaDry(ctx: PoolState, id: string) {
   const now = Date.now();
   return !!getMember(ctx, id)?.wins?.some((w) => w.left <= 0 && (w.reset === undefined || w.reset > now));
 }
 
-/** 见底的那几条里最晚恢复的；官方没给就说不准。 */
-function backAt(ctx: PoolState, id: string): number | undefined {
-  const l = (getMember(ctx, id)?.wins ?? []).filter((w) => w.left < 5).map((w) => w.reset ?? 0);
-  return l.length && l.every((x) => x > Date.now()) ? Math.max(...l) : undefined;
-}
-
 export function askQuota(ctx: PoolState, plan: Plan, m: Member, running: boolean, answer: (choice: QuotaChoice) => void): string {
   const { s, job } = plan,
     next = nextOf(ctx, plan),
-    until = running ? backAt(ctx, job.who) : job.hold?.until;
-  const stay = t("等额度恢复后继续"),
-    other = next ? t("改派给 {name}", { name: next.m.name }) : t("交回总控处理");
-  const ask: Ask = {
+    until = running ? backAt(ctx, job.who, plan.slot.model) : job.hold?.until;
+  const ask = choice({
     id: newId("a"),
     project: s.talk.project,
     talk: s.talk.id,
@@ -317,15 +309,16 @@ export function askQuota(ctx: PoolState, plan: Plan, m: Member, running: boolean
     who: job.who,
     at: Date.now(),
     kind: "choice",
+  }, () => ({
     title: t(running ? "{name} 额度已用尽，「{title}」仍在进行" : "{name} 额度已用尽，「{title}」做到一半停下了", {
       name: m.name,
       title: job.title,
     }),
     why: running ? t("未选择时继续执行，中断后再等待额度恢复") : t("未选择时默认等待，额度恢复后自动继续"),
     options: [
-      { title: stay, why: until ? t("预计 {at} 恢复，届时由它接着做", { at: when(until) }) : t("恢复时间未知，每半小时重试一次") },
+      { title: t("等额度恢复后继续"), why: until ? t("预计 {at} 恢复，届时由它接着做", { at: when(until) }) : t("恢复时间未知，每半小时重试一次") },
       {
-        title: other,
+        title: next ? t("改派给 {name}", { name: next.m.name }) : t("交回总控处理"),
         why: !next
           ? t("分工表中没有其他可用成员")
           : next.m.kind === "api"
@@ -333,7 +326,8 @@ export function askQuota(ctx: PoolState, plan: Plan, m: Member, running: boolean
             : t("按分工表的顺序接手，从已完成的部分继续"),
       },
     ],
-  };
+  }));
+  const [stay, other] = ask.options!.map(o => o.title);
   ctx.waits.set(ask.id, (r) => {
     if (!r) return;
     if (r.picks?.includes(stay)) {
@@ -365,41 +359,24 @@ export async function holdJob(
   });
   l.jobs.set(job.id, { done: woke.then(() => ({ ok: false })), say: () => false, stop: () => wake({ do: "stop" }) });
   plan.move = () => wake({ do: "move" });
-  const mark = () => {
-    const until = backAt(ctx, job.who);
-    if (job.hold && job.hold.until === until) return false;
-    job.hold = until ? { until } : {};
-    return true;
-  };
-  mark();
+  const hold = job.hold = quotaDeadline(ctx, job.who, model, job.hold);
+  ctx.o.accounts.spent(job.who, hold.retry);
   keep(ctx, plan);
   refresh(ctx, s);
   pump(ctx);
   settle(ctx, s);
-  let id: string | undefined, timer: NodeJS.Timeout | undefined;
+  const cancel = watchQuota(ctx, s, job.who, model, hold, "job",
+    () => wake({ do: "go" }), () => wake({ do: "stop" }));
+  let id: string | undefined;
   try {
-    // 刚断的那一刻手里的额度是旧的，问一次新的才说得出几时恢复；问不到也不耽误
-    await waitForAccount(Promise.race([ctx.o.accounts.fresh?.([job.who]).catch(() => undefined), woke]));
-    if (ctx.closing || l.stop.has(job.id)) return { do: "stop" };
-    mark();
     if (!plan.asked)
       id = askQuota(ctx, plan, m, false, (choice) => {
         if (choice.do !== "wait") wake({ do: choice.do, said: choice.said });
       });
-    refresh(ctx, s);
-    let asked = Date.now();
-    timer = setInterval(() => {
-      if (!getMember(ctx, job.who)) return wake({ do: "stop" });
-      if (usable(ctx, job.who, model)) return wake({ do: "go" });
-      if (Date.now() - asked > 10 * MIN) {
-        asked = Date.now();
-        void ctx.o.accounts.fresh?.([job.who]).catch(() => undefined);
-      }
-      if (mark()) refresh(ctx, s);
-    }, ctx.o.tick);
-    return await woke;
+    const result = await woke;
+    cancel(result.do === "move" ? "moved" : "stopped");
+    return result;
   } finally {
-    clearInterval(timer);
     if (id && ctx.waits.has(id)) close(ctx, id);
     plan.move = undefined;
     l.jobs.delete(job.id);

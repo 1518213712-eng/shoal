@@ -1,30 +1,12 @@
 // 把各家回的 Markdown 画出来。先整段转义再认记号，所以它写什么都成不了真的标签。
 import { t } from "../../product/i18n";
+import { cleanTerminalText } from "../../product/prose";
+export { cleanTerminalText };
 import { bareLocal } from "./references";
 import { kindOf, plain } from "../../shared/files";
 import { shell } from "./live";
 export const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 import { documentKind } from "../../hub/src/documents";
-
-// 终端输出可能混着颜色、光标和标题控制序列。消息和步骤都先走这里，避免这些序列在界面里变成半截的英文日志。
-const ANSI_CSI = /(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]/g;
-const ANSI_OSC = /(?:\u001b\]|\u009d)[\s\S]*?(?:\u0007|\u001b\\|\u009c|$)/g;
-const ANSI_DCS = /\u001b(?:P|X|\^|_)[\s\S]*?(?:\u001b\\|$)/g;
-const ANSI_ESC = /\u001b(?:[@-_])/g;
-const ANSI_RESIDUAL = /\[(?:\??\d{1,4}(?:;\d{0,4})*)[ABCDEFGHJKSTfhilmnsu]|\[(?:m|\?[0-9;]*[A-Za-z])/g;
-const TERMINAL_CONTROLS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
-export function cleanTerminalText(s: string): string {
-  return s
-    .replace(ANSI_OSC, "")
-    .replace(ANSI_DCS, "")
-    .replace(ANSI_CSI, "")
-    .replace(ANSI_ESC, "")
-    // 后台旧记录可能已经去掉 ESC，只剩下类似「[31m」的 SGR 片段。
-    .replace(ANSI_RESIDUAL, "")
-    .replace(/\r\n?/g, "\n")
-    .replace(/[\u2028\u2029]/g, "\n")
-    .replace(TERMINAL_CONTROLS, "");
-}
 
 export function link(url: string, text: string) {
   if (url.includes("\u0001")) return text;

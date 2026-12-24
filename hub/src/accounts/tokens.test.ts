@@ -226,6 +226,8 @@ it("check 的最短间隔，fresh 对每个成员 20 秒内只问一次", async 
   expect(ran()).toBe(third + 1);
   await a.fresh(["kimi"]);
   expect(ran()).toBe(third + 1);
+  await a.fresh(["kimi"], true);
+  expect(ran()).toBe(third + 2);
   await a.fresh(["nobody"]);
 });
 

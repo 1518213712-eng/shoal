@@ -136,8 +136,8 @@ export class Pool {
     return unsay(this.ctx, talk, item);
   }
 
-  stop(id: string) {
-    return stopTalk(this.ctx, id);
+  stop(id: string, waitOnly = false) {
+    return stopTalk(this.ctx, id, waitOnly);
   }
 
   stopJob(talk: string, id: string) {

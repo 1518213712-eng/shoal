@@ -105,11 +105,15 @@ export function draw(ctx: PoolState, s: Saved, p: Project, job: Job) {
   );
 }
 
+export function hasRoom(ctx: PoolState) {
+  return ctx.autoLeads.size + [...ctx.plans.values()].filter(p => p.started && !p.job.hold).length < ALL;
+}
+
 export function pump(ctx: PoolState) {
   if (ctx.closing || ctx.parked) return;
   for (const p of ctx.plans.values()) {
     const on = [...ctx.plans.values()].filter((x) => x.started && !x.job.hold);
-    if (on.length >= ALL) return;
+    if (on.length + ctx.autoLeads.size >= ALL) return;
     if (p.started || on.filter((x) => x.s === p.s).length >= PER_TALK) continue;
     p.started = true;
     launchPlan(ctx, p);
@@ -179,6 +183,7 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
         break;
       }
       // 等待时名额已交还。与尚未启动的活走同一条队列，停止和退出仍可取消。
+      plan.quotaReady = to.do === "go";
       plan.resume = to.do === "go" && nat.id ? "continue" : half();
       plan.started = false;
       keep(ctx, plan);
@@ -317,7 +322,6 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
       continue;
     }
     if (why === "quota") {
-      if (!ran.quotaStopped) ctx.o.accounts.spent(job.who);
       choice = ran.quotaChoice;
       held = true;
       continue;

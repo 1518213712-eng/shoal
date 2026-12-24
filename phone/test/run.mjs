@@ -22,12 +22,12 @@ import {
 const FRAME_JSON = 0;
 const FRAME_JPEG = 1;
 const CSP_HEADER =
-  "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' wss: ws:; manifest-src 'self'; img-src 'self' blob: data:; media-src blob:";
+  "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self' wss: ws:; manifest-src 'self'; img-src 'self' blob: data:; media-src blob:";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const phoneDist = path.join(rootDir, "phone", "dist");
 const captureDir = path.join(rootDir, "shell", "capture");
-const shotsDir = path.join(rootDir, "phone", "shots");
+const shotsDir = path.resolve(process.env.OUT || path.join(rootDir, "dist", "pocket", "three", "run"));
 
 async function createFakeGateway() {
   const psk = newSecret();
@@ -92,20 +92,23 @@ async function createFakeGateway() {
     ["/capture/index.html", { file: path.join(captureDir, "index.html"), type: "text/html; charset=utf-8" }],
     [
       "/capture/dist/capture.js",
-      { file: path.join(captureDir, "dist", "capture.js"), type: "text/javascript; charset=utf-8" },
+      { file: path.join(shotsDir, "capture.js"), type: "text/javascript; charset=utf-8" },
     ],
   ]);
 
   const server = http.createServer(async (req, res) => {
     const pathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
-    const phoneEntry = staticFiles.get(pathname);
+    const phoneEntry = /^\/f\/shoalserif-[\w-]+\.woff2$/.test(pathname)
+      ? {file:path.join(phoneDist,pathname),type:"font/woff2"} : staticFiles.get(pathname);
     if (phoneEntry) {
       const data = await readFile(phoneEntry.file);
       res.writeHead(200, {
         "Content-Type": phoneEntry.type,
         "Content-Security-Policy": CSP_HEADER,
         "Referrer-Policy": "no-referrer",
-        "Cache-Control": "no-store",
+        // 对齐电脑网关的静态字体响应。页面和远程内容一律不缓存。
+        "Cache-Control": phoneEntry.type === "font/woff2"
+          ? "public, max-age=31536000, immutable, no-transform" : "no-store",
         "X-Frame-Options": "DENY",
       });
       res.end(data);
@@ -380,7 +383,7 @@ async function saveShot(cdp, sid, filename) {
 const ask = (sel = "") => `document.querySelector('#ask-track > .ask-card[data-front="true"]:not([data-leaving]) ${sel}')`;
 
 async function main() {
-  await buildAll();
+  await buildAll(shotsDir);
   await mkdir(shotsDir, { recursive: true });
 
   const gw = await createFakeGateway();
@@ -935,9 +938,9 @@ async function main() {
     await waitFor("切屏到 fake-2", () => gw.state.lastLook?.display === "fake-2");
     const size = `document.getElementById("video").videoWidth`;
     await waitFor("第二块屏幕出画面", async () => (await evalIn(cdp, phoneSid, size)) === 1440);
-    await evalIn(cdp, phoneSid, `document.getElementById("btn-quality").click()`);
+    await evalIn(cdp, phoneSid, `document.getElementById("btn-quality").click(); ${byText(".panel-content .choice", "流畅")}.click()`);
     await waitFor("流畅档缩到长边 1280", async () => (await evalIn(cdp, phoneSid, size)) === 1280);
-    await evalIn(cdp, phoneSid, `document.getElementById("btn-quality").click()`);
+    await evalIn(cdp, phoneSid, `document.getElementById("btn-quality").click(); ${byText(".panel-content .choice", "清晰")}.click()`);
     await waitFor("清晰档恢复", async () => (await evalIn(cdp, phoneSid, size)) === 1440);
     console.log("PASS 6/15 等你点头审批、横屏适配与多屏切换通过");
 
@@ -1302,7 +1305,7 @@ async function main() {
     console.log("PASS 15/15 浏览器不支持时说明原因和下一步，不启动重连");
 
     assert.equal(pageErrors.length, 0, `页面存在报错或 CSP 违规:\n${pageErrors.join("\n")}`);
-    console.log("ALL PASSED — 15 步全部通过，无控制台报错、无 CSP 违规，截图已写入 phone/shots/");
+    console.log("ALL PASSED — 15 步全部通过，无控制台报错、无 CSP 违规，截图已写入 " + path.relative(rootDir, shotsDir));
   } finally {
     await cleanup();
   }

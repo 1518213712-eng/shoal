@@ -1,3 +1,4 @@
+import { choice } from "../../language";
 import { type Ask, type ItemOf } from "../../../../product/contract";
 import { t } from "../../../../product/i18n";
 import { clip, firstLine, str } from "../../engine/text";
@@ -138,18 +139,19 @@ export async function tool(
     if (s.back.open || lively(ctx, s).voice) return bad("Something is already waiting. End your turn.");
     const clips = clipsOf(p.path, a.clips),
       n = clips.reduce((x, c) => x + c.text.length, 0);
-    const ask: Ask = {
+    const ask = choice({
       id: newId("a"),
       project: p.id,
       talk: s.talk.id,
       who: s.talk.boss,
       at: Date.now(),
       kind: "choice",
+      detail: clips.map((c) => `${c.file} · ${c.voice}\n${c.text}`).join("\n\n"),
+    }, () => ({
       title: t("使用「{name}」生成 {n} 段配音，共 {c} 字", { name: by, n: clips.length, c: n }),
       why: t("以下文字会发送给 OpenAI，并按用量计费"),
-      detail: clips.map((c) => `${c.file} · ${c.voice}\n${c.text}`).join("\n\n"),
       options: [{ title: t("生成配音") }, { title: t("不生成") }],
-    };
+    }));
     ctx.voices.set(ask.id, clips);
     s.back.open = ask.id;
     ctx.asks.push(ask);

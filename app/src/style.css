@@ -111,7 +111,7 @@ em.work { width: 14px; height: 6px; flex: none; background: linear-gradient(90de
 /* 侧栏：一棵树。选中的项目原地展开，里面的东西都收在它自己的框里 */
 #side { position: fixed; z-index: 5; left: 12px; top: 12px; bottom: 12px; width: var(--side-w); border-radius: 24px; overflow: hidden; }
 #side .in { position: relative; height: 100%; display: flex; flex-direction: column; padding: 10px; }
-#side .held { font-style: normal; font-size: 12px; color: var(--amber); white-space: nowrap; } #side header { display: flex; align-items: center; justify-content: space-between; padding: 2px 0 8px 8px; } #side h1 { font-size: 15px; display: flex; align-items: center; gap: 9px; }
+#side .held { font-style: normal; font-size: 12px; color: var(--soft); white-space: nowrap; } #side header { display: flex; align-items: center; justify-content: space-between; padding: 2px 0 8px 8px; } #side h1 { font-size: 15px; display: flex; align-items: center; gap: 9px; }
 .person { display: block; flex: none; }
 #side .scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; margin: 0 -10px; padding: 0 10px 14px; mask: linear-gradient(#000 calc(100% - 20px), transparent); }
 #side h2 { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 400; color: var(--ink); padding: 0 0 2px 10px; }

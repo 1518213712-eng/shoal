@@ -36,7 +36,7 @@ export class RemoteClient {
   eyes(on: boolean) { port.eyes(on); }
   sendInput(e: LocalInput) { port.input("k" in e && e.k !== "raw" && e.k !== "media" ? pointer.encode(e) as LocalInput : e); }
   answerAsk(id: string, ok: boolean, picks?: string[]) { port.answer(id, ok, picks); }
-  selectDisplay() {} setQuality(quality: ClientSnapshot["quality"]) { this.snap = { ...this.snap, quality }; this.on.onState(this.snap); }
+  selectDisplay() {} fit() {} setQuality(quality: ClientSnapshot["quality"]) { this.snap = { ...this.snap, quality }; this.on.onState(this.snap); }
   watchTalk() {} reconnectNow() { port.call("wake", {}).catch(() => {}); } disconnect() { port.call("leave", {}).catch(() => {}); }
   pair() { this.reconnectNow(); } restore() {}
 }

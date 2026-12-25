@@ -4,7 +4,8 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { FarLook, FarMac, FarShell } from "../../product/far";
-import { t } from "../../product/i18n";
+import type { Board } from "../../hub/src/carry/clip";
+import { FarClips } from "../../hub/src/carry/far";
 import { FarBook, fromFrame, page, pairing, socket, stageName } from "./far-book";
 import { Nearby, type Run } from "./near";
 import type { Wake } from "./power";
@@ -81,6 +82,7 @@ interface Options {
   storage?: ConstructorParameters<typeof FarBook>[1];
   hidden?: boolean;
   dns?: Run;
+  clip?: ConstructorParameters<typeof FarClips>[0];
 }
 
 export function setupFar(options: Options) {
@@ -90,6 +92,10 @@ export function setupFar(options: Options) {
   const watch = () => nearby.watch(book.locators());
   watch();
   const windows = new Map<string, BrowserWindow>();
+  // 指定了数据目录的是在试跑，不碰人真的剪贴板。
+  const board: Board = { bin: path.resolve(options.dir, "../../native/clip/dist/sp-clip"),
+    ...(process.env.SHARK_HOME ? { privateName: randomUUID() } : { general: true as const }) };
+  const clips = new FarClips(options.clip ?? { home: options.home, board });
   const wake = (id: string) => options.wake.request(id, [...new Set(book.get(id).nets?.map(n => n.mac))]);
   const title = (id: string) => {
     const m = book.get(id);
@@ -110,7 +116,6 @@ export function setupFar(options: Options) {
         return;
       }
     }
-    if (!secret && !m.device) throw new Error(t("请重新添加这台 Mac 的配对链接"));
     book.stage(id, "connecting");
     const s = session.fromPartition("far-" + randomUUID(), { cache: false });
     let base = m.base, fallback = false, reloading = false;
@@ -131,14 +136,16 @@ export function setupFar(options: Options) {
       fallback = base !== m.base;
       e.returnValue = base;
     });
-    let pairingNow = !!secret;
+    // 口令和钥匙都没有，就是只填了地址：网页会显示配对码。
+    let pairingNow = !!secret || !m.device;
     c.ipc.on("far:init", e => {
       reloading = false;
       if (!mine(e)) { e.returnValue = null; return; }
-      e.returnValue = { id, name: m.name, base: m.base, secret, device: secret ? undefined : m.device, look: options.look() };
+      e.returnValue = { id, name: m.name, base: m.base, secret, device: secret ? undefined : m.device, look: options.look(), clip: clips.on };
       secret = undefined;
     });
     c.ipc.handle("far:remote-wake", e => mine(e) ? wake(id) : { sent: 0 });
+    c.ipc.handle("far:clip-write", (e, value: unknown) => mine(e) && clips.write(id, value));
     c.ipc.on("far:event", (e, op, value) => {
       if (!mine(e)) return;
       if (reloading) return;
@@ -162,7 +169,8 @@ export function setupFar(options: Options) {
           break;
         default: return;
       }
-      if (m.stage !== "live") reset();
+      if (m.stage === "live") clips.join(id, v => { if (!c.isDestroyed()) c.send("far:clip", v); });
+      else { reset(); clips.leave(id); }
       changed(id);
     });
     const download = (e: Electron.Event, item: Electron.DownloadItem, source: Electron.WebContents) => {
@@ -188,6 +196,7 @@ export function setupFar(options: Options) {
       release();
       options.wake.cancel(id);
       if (windows.get(id) !== w) return;
+      clips.leave(id);
       windows.delete(id);
       delete m.stage;
       book.save();
@@ -215,7 +224,7 @@ export function setupFar(options: Options) {
     api,
     look() { for (const [id, w] of windows) { w.setTitle(title(id)); w.webContents.send("far:look", options.look()); } },
     disconnect() { for (const w of windows.values()) if (w.isFocused()) { w.close(); break; } },
-    dispose() { nearby.close(); this.close(); },
+    dispose() { nearby.close(); this.close(); void clips.close(); },
     close() { for (const w of windows.values()) w.destroy(); options.wake.cancel(); },
   };
 }

@@ -3,6 +3,7 @@ import { S, keep, project, type Page, talk } from "../state";
 import { startingMode } from "./draft";
 import { closeQuota, openQuota } from "../quota";
 import { closePair, openPair } from "../pair";
+import { closeTray, openTray } from "../tray";
 import { closeSettings, openSettings, restoreRoute } from "../settings";
 import { closeMemo, openMemo } from "../memo";
 import { closeSkills, openSkills } from "../skills";
@@ -31,6 +32,7 @@ let page: Page = "",
 const SHUT: Partial<Record<Page, () => void>> = {
   quota: closeQuota,
   pair: closePair,
+  tray: closeTray,
   settings: closeSettings,
   memo: closeMemo,
   skills: closeSkills,
@@ -79,6 +81,7 @@ export function setPage(p: Page) {
   go();
   if (p === "quota") openQuota($("#quota"));
   if (p === "pair") openPair($("#pair"));
+  if (p === "tray") openTray($("#tray"));
   if (p === "settings") {
     const at = welcomeRoute.settingsOpenAt;
     welcomeRoute.settingsOpenAt = "";

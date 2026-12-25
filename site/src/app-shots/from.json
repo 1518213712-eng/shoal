@@ -1,0 +1,26 @@
+{
+ "alert": {
+  "from": "widget-lock",
+  "stamp": 3596319785829
+ },
+ "chat": {
+  "from": "app-chat",
+  "stamp": 3596314648573
+ },
+ "screen": {
+  "from": "app-screen",
+  "stamp": 3596314671566
+ },
+ "shelf": {
+  "from": "app-shelf",
+  "stamp": 3596314693084
+ },
+ "unlock": {
+  "from": "app-unlock",
+  "stamp": 3596314714906
+ },
+ "widget": {
+  "from": "widget-home",
+  "stamp": 3596314369962
+ }
+}

@@ -12,9 +12,11 @@ packages:
     exactVersion: 159.0.0
 settings:
   base:
+    # 包名只写这一处：应用、小组件、两边共用的文件夹都从它来
+    SHOAL_ID: io.github.1518213712-eng.shoal
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: 0.2.0
-    CURRENT_PROJECT_VERSION: "5"
+    MARKETING_VERSION: 0.3.0
+    CURRENT_PROJECT_VERSION: "6"
     TARGETED_DEVICE_FAMILY: "1"
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     CLANG_ENABLE_MODULES: YES
@@ -37,11 +39,14 @@ targets:
     sources:
       - path: Shoal
         excludes: ["Info.plist"]
+      - Widget/Glance.swift
     dependencies:
       - package: WebRTC
+      - target: ShoalWidget
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: io.github.1518213712-eng.shoal
+        PRODUCT_BUNDLE_IDENTIFIER: $(SHOAL_ID)
+        CODE_SIGN_ENTITLEMENTS: Shoal.entitlements
         INFOPLIST_FILE: Shoal/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -51,6 +56,28 @@ targets:
     scheme:
       testTargets: [ShoalTests, ShoalUITests]
       gatherCoverageData: false
+  ShoalWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Widget
+        excludes: ["Info.plist"]
+      - Shoal/Faces.xcassets
+      - Shoal/Core/Mobile.swift
+      - Shoal/Core/Waters.swift
+      - Shoal/Core/Face.swift
+      - Shoal/Water/Fish.swift
+      - Shoal/Water/SharkMesh.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(SHOAL_ID).widget
+        INFOPLIST_FILE: Widget/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: Shoal.entitlements
+        SKIP_INSTALL: YES
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
   ShoalTests:
     type: bundle.unit-test
     platform: iOS

@@ -7,7 +7,7 @@ import sys, re, time
 device, language, size = sys.argv[1:4]
 app = "io.github.1518213712-eng.shoal"
 simctl = check_output(["xcrun", "--find", "simctl"], text=True).strip()
-root = Path(__file__).resolve().parents[2] / "dist/ios/look/three/more"
+root = Path(__file__).resolve().parents[2] / "dist/ios/look/seven/more"
 seen = set()
 
 
@@ -43,13 +43,13 @@ with HTTPServer(("127.0.0.1", 0), Camera) as server:
         sim("launch", app, "-demo", "home", "-gallery", str(server.server_port), "-moreGallery",
             "-AppleLanguages", "(en)" if en else "(zh-Hans)", "-AppleLocale", "en_US" if en else "zh_CN")
         end = time.monotonic() + 110
-        while len(seen) < 26 and time.monotonic() < end:
+        while len(seen) < 28 and time.monotonic() < end:
             before = len(seen)
             server.handle_request()
             if before == len(seen):
                 break
         print(language, size, len(seen))
-        if len(seen) != 26:
+        if len(seen) != 28:
             raise RuntimeError("截图未收齐")
     finally:
         sim("terminate", app, check=False)

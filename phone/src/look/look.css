@@ -53,7 +53,14 @@ body[data-cover=menu] #app{opacity:var(--hush);filter:blur(var(--hush-blur))}
 #app .mine{width:fit-content;max-width:92%;margin:2px 0 21px auto;padding:10px 15px;border-radius:20px 20px 6px 20px;background:var(--bubble);box-shadow:inset 0 0 0 1px var(--bubbleLine);white-space:pre-wrap}
 :is(#app,#pocket-layer) .answer,#app .ask-card .ask-title{font:400 1.0625rem/1.706 var(--reply);margin:0;letter-spacing:0}
 /* 回复的排版：尺寸是 ui/prose.ts 从 look.prose 换成 rem 写上来的，样子照桌面 talk.css。里面不许有能横着滚的，会和换页抢手势 */
-.answer.lat{font-variant-east-asian:proportional-width}
+/* 中文字体里的弯引号占一个整字，夹在英文里就像多了个空格。只有纯英文的段落先用西文字体的引号，中文段落照旧 */
+@font-face{font-family:"Quotes Serif";font-weight:400 500;src:local("Georgia");unicode-range:U+2018-2019,U+201C-201D}
+@font-face{font-family:"Quotes Serif";font-weight:600 700;src:local("Georgia Bold"),local("Georgia-Bold");unicode-range:U+2018-2019,U+201C-201D}
+@font-face{font-family:"Quotes Sans";font-weight:400 500;src:local("Helvetica Neue"),local("HelveticaNeue"),local("Arial");unicode-range:U+2018-2019,U+201C-201D}
+@font-face{font-family:"Quotes Sans";font-weight:600 700;src:local("Helvetica Neue Bold"),local("HelveticaNeue-Bold"),local("Arial Bold");unicode-range:U+2018-2019,U+201C-201D}
+.answer.lat,html:lang(en) .ask-title{--reply:"Quotes Serif","Shark Serif",system-ui,sans-serif}
+body[data-font=sans] .answer.lat,html:lang(en) body[data-font=sans] .ask-title{--reply:"Quotes Sans","Shark Sans",system-ui,sans-serif}
+body[data-font=system] .answer.lat,html:lang(en) body[data-font=system] .ask-title{--reply:system-ui,sans-serif}
 .answer :is(p,h3,h4,h5,ul,li,pre,blockquote,table){margin:0;padding:0}
 :is(.answer,.answer blockquote)>*+*{margin-top:var(--p-gap)}
 .answer :is(h3,h4,h5){font:600 var(--p-head1)/1.4 system-ui,sans-serif}
@@ -356,14 +363,6 @@ body.opaque #app .pane,body.opaque #pocket-layer.pane{background:var(--thick);-w
 #app .menu-row .glyph+span{min-width:0;overflow-wrap:anywhere}
 #app :is(.menu-row,.choice).sliding,#pocket-layer .choice.sliding{background:linear-gradient(var(--pick),var(--pick)) no-repeat}
 #app .pane:is(#sidebar,.ask-card):after,#pocket-layer.pane:after{background:radial-gradient(circle,var(--grain) .8px,transparent 1px) 0 0/5px 5px,linear-gradient(90deg,var(--gap) 1px,transparent 1px) 0 0/4px 6px,linear-gradient(var(--gap) 1px,transparent 1px) 0 0/4px 6px;mask:radial-gradient(ellipse at 100% 0,#000,#0002 48%);opacity:.56}
-.calendar{margin-bottom:12px}
-.calendar>.line{justify-content:space-between}
-.calendar .days{display:grid;grid-template-columns:repeat(7,minmax(44px,1fr));margin-inline:calc((100% - max(100%,308px))/2)}
-#pocket-layer .days .pick{font: .9rem var(--mono);padding:0;border-radius:10px}
-#pocket-layer .days [aria-pressed=false]{background:none;color:var(--ink)}
-#pocket-layer .calendar+input{font:min(1.1rem,7.8vw) var(--mono);text-align:center}
-.calendar+input+.line{margin:10px 0;justify-content:center;gap:4px}
-.calendar+input+.line button{font-size:.8rem;padding-inline:7px}
 @media(max-width:359px){#app .subject .kin{display:none}}
 /* 真实数据：五种状态、旁注、一问一答、断点、说明 */
 .subject .sub{display:flex;align-items:center;min-width:0}
@@ -455,3 +454,88 @@ body.opaque #app .pane,body.opaque #pocket-layer.pane{background:var(--thick);-w
 .panel-content>.seek{position:sticky;top:0;left:auto;transform:none;margin:0 auto}
 .flash{animation:flash 1.7s ease-out}
 @keyframes flash{0%,45%{background:var(--hover);box-shadow:0 0 0 8px var(--hover)}to{background:transparent;box-shadow:0 0 0 8px transparent}}
+/* 配对码：和连接那一屏同一缸水、同一条鱼。没有钥匙，后面那几页一个字都不露 */
+#app[data-phase=pair] :is(#screen,#chat,#sidebar,#ask-bar){visibility:hidden}
+#pair-layer .status-title{font-size:1.75rem;font-weight:600;line-height:1.25}
+#pair-how:empty{display:none}
+#pair-how span{display:block}
+#pair-how span+span{margin-top:6px}
+#pair-how b{font-weight:inherit;white-space:nowrap}
+#pair-code{display:flex;gap:clamp(5px,1.9vw,8px);margin-top:26px;user-select:text;-webkit-user-select:text}
+#pair-code span{flex:1;display:grid;place-items:center;height:clamp(52px,15.4vw,62px);border-radius:12px;background:var(--on);box-shadow:inset 0 0 0 1px var(--line);font:600 min(2rem,9vw)/1 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+#pair-code span:nth-child(4){margin-left:clamp(7px,2.6vw,12px)}
+#pair-code[data-waiting=true] span{animation:breathe 1.5s steps(5) infinite alternate}
+#pair-code[data-matched=true]{color:var(--w-accent)}
+#pair-until{margin-top:24px;font-size:.875rem;line-height:1.45;color:var(--soft)}
+#btn-pair{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:50px;margin-top:16px;padding:0 14px;border-radius:12px;background:var(--on);color:var(--ink);font-size:1rem;font-weight:500}
+#btn-pair .glyph,#btn-pair svg,#veil .glyph,#veil svg{width:17px;height:17px;color:var(--w-accent)}
+/* 顶上那一行：在标题下面、鱼那条带里，不挡字也不挡按钮 */
+.catching{position:absolute;z-index:56;left:50%;top:calc(var(--top) + 58px);transform:translateX(-50%);display:flex;align-items:center;gap:8px;width:max-content;max-width:calc(100% - 24px);min-height:30px;padding:3px 13px;border-radius:15px;background:var(--w-panel);box-shadow:inset 0 0 0 1px var(--line),0 4px 14px #0002;color:var(--soft);font-size:.8125rem;line-height:1.35}
+#pocket-layer .catching{top:calc(var(--top) + 8px)}
+#pocket-layer.flyout .catching{display:none}
+.catching .spin{flex:none;width:9px;height:9px;border-radius:2px;background:conic-gradient(var(--w-accent) 25%,transparent 0 50%,var(--w-accent) 0 75%,transparent 0);animation:spin-diamonds 1.2s steps(4) infinite}
+.catching i:not(.spin){display:none}
+.catching span{min-width:0;text-wrap:balance}
+.catching button{flex:none;margin:-7px -13px -7px 0;padding:0 13px;color:var(--w-accent);font-weight:600;white-space:nowrap}
+#app:not([data-phase=live]) .online{background:var(--faint)}
+/* 画面页正中 */
+#app #veil{position:absolute;left:50%;top:50%;z-index:6;transform:translate(-50%,-50%);display:grid;justify-items:center;gap:12px;width:max-content;max-width:calc(100% - 24px);padding:14px 18px;border-radius:20px;background-color:var(--thick);font-size:1rem}
+#app #veil[hidden]{display:none}
+#veil .line{justify-content:center;gap:8px;flex-wrap:nowrap}
+#veil b{font-weight:600}
+.veil-acts{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}
+#veil .tile{display:flex;align-items:center;gap:8px;min-width:108px;justify-content:center;padding:0 16px;border-radius:12px;background:var(--on);color:var(--ink);font-size:.9375rem;font-weight:500}
+/* 按下去到电脑回话之间 */
+button[aria-busy=true] .glyph svg{display:none}
+button[aria-busy=true] .glyph{display:grid;place-items:center}
+button[aria-busy=true] .glyph:before{content:"";width:11px;height:11px;border-radius:2px;background:conic-gradient(currentColor 25%,transparent 0 50%,currentColor 0 75%,transparent 0);animation:spin-diamonds 1.2s steps(4) infinite}
+#menu-power{padding-bottom:5px}
+/* 熄着、锁着、断了的时候，后面那一帧是旧的，压暗一点 */
+#stage:has(#veil:not([hidden])) :is(#surface,#hold-canvas){filter:brightness(.55)}
+/* 解锁 */
+#pocket-layer.flyout:has(.unlock){left:0;right:0;width:min(420px,100% - 24px);margin-inline:auto}
+@media(min-width:760px) and (min-height:560px){#pocket-layer.flyout:has(.unlock){top:0;bottom:0;height:fit-content;margin:auto}}
+.unlock{display:grid;gap:10px;padding:2px 9px 8px}
+.unlock .sub{margin:0}
+.unlock .aside-name{position:absolute;width:1px;height:1px;padding:0;border:0;opacity:0;pointer-events:none}
+.unlock input[type=password]{width:100%;min-height:48px;padding:0 14px;border:0;border-radius:12px;background:var(--sunk);box-shadow:inset 0 0 0 1px var(--line);color:var(--ink);font:1rem system-ui,sans-serif;user-select:text;-webkit-user-select:text}
+.unlock input[type=password]:focus{outline:none;box-shadow:inset 0 0 0 2px var(--w-accent)}
+.unlock input::placeholder{color:var(--faint)}
+#pocket-layer .unlock .primary{min-height:48px;width:100%;margin:0}
+.why{margin:0;color:var(--ink);font-size:.9375rem;line-height:1.5}
+.unlock .why,.sending .why{color:var(--amber);font-size:.875rem}
+#pocket-layer .power+.sub{display:block;margin:-4px 0 16px}
+/* 中转站 */
+#pocket-layer .shelf>.sub:first-child{display:block;margin-bottom:14px}
+.paste{margin:14px 0 10px;min-height:76px;max-height:30vh;overflow:auto;padding:12px 14px;border-radius:17px;background:var(--sunk);box-shadow:inset 0 0 0 1px var(--line);font-size:1rem;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;outline:none;user-select:text;-webkit-user-select:text;-webkit-touch-callout:default;cursor:text}
+.paste:focus{box-shadow:inset 0 0 0 2px var(--w-accent)}
+.paste:empty:before{content:attr(data-hint);color:var(--faint)}
+.shelf>.block:empty{display:none}
+#pocket-layer .shelf-item,.sending{display:flex;align-items:center;gap:12px;width:100%;min-height:68px;padding:9px 0;border-radius:0;border-bottom:1px solid var(--line);text-align:left}
+#pocket-layer .shelf-item:last-child{border:0}
+:is(.shelf-item,.sending) .grow{min-width:0}
+:is(.shelf-item,.sending) b{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;font-size:.9375rem;line-height:1.4}
+.pic{display:grid;place-items:center;flex:none;width:48px;height:48px;overflow:hidden;border-radius:11px;background:var(--on);color:var(--w-accent)}
+.pic img{width:100%;height:100%;object-fit:cover}
+.sending .line{flex-wrap:nowrap;gap:10px;margin-top:5px}
+#pocket-layer .sending .much{flex:none;margin:0;font-family:var(--mono);font-size:.78125rem}
+.nothing{display:grid;justify-items:center;gap:10px;padding:34px 16px;color:var(--soft);text-align:center}
+#pocket-layer .nothing .glyph,#pocket-layer .nothing svg{width:30px;height:30px}
+.shelf>.sub:last-child{display:block;margin:14px 0}
+.shown{margin-bottom:10px}
+.shown>img{display:block;width:100%;max-height:52vh;object-fit:contain;border-radius:17px;background:var(--sunk)}
+.shown>progress{display:block;width:100%!important;margin-top:10px}
+.shown+.sub,.shown>.sub{margin-bottom:8px}
+.shown>.clipText{max-height:48vh;overflow:auto;margin-top:0}
+.shelf-badge{min-width:18px;padding:0 5px;border-radius:9px;background:var(--w-accent);color:var(--w-on);font:600 .6875rem/18px var(--mono);text-align:center}
+#sidebar .side-foot .tool{position:relative}
+#sidebar .shelf-badge{position:absolute;top:4px;left:calc(50% + 6px)}
+.drop-veil{position:absolute;inset:10px;z-index:60;display:flex;align-items:center;justify-content:center;gap:10px;border-radius:24px;border:2px dashed var(--w-accent);background:var(--thick);font-size:1.125rem;font-weight:600;pointer-events:none}
+/* 提醒：一个开关，下面五种事各自打勾 */
+.kinds{padding-left:4px}
+#pocket-layer .kinds .choice{gap:12px}
+#pocket-layer .kinds .choice:disabled{opacity:.45}
+.kinds .box{flex:none;display:grid;place-items:center;width:20px;height:20px;border-radius:6px;box-shadow:inset 0 0 0 1.5px var(--faint)}
+.kinds [aria-checked=true] .box{background:var(--w-accent);box-shadow:none}
+.kinds [aria-checked=true] .box:before{content:"";width:10px;height:5px;margin-top:-3px;border:solid var(--w-on);border-width:0 0 2px 2px;transform:rotate(-45deg)}
+@media(prefers-reduced-motion:reduce){#pair-code[data-waiting=true] span,.catching .spin,button[aria-busy=true] .glyph:before{animation-duration:4s}}

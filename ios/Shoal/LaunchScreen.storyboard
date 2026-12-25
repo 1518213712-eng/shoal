@@ -12,18 +12,7 @@
                     <view key="view" contentMode="scaleToFill" id="QcX-aP-h7m">
                         <rect key="frame" x="0.0" y="0.0" width="390" height="844"/>
                         <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
-                        <subviews>
-                            <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFill" image="FirstWater" translatesAutoresizingMaskIntoConstraints="NO" id="A3a-Yd-x3f">
-                                <rect key="frame" x="0.0" y="0.0" width="390" height="844"/>
-                            </imageView>
-                        </subviews>
                         <color key="backgroundColor" name="LaunchWater"/>
-                        <constraints>
-                            <constraint firstItem="A3a-Yd-x3f" firstAttribute="top" secondItem="QcX-aP-h7m" secondAttribute="top" id="yQz-2R-p6g"/>
-                            <constraint firstItem="A3a-Yd-x3f" firstAttribute="leading" secondItem="QcX-aP-h7m" secondAttribute="leading" id="BsH-sX-Ci6"/>
-                            <constraint firstAttribute="bottom" secondItem="A3a-Yd-x3f" secondAttribute="bottom" id="2Fh-Hp-hWz"/>
-                            <constraint firstAttribute="trailing" secondItem="A3a-Yd-x3f" secondAttribute="trailing" id="ffR-7T-vL9"/>
-                        </constraints>
                     </view>
                 </viewController>
                 <placeholder placeholderIdentifier="IBFirstResponder" id="Ejy-gx-jqI" userLabel="First Responder" sceneMemberID="firstResponder"/>
@@ -31,7 +20,6 @@
         </scene>
     </scenes>
     <resources>
-        <image name="FirstWater" width="390" height="844"/>
         <namedColor name="LaunchWater"><color red="0.953" green="0.961" blue="1" alpha="1" colorSpace="custom" customColorSpace="sRGB"/></namedColor>
     </resources>
 </document>

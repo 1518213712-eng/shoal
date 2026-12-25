@@ -1,122 +1,133 @@
 import { describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PowerDo } from "../../../product/desk";
 import { execute, perform, type Run } from "./actions";
 import { Awake } from "./awake";
-import { plan, manageTimer } from "./plan";
+import { removeTimer } from "./old";
 import { battery, interfaces, powerState } from "./state";
 import { broadcast, createWake, magicPacket } from "./wake";
 
 const helper = "/test/sp-power";
 const runFake = () => vi.fn<Run>().mockResolvedValue("");
-const timer = "/private/etc/shoal-power/timer";
+
+const options = (run: Run) => ({ helper, run, before: vi.fn(async () => {}), light: vi.fn(async () => true), lock: vi.fn(async () => {}), wait: vi.fn(async () => {}) });
 
 describe("系统动作", () => {
-  it.each([
-    ["dark", "/usr/bin/pmset", ["displaysleepnow"]],
-    ["sleep", "/usr/bin/pmset", ["sleepnow"]],
-    ["restart", "/usr/bin/osascript", ["-e", 'tell application "System Events" to restart']],
-    ["off", "/usr/bin/osascript", ["-e", 'tell application "System Events" to shut down']]
-  ] as const)("%s 等到通知送达才请求系统", async (action, bin, args) => {
-    const order: string[] = [], wait = vi.fn(async () => {});
-    const run = vi.fn<Run>(async () => { order.push("run"); return ""; });
-    const promise = perform(action, { helper, run, before: async a => { await Promise.resolve(); order.push(a); }, wait });
-    if (action === "off" || action === "restart") {
-      await expect(promise).rejects.toThrow("电脑还在线");
-      expect(wait).toHaveBeenCalledWith(60000);
-    } else await promise;
-    expect(order).toEqual([action, "run"]);
-    expect(run.mock.calls).toEqual([[bin, args]]);
+  it("熄屏只跑一条命令，不说要断线", async () => {
+    const run = runFake(), o = options(run);
+    await perform("dark", o);
+    expect(run.mock.calls).toEqual([["/usr/bin/pmset", ["displaysleepnow"]]]);
+    expect(o.before).not.toHaveBeenCalled();
+    run.mockRejectedValueOnce(new Error());
+    await expect(perform("dark", o)).rejects.toThrow("未能让屏幕熄灭");
   });
-
-  it("已锁不按键，否则等输入助手按完再核实，失败不冒充已锁", async () => {
+  it("关机等通知送达才请求系统，一分钟后还在就说清楚", async () => {
+    const order: string[] = [];
+    const o = options(vi.fn<Run>(async (bin, args) => { order.push(bin, ...args); return ""; }));
+    o.before.mockImplementation(async () => { await Promise.resolve(); order.push("before"); });
+    await expect(perform("off", o)).rejects.toThrow("电脑还在线");
+    expect(o.wait).toHaveBeenCalledWith(60000);
+    expect(order).toEqual(["before", "/usr/bin/osascript", "-e", 'tell application "System Events" to shut down']);
+  });
+  it("点亮只认真亮了", async () => {
+    const run = runFake(), o = options(run);
+    await perform("light", o);
+    o.light.mockResolvedValueOnce(false);
+    await expect(perform("light", o)).rejects.toThrow("屏幕没有亮，请再试一次");
+    o.light.mockRejectedValueOnce(new Error("offline"));
+    await expect(perform("light", o)).rejects.toThrow("屏幕没有亮，请再试一次");
+    expect(run).not.toHaveBeenCalled();
+  });
+  it("已锁不按键，否则等输入助手锁完再核实，失败不冒充已锁", async () => {
     const calls: string[] = [];
-    const options = { helper, before: async () => { calls.push("before"); },
-      pressLock: async () => { calls.push("press"); },
-      run: vi.fn<Run>(async (_, args) => { calls.push(args[0]); return "unknown"; }) };
-    await perform("lock", options);
-    expect(calls.splice(0)).toEqual(["before", "locked", "press", "verify-lock"]);
-    options.run.mockResolvedValueOnce("yes\n");
-    await perform("lock", options);
-    expect(calls.splice(0)).toEqual(["before"]);
-    await expect(perform("lock", { ...options, pressLock: undefined })).rejects.toThrow("未能确认");
-    options.run.mockResolvedValueOnce("unknown").mockRejectedValueOnce(new Error());
-    await expect(perform("lock", options)).rejects.toThrow("未能确认");
+    const run = vi.fn<Run>(async (_, args) => { calls.push(args[0]!); return "unknown"; }), o = options(run);
+    o.lock.mockImplementation(async () => { calls.push("press"); });
+    await perform("lock", o);
+    expect(calls.splice(0)).toEqual(["locked", "press", "verify-lock"]);
+    run.mockResolvedValueOnce("yes\n");
+    await perform("lock", o);
+    expect(calls.splice(0)).toEqual([]);
+    o.lock.mockRejectedValueOnce(new Error("offline"));
+    await expect(perform("lock", o)).rejects.toThrow("未能确认");
+    run.mockResolvedValueOnce("unknown").mockRejectedValueOnce(new Error());
+    await expect(perform("lock", o)).rejects.toThrow("未能确认");
   });
-  it("非法动作、通知中断、系统拒绝", async () => {
-    const run = runFake(), before = vi.fn(async () => {});
-    for (const value of ["lock ", "off;id", "sleep\n", "__proto__", null, ["lock"]])
-      await expect(perform(value as PowerDo, { helper, run, before })).rejects.toThrow(TypeError);
-    expect(before).not.toHaveBeenCalled();
-    before.mockRejectedValueOnce(new Error("offline"));
-    await expect(perform("off", { helper, run, before })).rejects.toThrow("offline");
+  it("没有的动作、通知中断、系统拒绝", async () => {
+    const run = runFake(), o = options(run);
+    for (const value of ["sleep", "restart", "lock ", "off;id", "__proto__", null, ["lock"]])
+      await expect(perform(value as PowerDo, o)).rejects.toThrow(TypeError);
+    expect(o.before).not.toHaveBeenCalled();
+    o.before.mockRejectedValueOnce(new Error("offline"));
+    await expect(perform("off", o)).rejects.toThrow("offline");
     expect(run).not.toHaveBeenCalled();
     run.mockRejectedValueOnce(new Error("cancelled"));
-    await expect(perform("restart", { helper, run, before })).rejects.toThrow("保存");
+    await expect(perform("off", o)).rejects.toThrow("保存");
   });
   it("默认执行器、后台防睡和网络发送在测试中封闭", async () => {
     expect(() => execute("/test/inert", [])).toThrow("power disabled");
     await expect(createWake(async () => [])(["aa:bb:cc:dd:ee:ff"])).rejects.toThrow("power disabled");
     const home = mkdtempSync(join(tmpdir(), "awake-"));
     try {
-      const awake = new Awake(home);
-      awake.set(true);
-      expect(() => awake.power(true)).toThrow("power disabled");
-    } finally { rmSync(home, { recursive: true }); }
-  });
-  it("接电才防空闲睡眠，断电和退出释放，重开沿用偏好", () => {
-    const home = mkdtempSync(join(tmpdir(), "awake-"));
-    try {
-      const stop = vi.fn(), hold = vi.fn(() => stop);
-      const awake = new Awake(home, hold);
-      expect(() => awake.set(1 as never)).toThrow();
-      awake.set(true);
-      awake.power(false);
-      expect(hold).not.toHaveBeenCalled();
-      awake.power(true); awake.power(true);
-      expect(hold).toHaveBeenCalledTimes(1);
-      expect(hold).toHaveBeenCalledWith("/usr/bin/caffeinate", ["-i", "-w", String(process.pid)], expect.any(Function));
-      awake.power(undefined);
-      expect(stop).toHaveBeenCalledTimes(1);
-      awake.power(true); awake.close();
-      expect(stop).toHaveBeenCalledTimes(2);
-      const next = new Awake(home, hold);
-      expect(next.on).toBe(true);
-      next.power(true); next.set(false);
-      expect(stop).toHaveBeenCalledTimes(3);
-      expect(new Awake(home, hold).on).toBe(false);
+      expect(() => new Awake(home).update({ want: true })).toThrow("power disabled");
     } finally { rmSync(home, { recursive: true }); }
   });
 });
 
-describe("定时", () => {
-  const at = new Date(2035, 2, 4, 5, 6).getTime();
-  it("只传本地年月日时分，用无交互 sudo", async () => {
-    const run = runFake();
-    for (const kind of ["wake", "on"] as const) await plan({ do: kind, at }, run, () => 0);
-    await plan({ do: "wake", at: null }, run);
-    expect(run.mock.calls).toEqual([
-      ["/usr/bin/sudo", ["-n", timer, "wake", "203503040506"]],
-      ["/usr/bin/sudo", ["-n", timer, "on", "203503040506"]],
-      ["/usr/bin/sudo", ["-n", timer, "cancel"]]
-    ]);
-  });
-  it("只允许本机安装和卸载的固定命令", async () => {
-    const run = runFake();
-    for (const action of ["install", "uninstall"] as const) await manageTimer(action, run);
-    expect(run.mock.calls).toEqual(["install", "uninstall"].map(action => ["/usr/bin/osascript",
-      ["-e", 'do shell script "/bin/sh -p /Applications/群游.app/Contents/Resources/power/manage.sh ' + action + '" with administrator privileges']]));
-  });
-  it("拒绝不合法请求，不执行命令", async () => {
-    const run = runFake();
-    for (const value of [at + 1, 0, at - 60_000, Infinity, NaN, "203503040506", new Date(2070, 1, 1).getTime()])
-      await expect(plan({ at: value as number, do: "on" }, run, () => at - 60_000)).rejects.toThrow();
-    await expect(plan({ at: null, do: "cancel" as never }, run)).rejects.toThrow();
-    await expect(manageTimer("install;" as never, run)).rejects.toThrow();
-    expect(run).not.toHaveBeenCalled();
-  });
+describe("不让电脑睡", () => {
+  const each = (fn: (home: string) => void) => () => {
+    const home = mkdtempSync(join(tmpdir(), "awake-"));
+    try { fn(home); } finally { rmSync(home, { recursive: true }); }
+  };
+  it("理由、电源、电量、开关的每种组合", each(home => {
+    for (const on of [true, false]) for (const want of [true, false]) for (const ac of [true, false, undefined])
+      for (const left of [undefined, 0, 19, 20, 100]) {
+        const awake = new Awake(home, () => () => {});
+        awake.set(on);
+        awake.update({ want, ac, left });
+        expect(awake.active, JSON.stringify({ on, want, ac, left })).toBe(on && want && (ac === true || left === undefined || left >= 20));
+        awake.close();
+        expect(awake.active).toBe(false);
+      }
+  }));
+  it("默认开，关掉才写偏好，旧的空文件算开", each(home => {
+    const file = join(home, "power-awake"), make = () => new Awake(home, () => () => {});
+    expect(make().on).toBe(true);
+    expect(existsSync(file)).toBe(false);
+    make().set(false);
+    expect(readFileSync(file, "utf8")).toBe("off");
+    expect(make().on).toBe(false);
+    make().set(true);
+    expect(existsSync(file)).toBe(false);
+    writeFileSync(file, "");
+    expect(make().on).toBe(true);
+    expect(() => make().set(1 as never)).toThrow();
+  }));
+  it("只防电脑睡、只起一个，自己没了会补上，退出时放开", each(home => {
+    const stops: (() => void)[] = [], stop = vi.fn();
+    const hold = vi.fn((_bin: string, _args: string[], stopped: () => void) => { stops.push(stopped); return stop; });
+    const awake = new Awake(home, hold);
+    awake.update({ want: true }); awake.update({ want: true, ac: true });
+    expect(hold.mock.calls.map(c => c.slice(0, 2))).toEqual([["/usr/bin/caffeinate", ["-i", "-w", String(process.pid)]]]);
+    stops[0]!();
+    expect(awake.active).toBe(false);
+    awake.update({ want: true });
+    expect(hold).toHaveBeenCalledTimes(2);
+    awake.close();
+    expect(stop).toHaveBeenCalledOnce();
+    awake.update({ want: true });
+    expect(hold).toHaveBeenCalledTimes(2);
+  }));
+});
+
+it("拆旧助手只有一条固定命令，失败说人话", async () => {
+  const run = runFake();
+  await removeTimer(run);
+  expect(run.mock.calls).toEqual([["/usr/bin/osascript",
+    ["-e", 'do shell script "/bin/sh -p /Applications/群游.app/Contents/Resources/power/manage.sh uninstall" with administrator privileges']]]);
+  run.mockRejectedValueOnce(new Error("User canceled"));
+  await expect(removeTimer(run)).rejects.toThrow("没有拆掉旧的定时助手");
 });
 
 const wifi = "ae:12:34:56:78:9a";
@@ -177,16 +188,16 @@ describe("状态", () => {
   it("并发合并、过期刷新、电源和锁屏事件刷新", async () => {
     let now = 0;
     const run = vi.fn<Run>(async (bin, args) => {
-      if (bin === helper) return JSON.stringify({ ports: { en0: false }, dark: true, plan: { at: 60000, do: "on" } });
+      if (bin === helper) return JSON.stringify({ ports: { en0: false }, dark: true });
       if (bin === "/sbin/ifconfig") return block("en0");
       if (bin === "/usr/bin/fdesetup") return "FileVault is Off.";
       if (bin === "/usr/sbin/sysctl") return args[1] === "hw.model" ? "Mac15,5" : "{ sec = 23, usec = 10 }";
       return args[1] === "batt" ? "Now drawing from 'AC Power'" : "AC Power:";
     });
-    const state = powerState({ helper, awake: () => true, timer: () => true, now: () => now, run });
+    const state = powerState({ helper, awake: () => true, now: () => now, run });
     const [data] = await Promise.all([state.state(), state.state(), state.networks()]);
-    expect(data).toEqual({ dark: true, laptop: false, ac: true, up: 23000, vault: false, awake: true, timer: true,
-      plan: { at: 60000, do: "on" }, nets: [{ name: "en0", mac: wifi, wired: false }] });
+    expect(data).toEqual({ dark: true, laptop: false, ac: true, up: 23000, vault: false, awake: true,
+      nets: [{ name: "en0", mac: wifi, wired: false }] });
     expect(run).toHaveBeenCalledTimes(7);
     now = 3999;
     await state.state();
@@ -198,9 +209,15 @@ describe("状态", () => {
     expect((await state.state()).locked).toBe(true);
     expect(run).toHaveBeenCalledTimes(21);
   });
+  it("只看电池时只跑一条命令", async () => {
+    const run = vi.fn<Run>(async () => "Now drawing from 'Battery Power'\n-InternalBattery-0 18%; discharging");
+    const state = powerState({ helper, awake: () => true, run });
+    expect(await state.battery()).toEqual({ ac: false, laptop: true, battery: { left: 18, charging: false } });
+    expect(run.mock.calls).toEqual([["/usr/bin/pmset", ["-g", "batt"]]]);
+  });
   it("未知值不转为假或零", async () => {
-    const state = powerState({ helper, awake: () => false, timer: () => false, run: async () => { throw new Error(); } });
-    expect(await state.snapshot()).toEqual({ awake: false, timer: false, nets: [] });
+    const state = powerState({ helper, awake: () => false, run: async () => { throw new Error(); } });
+    expect(await state.snapshot()).toEqual({ awake: false, nets: [] });
     await expect(state.state()).rejects.toThrow("laptop, ac, up, vault");
   });
 });

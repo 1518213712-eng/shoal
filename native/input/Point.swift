@@ -2,8 +2,18 @@ import AppKit
 import ApplicationServices
 import QuartzCore
 
-func displayBounds() -> CGRect { dry ? simulated : CGDisplayBounds(display) }
-func bounds() -> CGRect { cropped ? region?.global ?? .zero : displayBounds() }
+func bounds() -> CGRect { dry ? simulated : CGDisplayBounds(display) }
+
+func clamp(_ p: CGPoint, _ r: CGRect) -> CGPoint {
+    CGPoint(x: min(max(p.x, r.minX), r.maxX-1), y: min(max(p.y, r.minY), r.maxY-1))
+}
+func position(_ x: CGFloat, _ y: CGFloat, in r: CGRect) -> CGPoint {
+    clamp(CGPoint(x:r.minX+x*r.width, y:r.minY+y*r.height), r)
+}
+func relative(_ p: CGPoint, in r: CGRect) -> CGPoint? {
+    guard r.contains(p) else { return nil }
+    return CGPoint(x:(p.x-r.minX)/r.width, y:(p.y-r.minY)/r.height)
+}
 func emit(_ record: Message) {
     guard dry, let data = try? JSONSerialization.data(withJSONObject: record) else { return }
     print(String(decoding: data, as: UTF8.self))
@@ -123,7 +133,6 @@ private func wheel(_ x: Double, _ y: Double, phase: Int64 = 0, momentum: Int64 =
     if sx == 0 && sy == 0 && phase == 0 && momentum == 0 { return }
     if dry { return emit(["event":"wheel","dx":sx,"dy":sy,"phase":phase,"momentum":momentum,"ms":ProcessInfo.processInfo.systemUptime*1000]) }
     guard let e = CGEvent(scrollWheelEvent2Source:nil,units:.pixel,wheelCount:2,wheel1:Int32(sy),wheel2:Int32(sx),wheel3:0) else { return }
-    if cropped, let p = here() { e.location = clamp(p, bounds()) }
     e.setIntegerValueField(.scrollWheelEventIsContinuous, value:1)
     e.setIntegerValueField(.scrollWheelEventScrollPhase, value:phase)
     e.setIntegerValueField(.scrollWheelEventMomentumPhase, value:momentum)

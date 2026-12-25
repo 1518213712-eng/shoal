@@ -1,0 +1,21 @@
+// 中转站、剪贴板、提醒的英文：后台说的那几句。界面上的在 en-connect.ts。
+export const trayWords: Record<string, string> = {
+  "单个文件不能超过 1 GB": "Each file can be up to 1 GB",
+  "电脑的磁盘剩不到 2 GB，先不收文件": "Less than 2 GB is free on the computer, so it isn’t accepting files",
+  "这件东西已经不在中转站了": "This is no longer on the shelf",
+  "中转站满了，等正在传的传完再放": "The shelf is full. Add this after the current transfers finish",
+  "这段字是空的": "This text is empty",
+  "一段字": "Text",
+  "文件夹和替身先不收，请选文件": "Folders and aliases can’t be added. Choose files instead",
+  "这件不是文字": "This isn’t text",
+  "{n} 件没放进来：{why}": "{n} not added: {why}",
+  "没能拷贝，请再试一次": "Couldn’t copy. Try again",
+  "剪贴板图片": "Clipboard image",
+  "电脑上关掉了剪贴板自动同步": "Clipboard sync is turned off on the computer",
+  "文字超过 128 KB，请放进中转站": "Text is over 128 KB. Put it on the shelf instead",
+  "图片超过 20 MB，请放进中转站": "Image is over 20 MB. Put it on the shelf instead",
+  "没能放进电脑的剪贴板，请再试一次": "Couldn’t put this on the computer’s clipboard. Try again",
+  "请先打开提醒": "Turn on alerts first",
+  "请输入手机上显示的 6 位数字": "Enter the 6 digits shown on the phone",
+  "请粘贴另一台 Mac 的配对链接，或者填它的地址": "Paste the pairing link from the other Mac, or enter its address",
+};

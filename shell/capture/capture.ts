@@ -19,6 +19,7 @@ declare global {
 
 const MAX_IN_FLIGHT = 2;
 const RELAY_INTERVAL_MS = 84; // 最多每秒 12 帧
+const STREAM_WAIT_MS = 8000;
 const DIFF_W = 64;
 const DIFF_H = 36;
 const DIFF_THRESHOLD = 2;
@@ -185,9 +186,6 @@ class CaptureHost {
   private epoch?: number;
   private native?: HTMLCanvasElement;
   private frameReady?: (stream?: MediaStream) => void;
-  private cropped = false;
-  private cropFrame?: Uint8Array;
-  private relayedFrame?: Uint8Array;
   private decoding = false;
   private latest?: ArrayBuffer;
   private auto = false;
@@ -304,7 +302,7 @@ class CaptureHost {
   private async handleMessage(msg: HostIn): Promise<void> {
     switch (msg.t) {
       case "start":
-        await this.startCapture(msg.display, msg.quality, msg.ice, msg.epoch, msg.crop !== undefined);
+        await this.startCapture(msg.display, msg.quality, msg.ice, msg.epoch);
         break;
       case "rtc":
         await this.handleRtc(msg.sdp, msg.ice);
@@ -331,11 +329,20 @@ class CaptureHost {
     }
   }
 
+  /** 系统的选屏要是一直不回话，不能跟着干等。晚到的那条流没人要了，得停掉，不然录屏的小点一直亮着。 */
+  private pick(id: string): Promise<MediaStream> {
+    return new Promise((resolve, reject) => {
+      let late = false;
+      const timer = window.setTimeout(() => { late = true; reject(new Error("stream-timeout")); }, STREAM_WAIT_MS);
+      this.bridge.stream(id).then(stream => {
+        if (late) stream.getTracks().forEach(t => t.stop());
+        resolve(stream);
+      }, reject).finally(() => clearTimeout(timer));
+    });
+  }
+
   private source(id: string, seq: number): Promise<MediaStream> {
-    if (!this.epoch) {
-      if (this.cropped) throw new Error("crop");
-      return this.bridge.stream(id);
-    }
+    if (!this.epoch) return this.pick(id);
     this.native = document.createElement("canvas");
     // 权限不足或系统过旧时只用带光标的视频，绝不叠画第二个。
     return new Promise<MediaStream | undefined>(resolve => {
@@ -347,9 +354,11 @@ class CaptureHost {
         resolve(stream);
       };
     }).then(stream => {
-      if (seq !== this.sessionSeq) throw new Error("stale");
-      if (this.cropped && !stream) throw new Error("crop");
-      return stream ?? this.bridge.stream(id);
+      if (seq !== this.sessionSeq) {
+        stream?.getTracks().forEach(t => t.stop());
+        throw new Error("stale");
+      }
+      return stream ?? this.pick(id);
     });
   }
 
@@ -361,23 +370,13 @@ class CaptureHost {
     void createImageBitmap(new Blob([data.slice(8)], {type:"image/jpeg"})).then(bitmap => {
       try {
         if (canvas !== this.native) return;
-        const resized = this.cropped && (canvas.width !== bitmap.width || canvas.height !== bitmap.height);
-        if (this.frameReady || resized) {
+        if (this.frameReady) {
           canvas.width = bitmap.width;
           canvas.height = bitmap.height;
         }
         const sharp = Math.max(bitmap.width,bitmap.height) > 1280;
-        if (this.auto && !this.cropped) this.tune(sharp ? "sharp" : "smooth");
+        if (this.auto) this.tune(sharp ? "sharp" : "smooth");
         canvas.getContext("2d")!.drawImage(bitmap,0,0,canvas.width,canvas.height);
-        if (this.cropped) {
-          this.cropFrame = new Uint8Array(data, 8);
-          // 只挪窗口也可能改变屏内可见宽高。
-          if (resized && this.currentLink) {
-            this.activeW = canvas.width;
-            this.activeH = canvas.height;
-            this.sendLook(this.currentLink);
-          }
-        }
         if (this.frameReady) {
           const stream = canvas.captureStream(60);
           this.frameReady(stream);
@@ -412,8 +411,8 @@ class CaptureHost {
   }
 
   private captureFailed(why: string): void {
-    // 失败消息在路上时可能已经切了窗口，后台要能认出旧轮次。
-    this.send({ t: "failed", why: this.cropped ? "crop" : why, epoch: this.epoch });
+    // 失败消息在路上时可能已经重新开始了，后台要能认出旧轮次。
+    this.send({ t: "failed", why, epoch: this.epoch });
     this.stopAll();
   }
 
@@ -422,18 +421,16 @@ class CaptureHost {
     quality: Quality,
     ice: { urls: string }[],
     epoch: number | undefined,
-    cropped: boolean,
   ): Promise<void> {
     const seq = ++this.sessionSeq;
     this.stopRelay();
     this.closePeer();
     this.currentLink = null;
     this.frameReady?.();
-    this.cropped = cropped;
     this.auto = quality === "auto";
     this.activeQuality = quality === "smooth" ? "smooth" : "sharp";
     this.refresh = false;
-    const legacy = !cropped && !epoch && !this.epoch;
+    const legacy = !epoch && !this.epoch;
     this.epoch = epoch;
     const reuseStream = legacy &&
       this.activeStream !== null &&
@@ -625,9 +622,9 @@ class CaptureHost {
       enc.maxFramerate = quality === "sharp" ? 30 : 60;
       // 手机用不上整块视网膜屏的像素，照发只会让编码、传输、解码都变慢
       const edge = Math.max(this.activeW, this.activeH);
-      enc.scaleResolutionDownBy = this.cropped ? 1 : Math.max(1, edge / (quality === "sharp" ? 1920 : 1280));
+      enc.scaleResolutionDownBy = Math.max(1, edge / (quality === "sharp" ? 1920 : 1280));
       params.degradationPreference =
-        this.cropped || quality === "sharp" ? "maintain-resolution" : "maintain-framerate";
+        quality === "sharp" ? "maintain-resolution" : "maintain-framerate";
       await sender.setParameters(params);
     } catch {
       // 忽略个别平台不支持的参数
@@ -719,22 +716,6 @@ class CaptureHost {
       return;
     }
 
-    // 助手的 JPEG 已经裁好。直接转发可避免二次压缩，也不会读到预览视频上一轮的尾帧。
-    const frame = this.cropFrame;
-    if (this.cropped && (!frame || frame === this.relayedFrame)) {
-      this.scheduleRelayTick(RELAY_INTERVAL_MS);
-      return;
-    }
-    if (frame && frame.byteLength <= 4 * 1024 * 1024) {
-      if (this.ws.bufferedAmount <= 512 * 1024) {
-        this.ws.send(frame);
-        this.relayedFrame = frame;
-        this.sentAt.set(++this.relaySent, now);
-        this.lastRelayAt = now;
-      }
-      this.scheduleRelayTick(RELAY_INTERVAL_MS);
-      return;
-    }
     const source = this.native ?? previewVideo;
     const vw = this.native?.width ?? previewVideo.videoWidth;
     const vh = this.native?.height ?? previewVideo.videoHeight;
@@ -752,7 +733,7 @@ class CaptureHost {
       clearTimeout(this.stillTimer);
       this.stillTimer = window.setTimeout(() => this.tune("sharp"), 125);
     }
-    if (!frame && !this.refresh && now - this.lastRelayAt < 1800 && !changed) {
+    if (!this.refresh && now - this.lastRelayAt < 1800 && !changed) {
       this.scheduleRelayTick(RELAY_INTERVAL_MS);
       return;
     }
@@ -760,7 +741,7 @@ class CaptureHost {
     // 用采集到确认的往返耗时降档，静止桌面也定期补一帧，避免漏掉小幅变化。
     const slow = this.relayCost > 350, sharp = this.activeQuality === "sharp";
     const maxEdge = slow ? (sharp ? 1200 : 820) : (sharp ? 1600 : 1100);
-    const scale = frame ? 1 : Math.min(1, maxEdge / Math.max(vw, vh));
+    const scale = Math.min(1, maxEdge / Math.max(vw, vh));
     const tw = Math.max(2, Math.round(vw * scale));
     const th = Math.max(2, Math.round(vh * scale));
     if (this.jpegCanvas.width !== tw || this.jpegCanvas.height !== th) {
@@ -780,15 +761,10 @@ class CaptureHost {
         if (epoch !== this.relayEpoch) return;
         try {
           if (!this.relayActive || !blob || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-          if (frame && blob.size > 4 * 1024 * 1024) {
-            this.captureFailed("crop");
-            return;
-          }
           const buf = await blob.arrayBuffer();
           if (!this.relayActive || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
           if (epoch !== this.relayEpoch || this.ws.bufferedAmount > 512 * 1024) return;
           this.ws.send(buf);
-          this.relayedFrame = frame;
           this.lastDiffData = diffCopy;
           this.sentAt.set(++this.relaySent, now);
         } catch {
@@ -802,7 +778,7 @@ class CaptureHost {
         }
       },
       "image/jpeg",
-      frame ? 0.55 : this.auto && sharp ? 0.9 : slow ? 0.48 : 0.6,
+      this.auto && sharp ? 0.9 : slow ? 0.48 : 0.6,
     );
   }
 
@@ -823,7 +799,6 @@ class CaptureHost {
     this.waitingRelay = false;
     this.relayEpoch++; this.sentAt.clear();
     this.relayActive = false;
-    this.relayedFrame = undefined;
     if (this.relayTimer !== null) {
       window.clearTimeout(this.relayTimer);
       this.relayTimer = null;
@@ -854,7 +829,6 @@ class CaptureHost {
     this.frameReady?.();
     this.native = undefined;
     this.decoding = false;
-    this.cropFrame = undefined;
     clearTimeout(this.resample);
     if (this.monitor !== undefined) previewVideo.cancelVideoFrameCallback(this.monitor);
     this.monitor = undefined;

@@ -22,6 +22,8 @@ struct PageBody<Content: View>: View {
         }.padding(.horizontal, 20).padding(.bottom, 24).frame(
           maxWidth: .infinity, alignment: .leading)
       }.scrollEdgeEffectStyle(.soft, for: .vertical)
+        // 截图时看得到长页的下半截
+        .defaultScrollAnchor(MoreDemo.scene == "bottom" ? UnitPoint(x: 0.5, y: 0.72) : nil)
     }.foregroundStyle(look.ink).buttonStyle(DeskPress()).toggleStyle(SwitchStyle())
   }
 }
@@ -174,6 +176,20 @@ struct SettingsPage: View {
         .footnote
       )
       .foregroundStyle(l.soft)
+      Rule()
+      Toggle(isOn: Binding(get: { s.clip }, set: { m.syncClip($0) })) {
+        VStack(alignment: .leading, spacing: 3) {
+          Text(T("剪贴板自动对上")).font(.headline)
+          Text(T("谁最后复制，两边粘贴的就是谁的")).font(.footnote).foregroundStyle(l.soft)
+          Text(T("打开群游时对一次")).font(.footnote).foregroundStyle(l.soft)
+        }.multilineTextAlignment(.leading)
+      }.accessibilityIdentifier("clip")
+      if s.clip {
+        Text(T("要每次都不问：在系统设置的群游里，把「从其他 App 粘贴」改成「允许」")).font(.footnote).foregroundStyle(l.soft)
+        Button(T("打开系统设置")) {
+          if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+        }.foregroundStyle(l.accent).frame(minHeight: 44)
+      }
       Rule()
       Text(T("记住的电脑")).font(.headline)
       if m.macs.isEmpty { Text(L("settings.noMacs")).font(.footnote) }

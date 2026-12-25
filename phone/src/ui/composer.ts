@@ -1,7 +1,7 @@
 import type { DeskTalk } from "../../../product/desk";
 import { by, button, close, el, face, icon, menu, option, t, toast, tool } from "./base";
 import { model } from "./model";
-import { blocks, effortName, EFFORTS, fitting, hintText, stoppable } from "./facts";
+import { blocks, effortName, EFFORTS, fileName, fitting, hintText, stoppable } from "./facts";
 import { call, can, desk, run } from "./api";
 import { chooseFile, fileDrop } from "./transfer";
 export type Draft = {
@@ -112,7 +112,7 @@ export function composer(s: DeskTalk, draft: Draft, sent: (id: string) => void, 
       usage.title=s.used+" / "+s.cap;
       usage.setAttribute("aria-label",usage.title);
     }
-    attach.replaceChildren(...draft.files.map((path, i) => button(t("移除"), () => { draft.files.splice(i, 1); update(); }, "choice", path.split("/").pop()!, icon("close"))));
+    attach.replaceChildren(...draft.files.map((path, i) => button(t("移除"), () => { draft.files.splice(i, 1); update(); }, "choice", fileName(path), icon("close"))));
   }
   attach.dataset.scroll = "";
   const attachFile = (path: string) => { draft.files.push(path); update(); document.dispatchEvent(new Event("draft")); };

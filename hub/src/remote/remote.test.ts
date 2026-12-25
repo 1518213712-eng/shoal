@@ -180,13 +180,6 @@ function events() {
 function deliver(msg: PhoneMsg) {
   (remote as unknown as { receive(msg: PhoneMsg): void }).receive(msg);
 }
-async function expectNoHome(p: Awaited<ReturnType<typeof connect>>) {
-  expect((await p.wait("ok")).home).toBeUndefined();
-  p.send({ t: "home" });
-  p.send({ t: "ping", at: 77 });
-  await vi.waitFor(() => expect(p.messages).toContainEqual({ t: "pong", at: 77 }));
-  expect(p.messages.some(m => m.t === "home")).toBe(false);
-}
 async function live() {
   const p = await connect();
   await p.wait("wait");
@@ -284,7 +277,7 @@ it("requires consent, validates input and pending answers, rejects replay", asyn
   p.ws.send(frame);
   await closed;
   // 机器忙时等待回执可能跨过只读的位置轮询，仍严格核对每一条操作。
-  await vi.waitFor(() => expect(events().map((e) => e.k).filter(k => k !== "where")).toEqual(["status", "wake", "key", "release"]));
+  await vi.waitFor(() => expect(events().map((e) => e.k).filter(k => k !== "where")).toEqual(["status", "key", "release"]));
   expect(answer).toHaveBeenCalledTimes(1);
   expect(answer).toHaveBeenCalledWith("a", false);
 });
@@ -296,7 +289,7 @@ it("denial revokes the QR and kills tunnel", async () => {
   expect(remote.state().stage).toBe("off");
   await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
 });
-it("resumes only with token, expires after ten minutes", async () => {
+it("只连这一次的断线后凭 token 回来，十二小时没回来才不认", async () => {
   const p = await live();
   const { token } = await p.wait("ok");
   p.ws.close();
@@ -307,7 +300,9 @@ it("resumes only with token, expires after ten minutes", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   again.ws.terminate();
   await vi.waitFor(() => expect(remote.state().stage).toBe("ready"));
-  vi.advanceTimersByTime(600000);
+  vi.advanceTimersByTime(12 * 3600_000 - 1000);
+  expect(remote.state()).toMatchObject({ stage: "ready", phone: { name: "Phone" } });
+  vi.advanceTimersByTime(1000);
   expect(remote.state().stage).toBe("off");
 });
 it("denies after 60 seconds", async () => {
@@ -467,7 +462,7 @@ it("shares input validation and rate limit with capture, bounds relay and stops 
     expect(l.at(-1)).toBe("release");
     return l;
   });
-  expect(keys.slice(0, 3)).toEqual(["status", "wake", "display"]);
+  expect(keys.slice(0, 2)).toEqual(["status", "display"]);
   expect(keys.slice(-2)).toEqual(["up", "release"]);
   expect(keys).not.toContain("ask");
   expect(keys.length).toBeLessThanOrEqual(404);
@@ -630,7 +625,7 @@ it("binds LAN only to a private interface and fails closed without one", async (
   expect(url.origin).toBe("http://192.168.1.20:55000");
   origin = base = url.origin;
   secret = unb64(url.hash.slice(1))!;
-  await expectNoHome(await live());
+  expect((await (await live()).wait("ok")).home).toBeUndefined();
 });
 it("uses the chosen LAN address only when this Mac really has it", async () => {
   remote.stop();
@@ -747,129 +742,32 @@ esac
     remote = make();
   });
 
-  async function requestHome(p: Awaited<ReturnType<typeof connect>>) {
-    p.send({ t: "home" });
-    const msg = await p.wait("home");
-    p.messages.splice(p.messages.indexOf(msg), 1);
-    const [id, key] = msg.code.split(".");
-    expect(/^[A-Za-z0-9_-]{11}\.[A-Za-z0-9_-]{43}$/.test(msg.code)).toBe(true);
-    expect(unb64(key)?.length).toBe(32);
-    expect([JSON.stringify(remote.state()), log(), ...logs].some(line => line.includes(key))).toBe(false);
-    return { id, key };
-  }
-
-  it("固定地址握手后还在等允许，不能提前拿主屏幕配对码", async () => {
-    const p = await asking();
-    p.send({ t: "home" });
-    // 收到 WebSocket pong，说明前面的请求已到达网关。
-    p.ws.ping();
-    await once(p.ws, "pong");
-    expect(p.messages.some(m => m.t === "home")).toBe(false);
-    expect(JSON.parse(readFileSync(join(data, "remote.json"), "utf8")).pending === undefined).toBe(true);
-  });
-
-  it("只允许这一次的手机领不到主屏幕配对码，不能自己变成记住的", async () => {
+  it("只允许这一次的手机不会变成记住的", async () => {
     const p = await asking();
     remote.decide(true);
     const ok = await p.wait("ok");
     expect(ok.home).toBeUndefined();
     expect(ok.keep).toBeUndefined();
-    p.send({ t: "home" });
-    p.send({ t: "ping", at: 7 });
-    await vi.waitFor(() => expect(p.messages).toContainEqual({ t: "pong", at: 7 }));
-    expect(p.messages.some(m => m.t === "home")).toBe(false);
-    const saved = JSON.parse(readFileSync(join(data, "remote.json"), "utf8"));
-    expect(saved.pending).toBeUndefined();
-    expect(saved.devices).toEqual([]);
+    expect(remote.state().devices).toEqual([]);
   });
 
-  it("移除手机时，它还没领走的主屏幕码一起作废", async () => {
-    const { p, keep } = await paired();
-    await requestHome(p);
-    const saved = () => JSON.parse(readFileSync(join(data, "remote.json"), "utf8"));
-    expect(saved().pending).toBeDefined();
-    remote.forget(keep.id);
-    expect(saved().pending).toBeUndefined();
-    expect(saved().devices).toEqual([]);
-  });
-
-  it("只认空的 home 请求，固定地址从密文领码，主屏幕接替后台 Safari 并换钥匙，旧码作废", async () => {
-    expect(phoneMsg({ t: "home" })).toBe(true);
-    expect(phoneMsg({ t: "home", id: "extra" })).toBe(false);
-    const { p, keep } = await paired();
-    expect((await p.wait("ok")).home).toBe(true);
-    const code = await requestHome(p);
-    expect(make().state().devices.map(d => d.id)).toEqual([keep.id]);
-    p.send({ t: "rest" });
-    p.send({ t: "home" });
-    p.send({ t: "ping", at: 42 });
-    await vi.waitFor(() => expect(p.messages).toContainEqual({ t: "pong", at: 42 }));
-    expect(p.messages.some(m => m.t === "home")).toBe(false);
-    const home = await connect(undefined, true, code);
-    const fresh = (await home.wait("ok")).keep!;
-    expect(fresh.id).toBe(code.id);
-    expect(fresh.key !== code.key && unb64(fresh.key)?.length === 32).toBe(true);
-    expect(make().state().devices).toContainEqual(expect.objectContaining({ id: code.id, home: true, name: "Phone" }));
-    expect(readFileSync(join(data, "remote.json"), "utf8").includes(code.key)).toBe(false);
-    expect((await connect(undefined, true, code)).plain).toEqual(["forgotten"]);
-    expect((await (await connect(undefined, true, fresh)).wait("ok")).keep).toBeUndefined();
-  });
-
-  it("待领码在重启后仍可用，转正后旧码不能随重启恢复", async () => {
-    const { p } = await paired();
-    const code = await requestHome(p);
-    async function reboot() {
-      remote.shutdown();
-      remote = make();
-      remote.boot();
+  it("同名的往后加号，同一台重新配不加", async () => {
+    const a = await paired();
+    expect(remote.state().phone?.name).toBe("Phone");
+    a.p.ws.close();
+    await stage("standby");
+    for (const name of ["Phone 2", "Phone 3"]) {
+      await remote.start("fixed");
+      secret = unb64(new URL(remote.state().url!).hash.slice(1))!;
+      const p = await connect();
+      await p.wait("wait");
+      remote.decide(true, true);
+      await p.wait("ok");
+      expect(remote.state().phone?.name).toBe(name);
+      p.ws.close();
       await stage("standby");
-      base = readFileSync(join(dir, "base"), "utf8").trim();
     }
-    await reboot();
-    now += 599999;
-    const home = await connect(undefined, true, code);
-    const fresh = (await home.wait("ok")).keep!;
-    await reboot();
-    expect((await connect(undefined, true, code)).plain).toEqual(["forgotten"]);
-    expect((await (await connect(undefined, true, fresh)).wait("ok")).home).toBe(true);
-  });
-
-  it("再要一次作废前一个码，满十分钟未领也作废", async () => {
-    const { p } = await paired();
-    const first = await requestHome(p), second = await requestHome(p);
-    expect((await connect(undefined, true, first)).plain).toEqual(["forgotten"]);
-    now += 600000;
-    expect((await connect(undefined, true, second)).plain).toEqual(["forgotten"]);
-    remote.setAlways(false);
-    expect(readFileSync(join(data, "remote.json"), "utf8").includes(second.key)).toBe(false);
-  });
-
-  it("同一码并发握手，只有先交首帧密文的能接管", async () => {
-    const { p } = await paired();
-    const code = await requestHome(p);
-    const slow = await connect(undefined, false, code);
-    await once(slow.ws, "message");
-    const fast = await connect(undefined, true, code);
-    await fast.wait("ok");
-    slow.send({ t: "ping", at: 2 });
-    await once(slow.ws, "close");
-    expect(slow.messages.some(m => m.t === "ok")).toBe(false);
-    fast.send({ t: "ping", at: 3 });
-    await vi.waitFor(() => expect(fast.messages).toContainEqual({ t: "pong", at: 3 }));
-  });
-
-  it("猜待领钥匙也计入握手失败，21 次后限流一分钟", async () => {
-    const { p } = await paired();
-    const code = await requestHome(p);
-    for (let i = 0; i < 21; i++) {
-      const bad = await connect(undefined, false, { id: code.id, key: b64(newSecret()) });
-      await once(bad.ws, "close");
-    }
-    const [, res] = await once(socket(), "unexpected-response");
-    expect(res.statusCode).toBe(404);
-    res.resume();
-    now += 60000;
-    expect((await (await connect(undefined, true, code)).wait("ok")).home).toBe(true);
+    expect(remote.state().devices.map(d => d.name).sort()).toEqual(["Phone", "Phone 2", "Phone 3"]);
   });
 
   it("只写前一段也行，网址以真建出来的为准；记住的手机回来不用再点允许", async () => {
@@ -901,6 +799,7 @@ esac
     // 手机上点断开：回去等着，不是全关
     back.send({ t: "bye" });
     await stage("standby");
+    expect(back.messages.some(m => m.t === "no")).toBe(false);
     // 同一台手机重新扫了一次：列表里还是一台
     await remote.start("fixed");
     secret = unb64(new URL(remote.state().url!).hash.slice(1))!;
@@ -949,7 +848,8 @@ esac
     const two = await connect(undefined, true, keep);
     await two.wait("ok");
     await vi.waitFor(() => expect(one.ws.readyState).toBe(WebSocket.CLOSED));
-    expect((await one.wait("no")).why).toBe("closed");
+    // 没开过对话的老客户端：悄悄断开，不说 closed
+    expect(one.messages.some(m => m.t === "no")).toBe(false);
     two.send({ t: "ping", at: 9 });
     await vi.waitFor(() => expect(two.messages).toContainEqual({ t: "pong", at: 9 }));
   });
@@ -971,15 +871,18 @@ esac
     expect(remote.state().phone).toBeUndefined();
     vi.useRealTimers();
     await once(p.ws, "close");
+    expect(p.messages.some(m => m.t === "no")).toBe(false);
+    expect((await (await connect(undefined, true, keep)).wait("ok")).keep).toBeUndefined();
   });
 
-  it("忘掉正连着的手机：马上断开，一台都不剩就全关；重开应用按存着的来", async () => {
+  it("忘掉正连着的手机：马上断开，一台都不剩门也开着，新手机要看得到配对码；重开应用按存着的来", async () => {
     const { p, keep } = await paired();
-    const pid = Number(readFileSync(join(dir, "pid"), "utf8"));
     remote.forget(keep.id);
     await once(p.ws, "close");
-    expect(remote.state()).toMatchObject({ stage: "off", devices: [] });
-    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
+    // 不说 closed：说了手机就停在说明页。它自己接回来，听到不认了才换成配对码
+    expect(p.messages.some(m => m.t === "no")).toBe(false);
+    expect(remote.state()).toMatchObject({ stage: "standby", devices: [] });
+    expect((await connect(undefined, true, keep)).plain).toEqual(["forgotten"]);
     // 再记一台，关掉应用再开
     const again = await paired();
     remote.shutdown();
@@ -987,8 +890,10 @@ esac
     expect(remote.state()).toMatchObject({ stage: "off", via: "fixed", fixed: { host: "shark.example.com", state: "ok" }, devices: [{ id: again.keep.id }] });
     remote.boot();
     await stage("standby");
+    const pid = Number(readFileSync(join(dir, "pid"), "utf8"));
     remote.setAlways(false);
     expect(remote.state()).toMatchObject({ stage: "off", always: false });
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
     remote.shutdown(); remote = make(); remote.boot();
     await new Promise((r) => setTimeout(r, 40));
     expect(remote.state().stage).toBe("off");
@@ -1009,10 +914,11 @@ esac
     await vi.waitFor(() => expect(remote.state().fixed?.state).toBe("ok"));
     await remote.unfix();
     expect(remote.state()).toMatchObject({ via: "tunnel", devices: [] });
+    expect(log()).not.toContain("--overwrite-dns");
     expect(remote.state().fixed).toBeUndefined();
     remote.fix("shark.example.com");
     await vi.waitFor(() => expect(remote.state().fixed?.state).toBe("ok"));
-    expect(log().trim().split("\n").at(-1)).toContain("route dns --overwrite-dns");
+    expect(log()).toContain("route dns --overwrite-dns");
     remote.fix("不是域名");
     await vi.waitFor(() => expect(remote.state().fixed?.state).toBe("ok"));
   });
@@ -1045,7 +951,7 @@ esac
     remote.decide(true, true);
     const ok = await p.wait("ok");
     expect(ok.keep).toBeUndefined();
-    await expectNoHome(p);
+    expect(ok.home).toBeUndefined();
     expect(remote.state().devices).toEqual([]);
   });
 });

@@ -41,7 +41,9 @@ export type Media = "play" | "next" | "prev" | "louder" | "quieter" | "mute";
  */
 export type RawKey = { k: "raw"; code: string; down: boolean; again?: true };
 export type Control = InputMsg | PointInput | { k: "media"; key: Media } | RawKey;
-export type FromPhone = Exclude<PhoneMsg, { t: "input" | "look" | "ping" }>
+export type FromPhone = Exclude<PhoneMsg, { t: "input" | "look" | "ping" | "rest" | "home" }>
+  /** 切到后台。tell：App 还会一直连着等提醒，别过十分钟就收掉。 */
+  | { t: "rest"; tell?: true }
   | { t: "input"; e: Control }
   | { t: "look"; display?: string; quality?: Quality }
   | { t: "ping"; at: number; point?: true }
@@ -52,25 +54,26 @@ export type FromPhone = Exclude<PhoneMsg, { t: "input" | "look" | "ping" }>
 export type Hello = PhoneHello & { kind?: "app" | "mac" };
 /** 同一个 Wi‑Fi 里找电脑：Bonjour 服务，实例名和 TXT 里的 id 都是 ok 里给的 near，不带电脑名字。 */
 export const NEAR = { type: "_shoal._tcp", v: "1" } as const;
-export type ToPhone = (MacMsg & { can?: Can[]; epoch?: number; local?: boolean; seq?: number; shape?: Shape; /** 这台电脑在局域网里报的随机编号。记住的 App 和 Mac 存下来，地址变了靠它找。 */ near?: string }) | BackMsg | PushMsg
+export type ToPhone = (Exclude<MacMsg, { t: "home" }> & { can?: Can[]; epoch?: number; local?: boolean; seq?: number; shape?: Shape; /** 这台电脑在局域网里报的随机编号。记住的 App 和 Mac 存下来，地址变了靠它找。 */ near?: string }) | BackMsg | PushMsg
   /** 另一台设备接手了：别自动连回去。只发给用过 desk.open 的，老客户端仍收 closed。 */
   | { t: "no"; why: "moved" };
 export type FromCapture = Exclude<HostOut, { t: "input" }>
   & { epoch?: number; local?: boolean } | { t: "input"; e: Control };
 export type ToCapture = Exclude<HostIn, { t: "start" }>
-  | { t: "start"; display: string; quality: Quality; ice: { urls: string }[]; epoch?: number; crop?: Crop };
-/**
- * 只看一个窗口：仍然采它所在的那块屏幕，只裁出这一块。右键菜单、下拉框是另外的窗口，这样才看得见；看见什么就点到什么。
- * 全局点坐标，左上角为原点。look 回的 w、h 是裁完的像素。
- * 只有助手自己采的画面裁得了；采不到就回 failed，why 写 "crop"，后台退回整屏，不断开，也不许悄悄改发整屏。
- */
-export interface Crop { id: number; x: number; y: number; w: number; h: number }
-/** 后台 → 输入助手。窗口只挪了地方发 crop，轮次不变；换窗口、变了大小就重来一轮 display。 */
+  | { t: "start"; display: string; quality: Quality; ice: { urls: string }[]; epoch?: number };
+/** 后台 → 输入助手，每行一句 JSON。 */
 export type ToHelper = HelperIn | PointInput
-  | { k: "display"; id: string; epoch?: number; quality: Quality; crop?: Crop }
-  | { k: "crop"; epoch: number; crop: Crop }
+  | { k: "display"; id: string; epoch?: number; quality: Quality }
   | { k: "stopFrames" }
   | { k: "media"; key: Media }
   | RawKey
   /** 立刻锁屏，屏幕黑着也要能锁。助手回 {k:"locked", ok}。 */
-  | { k: "lock" };
+  | { k: "lock" }
+  /** 点亮屏幕，真亮了才回 {k:"lit", ok}。 */
+  | { k: "light" }
+  /** 点亮、把密码打进锁屏、看它解开了没有，回 {k:"unlocked", ok, why?}。密码不写日志、不进回话。 */
+  | { k: "unlock"; pass: string };
+/** wrong 密码不对，dark 屏幕没亮，denied 没有辅助功能权限，failed 打进去了还锁着。 */
+export type UnlockWhy = "wrong" | "dark" | "denied" | "failed";
+/** 输入助手 → 后台：一启动说一次，之后变了就说。 */
+export interface HelperMac { k: "mac"; dark: boolean; locked?: boolean }

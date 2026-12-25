@@ -1,13 +1,21 @@
 // 试界面：假账号、假引擎，数据是编的，全在临时目录里。不碰真的登录，不花额度。
-// tsx tools/try/stage.ts [端口] [--fresh] [--en] [--long]   打开 http://127.0.0.1:<端口>/?demo#key=<40 个 s>
+// tsx tools/try/stage.ts [端口] [--fresh] [--en] [--long] [--dark | --locked] [--door] [--keep=目录]
+// --door：真后台加一条假隧道。手机从 http://127.0.0.1:<端口+2>/ 进来，配对码、断线、中转站都走真的那一套。
+//   /stage/door?to=cut 断一次，off 一直连不上，on 恢复。
+// --keep：数据放在这个目录里，停下来不删；再用同一个目录起，就是同一台电脑重启了一次。用完自己删。
+// 跑着的时候换屏幕的样子：curl "http://127.0.0.1:<端口>/stage/screen?to=on"，to 是 on、dark、locked、asleep（又黑又锁）。
+// 打开 http://127.0.0.1:<端口>/?demo#key=<40 个 s>
 import { randomUUID } from "node:crypto";
 import http from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { Duplex } from "node:stream";
+import { crc32, deflateSync } from "node:zlib";
 import type { Effort, Item, Job, Lang, Lane, Lead, Mark, Member, Model, Project, Ses, Skill, SkillAt, SkillBook, SkillDone, Step, Sync, Talk, Tokens, Verb, Why } from "../../product/contract";
 import { serve } from "../../hub/src/server";
+import { Tray } from "../../hub/src/tray";
 import { setLang, t } from "../../shared/i18n";
 import type { Calls, Harness } from "../../product/contract";
 import { mark as trace, type Trail } from "../../product/trail";
@@ -23,6 +31,10 @@ setLang(lang);
 
 // 演示数据不经过产品词典，英文演示需要连同历史对话和技能说明一起换掉。
 const EN_DEMO: Record<string, string> = {
+  "书房的 Mac": "Studio Mac", "小林的 iPhone": "Sam's iPhone", "客厅的 Mac mini": "Living room Mac mini", "海边傍晚.png": "Beach at dusk.png", "七天预报改版说明.md": "Seven-day forecast notes.md",
+  "首页放七格，窄屏改成横着滑。\n断网时显示上一次的数据，并写明是几点的。": "Seven columns on the home page, a sideways scroll on narrow screens.\nWhen offline, show the last data and say what time it is from.",
+  "会议室 Wi-Fi 在三楼东侧，访客网络的名字是 Weather Guest。": "The meeting room is on the third floor, east side. The guest network is called Weather Guest.",
+  "降水数据.csv": "Rainfall.csv", "日期,毫米\n12-20,0\n12-21,4.2\n12-22,11.6\n": "date,mm\n12-20,0\n12-21,4.2\n12-22,11.6\n",
   "天气小站": "Weather desk", "GEO 内容": "GEO content", "读书笔记": "Reading notes", "旧官网": "Old site",
   "给自己看的天气网页，首页要一眼看懂": "A weather page for the team, with the forecast clear at a glance",
   "每周三篇，写给搜索引擎和 AI 看的文章": "Three weekly articles for search engines and AI systems", "已经下线": "Offline",
@@ -156,7 +168,13 @@ const localize = <T>(value: T): T => {
   if (value && typeof value === "object") { for (const [key, item] of Object.entries(value)) (value as Record<string, unknown>)[key] = localize(item); }
   return value;
 };
-const home = fs.mkdtempSync(path.join(os.tmpdir(), "shark-stage-")), work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "shark-work-"))), NOW = Date.now(), MIN = 60000, H = 60 * MIN, D = 24 * H;
+const keep = process.argv.find((a) => a.startsWith("--keep="))?.slice(7), spot = (name: string, prefix: string) => {
+  if (!keep) return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  fs.mkdirSync(path.join(keep, name), { recursive: true });
+  return fs.realpathSync(path.join(keep, name));
+};
+const home = spot("home", "shark-stage-"), work = spot("work", "shark-work-"), again = fs.existsSync(path.join(home, "state.json"));
+const NOW = Date.now(), MIN = 60000, H = 60 * MIN, D = 24 * H;
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // ---------- 账号 ----------
@@ -326,7 +344,7 @@ const start = (o: RunOpts): Run => {
 };
 
 // ---------- 编一点历史 ----------
-const save = (f: string, v: unknown) => { const p = path.join(home, f); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, JSON.stringify(v)); };
+const save = (f: string, v: unknown) => { const p = path.join(home, f); if (again && fs.existsSync(p)) return; fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, JSON.stringify(v)); };
 let n = 0; const id = (p: string) => `${p}-${String(++n).padStart(6, "0")}`;
 const tok = (k: number): Tokens => ({ in: k * 60, read: k * 780, write: k * 120, out: k * 40 });
 const day = (b: number) => { const d = new Date(NOW - b * D); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
@@ -564,7 +582,100 @@ console.log(home);
 // fresh 试跑必须与真实主目录和 cloudflared 隔离，权限与手机连接从关闭状态开始。
 if (fresh) { process.env.HOME = home; process.env.PATH = "/usr/bin:/bin"; }
 const key = "s".repeat(40), inner = port + 1;
-const real = await serve({ dir: home, port: inner, key, root: path.resolve(import.meta.dirname, "../.."), log: (s) => console.log(s), env: { HOME: home, SHARK_HOME: home, SHARK_DESKTOP_AUTO: "0" }, fake: { start, accounts, command: async file => { if (file === "/usr/bin/open") console.log("demo talk.show"); return ""; } } });
+
+// ---------- 屏幕和中转站 ----------
+// 屏幕是编的。助手也换成假的，电源命令一条都不真的跑：看演示不能把这台电脑锁上、点到真鼠标。
+const repo = path.resolve(import.meta.dirname, "../.."), root = path.join(home, "stage-root"), screenAt = path.join(home, "stage-screen.json");
+const LOOKS: Record<string, { dark: boolean; locked: boolean }> = { on: { dark: false, locked: false }, dark: { dark: true, locked: false }, locked: { dark: false, locked: true }, asleep: { dark: true, locked: true } };
+const look = (v: { dark?: boolean; locked?: boolean }) => fs.writeFileSync(screenAt, JSON.stringify({ ...seen(), ...v }));
+const seen = () => { try { return JSON.parse(fs.readFileSync(screenAt, "utf8")) as { dark: boolean; locked: boolean }; } catch { return LOOKS.on!; } };
+look(LOOKS[process.argv.includes("--locked") ? "locked" : process.argv.includes("--dark") ? "dark" : "on"]!);
+fs.rmSync(root, { recursive: true, force: true });
+fs.mkdirSync(path.join(root, "native"), { recursive: true });
+for (const name of ["app", "phone", "shell", "package.json", "native/clip"]) fs.symlinkSync(path.join(repo, name), path.join(root, name));
+const script = (file: string, text: string) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text, { mode: 0o700 }); };
+script(path.join(root, "native/power/dist/sp-power"), "#!/bin/sh\nexit 1\n");
+// 上一层的 package.json 写着 module，不隔开的话假助手里的 require 用不了，一起来就退
+fs.writeFileSync(path.join(root, "native/package.json"), "{}");
+script(path.join(root, "native/input/dist/sp-input"), `#!${process.execPath}
+const fs=require("fs"), at=${JSON.stringify(screenAt)}, out=v=>process.stdout.write(JSON.stringify(v)+"\\n"), now=()=>JSON.parse(fs.readFileSync(at,"utf8")), set=v=>fs.writeFileSync(at,JSON.stringify({...now(),...v}));
+let last=""; const tell=()=>{ try { const s=JSON.stringify(now()); if(s!==last) { last=s; out({k:"mac",...JSON.parse(s)}); } } catch {} };
+tell(); setInterval(tell,200);
+require("readline").createInterface({input:process.stdin}).on("line",l=>{ const m=JSON.parse(l);
+  if(m.k==="status") out({k:"status",input:true,screen:true,keys:true});
+  if(m.k==="light") { set({dark:false}); out({k:"lit",ok:true}); }
+  if(m.k==="lock") { set({locked:true}); out({k:"locked",ok:true}); }
+  if(m.k==="unlock") { const ok=m.pass==="demo"; if(ok) set({dark:false,locked:false}); out({k:"unlocked",ok,...(ok?{}:{why:"wrong"})}); }
+}).on("close",()=>process.exit(0));
+`);
+const power = {
+  run: async (bin: string, args: string[]) => {
+    const all = path.basename(bin) + " " + args.join(" ");
+    if (all === "pmset -g batt") return "Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t86%; charging; 0:40 remaining present: true\n";
+    if (all === "sysctl -n kern.boottime") return `{ sec = ${Math.floor((NOW - 3 * D) / 1000)}, usec = 0 }`;
+    if (all === "fdesetup status") return "FileVault is On.\n";
+    if (all === "sp-power state") return JSON.stringify({ ...seen(), ports: { en0: false } });
+    if (all === "sp-power locked") return seen().locked ? "yes" : "no";
+    if (all === "ifconfig -a") return "en0: flags=8863<UP,BROADCAST,RUNNING> mtu 1500\n\tether 02:00:00:00:00:01\n\tinet 192.0.2.8 netmask 0xffffff00 broadcast 192.0.2.255\n\tstatus: active\n";
+    if (all === "pmset displaysleepnow") look({ dark: true });
+    return "";
+  },
+  timer: () => false, hold: () => () => {}, send: async () => {},
+};
+
+/** 编一张照片：天从上往下变色，底下是海，中间一个太阳。 */
+function photo(w: number, h: number) {
+  const raw = Buffer.alloc((w * 3 + 1) * h), mix = (a: number[], b: number[], k: number) => a.map((v, i) => Math.round(v + (b[i]! - v) * k));
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const v = y / h, sea = v > 0.62, sun = Math.hypot(x - w * 0.64, y - h * 0.5) < h * 0.09;
+    const glint = sea && Math.abs(x - w * 0.64) < h * (0.05 + (v - 0.62) * 0.35) && Math.sin(y * 0.55) > 0.1;
+    const c = sun || glint ? [255, 214, 150] : sea ? mix([64, 96, 128], [16, 38, 62], (v - 0.62) / 0.38) : mix([58, 84, 140], [250, 158, 112], v / 0.62);
+    raw.set(c, y * (w * 3 + 1) + 1 + x * 3);
+  }
+  const part = (name: string, data: Buffer) => { const b = Buffer.concat([Buffer.from(name), data]), n = Buffer.alloc(4), c = Buffer.alloc(4); n.writeUInt32BE(data.length); c.writeUInt32BE(crc32(b)); return Buffer.concat([n, b, c]); };
+  const head = Buffer.alloc(13); head.writeUInt32BE(w); head.writeUInt32BE(h, 4); head.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), part("IHDR", head), part("IDAT", deflateSync(raw)), part("IEND", Buffer.alloc(0))]);
+}
+if (!empty && !fresh && !again) {
+  let at = NOW;
+  const mac = { id: "mac", name: demoText("书房的 Mac"), kind: "mac" as const }, iphone = { id: "stage-iphone", name: demoText("小林的 iPhone"), kind: "phone" as const }, mini = { id: "stage-mini", name: demoText("客厅的 Mac mini"), kind: "mac" as const };
+  const tray = new Tray({ home, name: () => mac.name, changed: () => {}, open: async () => {}, log: () => {}, now: () => at });
+  const put = async (name: string, data: Buffer | string, from: typeof mac | typeof iphone) => { const file = path.join(work, demoText(name)); fs.writeFileSync(file, data); await tray.copy(file, from); fs.rmSync(file); };
+  at = NOW - 2 * D; await put("降水数据.csv", demoText("日期,毫米\n12-20,0\n12-21,4.2\n12-22,11.6\n"), mini);
+  at = NOW - 5 * H; await put("七天预报改版说明.md", demoText("首页放七格，窄屏改成横着滑。\n断网时显示上一次的数据，并写明是几点的。"), mac);
+  at = NOW - 40 * MIN; await tray.text(demoText("会议室 Wi-Fi 在三楼东侧，访客网络的名字是 Weather Guest。"), iphone);
+  at = NOW - 6 * MIN; await put("海边傍晚.png", photo(1200, 900), iphone);
+  await tray.close();
+}
+
+// ---------- 手机进来的那扇门 ----------
+const door = process.argv.includes("--door") && !fresh ? "shoal.example.com" : "", baseAt = path.join(home, "stage-base"), through = new Set<Duplex>();
+let shut = false;
+if (door) {
+  const cred = path.join(home, "stage-cred.json");
+  fs.writeFileSync(cred, "{}");
+  save("remote.json", { devices: [], fixed: { tunnel: randomUUID(), cred, host: door } });
+  // 第 9 个参数是后台在本机听的地址
+  script(path.join(home, "stage-tunnel"), `#!/bin/sh\necho "$9" > "${baseAt}"\necho "Registered tunnel connection" >&2\nexec sleep 86400\n`);
+}
+// 真隧道把 https 拆掉再送进来，后台看到的是固定地址的 Host 和 Origin，这里照样换上
+const enter = http.createServer((q, s) => {
+  if (shut) return s.destroy();
+  const up = http.request(new URL(q.url ?? "/", fs.readFileSync(baseAt, "utf8").trim()), { method: q.method, headers: { ...q.headers, host: door } }, r => { s.writeHead(r.statusCode ?? 502, r.headers); r.pipe(s); });
+  up.on("error", () => s.destroy()); q.pipe(up);
+}).on("upgrade", (q, sock: Duplex) => {
+  if (shut) return sock.destroy();
+  const up = http.request(new URL(q.url ?? "/", fs.readFileSync(baseAt, "utf8").trim()), { headers: { ...q.headers, host: door, origin: "https://" + door } }).end();
+  up.on("error", () => sock.destroy()).on("response", () => sock.destroy()).on("upgrade", (r, back, head) => {
+    for (const x of [sock, back]) { through.add(x); x.on("error", () => {}).on("close", () => { through.delete(x); sock.destroy(); back.destroy(); }); }
+    sock.write("HTTP/1.1 101 Switching Protocols\r\n" + r.rawHeaders.reduce((all, x, i) => all + x + (i % 2 ? "\r\n" : ": "), "") + "\r\n");
+    if (head.length) sock.write(head);
+    back.pipe(sock); sock.pipe(back);
+  });
+});
+if (door) await new Promise<void>(r => enter.listen(port + 2, "127.0.0.1", r));
+
+const real = await serve({ dir: home, port: inner, key, root, log: (s) => console.log(s), env: { HOME: home, SHARK_HOME: home, SHARK_DESKTOP_AUTO: "0" }, fake: { ...(door && { tunnel: { cloudflared: () => path.join(home, "stage-tunnel"), reach: async () => true, network: async () => undefined, addresses: () => [] } }), start, accounts, power, open: async args => { console.log("demo open " + args.length); }, command: async file => { if (file === "/usr/bin/open") console.log("demo talk.show"); return ""; } } });
 
 // ---------- 技能的假后台 ----------
 // 全在内存里维护，绝不碰用户真实主目录；规则和 hub/src/skills/skills.ts 对齐（软链接、via 继承、差异统一、挪走备份）。
@@ -852,6 +963,18 @@ const json = (s: http.ServerResponse, v: unknown, code = 200) => s.writeHead(cod
 const front = http.createServer((q, s) => {
   const l: Buffer[] = []; q.on("data", (c: Buffer) => l.push(c)).on("end", () => {
     const raw = Buffer.concat(l), name = q.url ?? "";
+    if (name.startsWith("/stage/screen")) {
+      const to = new URL(name, "http://x").searchParams.get("to") ?? "";
+      if (!Object.hasOwn(LOOKS, to)) return json(s, { error: "on, dark, locked, asleep" }, 400);
+      look(LOOKS[to]!);
+      return json(s, LOOKS[to]);
+    }
+    if (door && name.startsWith("/stage/door")) {
+      const to = new URL(name, "http://x").searchParams.get("to");
+      shut = to === "off";
+      if (to !== "on") for (const x of through) x.destroy();
+      return json(s, { shut });
+    }
     if (q.method === "POST" && name.startsWith("/api/skills.")) {
       try {
         const a = JSON.parse(raw.toString("utf8") || "{}") as Record<string, unknown>;
@@ -943,8 +1066,8 @@ front.on("upgrade", (q, sock, head) => wss.handleUpgrade(q, sock, head, (ws) => 
   }).on("close", () => ws.close()).on("error", () => ws.terminate());
 }));
 await new Promise<void>((r) => front.listen(port, "127.0.0.1", r));
-const h = { port, close: async () => { for (const c of sockets) c.terminate(); front.closeAllConnections(); await new Promise((r) => front.close(r)); await real.close(); } };
+const h = { port, close: async () => { for (const c of [...sockets]) c.terminate(); for (const x of through) x.destroy(); enter.closeAllConnections(); enter.close(); front.closeAllConnections(); await new Promise((r) => front.close(r)); await real.close(); } };
 console.log(`http://127.0.0.1:${h.port}/?demo#key=${key}\n${home}`);
 // 数据是编的，停下来就不留
-const quit = () => void h.close().then(() => { for (const d of [home, work]) fs.rmSync(d, { recursive: true, force: true }); process.exit(0); });
+const quit = () => void h.close().then(() => { if (!keep) for (const d of [home, work]) fs.rmSync(d, { recursive: true, force: true }); process.exit(0); });
 process.on("SIGINT", quit).on("SIGTERM", quit);

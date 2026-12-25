@@ -116,8 +116,11 @@ it("D7 超长/超深/NaN/负数/空串/控制字符/双向与零宽字符都被�
     { op: "talk.send", a: { ...base, to: "new", text: "x".repeat(100001) } },     // 超长
     { op: "talk.set", a: { id: "a", title: "ti\u0007tle" } },                     // 控制字符
     { op: "talk.set", a: { id: "a", title: "aaa", gone: "boom" } },               // 非法枚举
-    { op: "power.plan", a: { do: "wake", at: -1 } },                              // 负数时间
-    { op: "power.plan", a: { do: "wake", at: Number.NaN } },                      // NaN
+    { op: "power.unlock", a: { pass: "" } },                                      // 空密码
+    { op: "power.unlock", a: { pass: "a\nb" } },                                  // 换行会在锁屏里多按一下回车
+    { op: "tray.take", a: { id: "../../etc" , more: 1 } },                        // 多余字段
+    { op: "tray.add", a: { text: "x", path: "/etc/passwd" } },                    // 两样都带
+    { op: "clip.put", a: { text: "a\0b" } },                                      // 空字符
     { op: "desk.thread", a: { id: { deep: { deep: 1 } } } },                       // 非字符串 id
     { op: "wake", a: { macs: ["00:00:00:00:00:00"] } },                           // 全零 MAC 被拒
   ];

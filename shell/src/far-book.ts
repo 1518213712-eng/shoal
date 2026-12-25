@@ -23,10 +23,12 @@ function baseOf(value: unknown) {
 
 export function pairing(link: unknown) {
   // 网关用 16 字节的无填充 base64url 口令。换行可能来自复制时的折行。
-  const match = typeof link === "string" && link.trim().replace(/[\r\n]/g, "").match(/^(https?:\/\/[^/#]+)\/#([\w-]{22})$/i);
+  const text = typeof link === "string" ? link.trim().replace(/[\r\n]/g, "") : "";
+  // 只有地址的，局域网里要带端口：网关不在 80 上，少了端口多半是没抄全。
+  const match = text.match(/^(https?:\/\/[^/#]+)\/#([\w-]{22})$/i) ?? text.match(/^(https:\/\/[^/#]+|http:\/\/[^/#:]+:\d+)\/?$/i);
   const base = match && baseOf(match[1]);
-  if (!match || !base) throw new Error(t("请粘贴另一台 Mac 的完整配对链接"));
-  return { base, secret: match[2] };
+  if (!match || !base) throw new Error(t("请粘贴另一台 Mac 的配对链接，或者填它的地址"));
+  return { base, secret: match[2] as string | undefined };
 }
 
 export const page = "shoal-far://phone/index.html";

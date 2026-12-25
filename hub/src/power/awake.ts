@@ -1,4 +1,4 @@
-import { existsSync, writeFileSync, rmSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hire, plainEnv } from "../own";
 import { requireLive } from "./actions";
@@ -13,17 +13,23 @@ export const start: Hold = (bin, args, stopped) => {
   return () => { child.kill(); };
 };
 
-// 每个 hub 一份，启动和电源变化时传入最新读数。未知电源按电池处理。
+/** 低于这个电量就放开，留一点给用户回来时用。 */
+const LOW = 20;
+/** left 是电量百分比。没有的都是还不知道，按能用算：宁可多顶一会儿，也别在读到之前先睡过去。 */
+export interface Need { want: boolean; ac?: boolean; left?: number }
+
+/** 「随时连得上」：有理由时不让电脑自己睡，屏幕照样可以黑。每个后台一份。 */
 export class Awake {
   private readonly file: string;
   private release?: () => void;
-  private ac = false;
+  private need: Need = { want: false };
   private closed = false;
-  private enabled: boolean;
+  private enabled = true;
 
   constructor(home: string, private readonly hold: Hold = start) {
     this.file = join(home, "power-awake");
-    this.enabled = existsSync(this.file);
+    // 默认开，只有关掉才写。上一版是开了才建一个空文件，所以空的也算开。
+    try { this.enabled = readFileSync(this.file, "utf8").trim() !== "off"; } catch { /* 没写过就是开 */ }
   }
 
   get on() { return this.enabled; }
@@ -31,15 +37,20 @@ export class Awake {
 
   set(on: boolean) {
     if (typeof on !== "boolean" || this.closed) throw new TypeError("awake");
-    if (on) writeFileSync(this.file, "", { flag: "a", mode: 0o600 });
-    else rmSync(this.file, { force: true });
+    if (on) rmSync(this.file, { force: true });
+    else writeFileSync(this.file, "off", { mode: 0o600 });
     this.enabled = on;
-    this.power(this.ac);
+    this.apply();
   }
 
-  power(ac: boolean | undefined) {
-    this.ac = ac === true;
-    if (this.closed || !this.enabled || !this.ac) {
+  update(need: Need) {
+    this.need = need;
+    this.apply();
+  }
+
+  private apply() {
+    const { want, ac, left } = this.need;
+    if (this.closed || !this.enabled || !want || (ac !== true && left !== undefined && left < LOW)) {
       this.release?.();
       this.release = undefined;
     } else if (!this.release) {
@@ -52,6 +63,6 @@ export class Awake {
 
   close() {
     this.closed = true;
-    this.power(false);
+    this.apply();
   }
 }

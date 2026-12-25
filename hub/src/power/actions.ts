@@ -27,48 +27,37 @@ export const execute: Run = (bin, args) => {
 
 export type ActionOptions = {
   helper: string;
-  before: (what: PowerDo) => Promise<void>;
-  pressLock?: () => Promise<void>;
+  /** 要断线了，先告诉连着的设备。 */
+  before: () => Promise<void>;
+  light: () => Promise<boolean>;
+  lock: () => Promise<void>;
   run?: Run;
   wait?: (ms: number) => Promise<void>;
 };
 
-export async function perform(what: PowerDo, options: ActionOptions) {
-  let bin: string, args: string[], failure: string;
+export async function perform(what: PowerDo, o: ActionOptions) {
+  const run = o.run ?? execute;
+  const must = async (work: Promise<unknown>, failure: string) => {
+    try { await work; } catch { throw new PowerError(failure); }
+  };
   switch (what) {
+    case "light":
+      if (!await o.light().catch(() => false)) throw new PowerError(t("屏幕没有亮，请再试一次"));
+      return;
     case "lock":
-      bin = options.helper;
-      args = ["verify-lock"];
-      failure = t("未能确认锁屏，请在电脑上检查锁屏状态");
-      break;
+      return must((async () => {
+        if ((await run(o.helper, ["locked"])).trim() === "yes") return;
+        await o.lock();
+        await run(o.helper, ["verify-lock"]);
+      })(), t("未能确认锁屏，请在电脑上检查锁屏状态"));
     case "dark":
-    case "sleep":
-      bin = "/usr/bin/pmset";
-      args = [what === "dark" ? "displaysleepnow" : "sleepnow"];
-      failure = what === "dark" ? t("未能让屏幕熄灭") : t("未能让电脑睡眠");
-      break;
-    case "restart":
+      return must(run("/usr/bin/pmset", ["displaysleepnow"]), t("未能让屏幕熄灭"));
     case "off":
-      bin = "/usr/bin/osascript";
-      args = ["-e", what === "restart" ? 'tell application "System Events" to restart' : 'tell application "System Events" to shut down'];
-      failure = t("系统没有完成请求，请检查自动化权限或等待保存的窗口");
-      break;
+      await o.before();
+      await must(run("/usr/bin/osascript", ["-e", 'tell application "System Events" to shut down']), t("系统没有完成请求，请检查自动化权限或等待保存的窗口"));
+      // Apple 事件返回只代表请求已送达。若本会话还能回话，不能把它当作已经关机。
+      await (o.wait ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms))))(60_000);
+      throw new PowerError(t("电脑还在线，可能有应用在等你保存或取消了操作"));
     default: throw new TypeError("PowerDo");
-  }
-  await options.before(what);
-  const run = options.run ?? execute;
-  try {
-    if (what === "lock") {
-      if ((await run(bin, ["locked"])).trim() === "yes") return;
-      if (!options.pressLock) throw new PowerError(failure);
-      await options.pressLock();
-    }
-    await run(bin, args);
-  }
-  catch { throw new PowerError(failure); }
-  // Apple 事件返回只代表请求已送达。若本会话还能回话，不能把它当作已经关机。
-  if (what === "restart" || what === "off") {
-    await (options.wait ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms))))(60_000);
-    throw new PowerError(t("电脑还在线，可能有应用在等你保存或取消了操作"));
   }
 }

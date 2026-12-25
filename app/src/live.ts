@@ -18,6 +18,10 @@ export interface Shell {
   /** 剪贴板里的图先存成文件，再当附件带上。 */
   keepImage(bytes: ArrayBuffer, type: string): Promise<string>;
   open(url: string): void;
+  /** 把一个文件拖出去，拖到访达或别的应用里。老外壳没有。 */
+  drag?: (path: string) => void;
+  /** 弹系统的存储窗口，把中转站里的一个文件复制到用户选的地方。no 用户没存；gone 那份已经不在了。老外壳没有。 */
+  saveAs?: (path: string, name: string) => Promise<"ok" | "no" | "gone" | "fail">;
   /** 用户明确点击后，用系统默认浏览器打开网页或本地文件。 */
   openBrowser?: (target: string, projectRoot?: string) => Promise<"ok" | "gone" | "bad">;
   /** 打开、快速查看、在访达中显示一个文件。gone 没这个文件；shown 没有应用能开，改成在访达里指出来；held 是可执行文件，不替人打开。 */

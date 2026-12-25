@@ -2,7 +2,7 @@ import { nav } from "../home";
 import { type Talk, type Sub, type Mark, PROJECTS } from "../data";
 import { see, setPage } from "./pages";
 import { closePop, still, popOpen } from "../pop";
-import { $, $$ } from "../bits";
+import { $, $$, flip } from "../bits";
 import { openPop, opts, openPanel } from "./panels";
 import { MENUS, retitle } from "./menus";
 import { renameProject } from "./header";
@@ -78,6 +78,8 @@ document.addEventListener("click", (e) => {
   }
   const inPop = !!t.closest("#pop");
   if (!inPop) closePop();
+  const f = t.closest<HTMLElement>("[data-fold]");
+  if (f) return flip(f.dataset.fold!);
   const a = t.closest<HTMLElement>("[data-act]");
   if (a) {
     if (a.dataset.act !== "side" && a.dataset.act !== "old" && a.dataset.act !== "jobs") closeSideDrawer();
@@ -85,7 +87,8 @@ document.addEventListener("click", (e) => {
   } else if (!t.closest("#side")) closeSideDrawer();
 });
 addEventListener("keydown", (e) => {
-  if (document.querySelector(".reader[open]")) return;
+  // 阅读层、确认框开着时，按键都归它们自己
+  if (document.querySelector("dialog[open]")) return;
   const t = e.target as HTMLElement,
     text = $<HTMLTextAreaElement>("#text");
   if (e.key === "Escape" && !e.isComposing && popOpen()) {

@@ -35,7 +35,26 @@ final class FakeClock: Clock {
     func probe(_ answer: @escaping (Bool) -> Void) { probed += 1; answer(alive) }
     func close() { isOpen = false }
     func drop() { isOpen = false; onClose() }
+    /** 配对码那几步：先收承诺，亮出自己那一半，等人在电脑上输。 */
+    private var half: PairCode.Half?, promise = "", key: [UInt8]?
+    private(set) var code: String?
+    private func pair(_ f: JSON) {
+        if let no = mac.refuse { return onText(String(decoding: encode(["pair": 1, "no": no]), as: UTF8.self)) }
+        if let c = f["c"] as? String {
+            let mine = PairCode.Half()
+            half = mine; promise = c
+            return onText(String(decoding: encode(["pair": 1, "e": B64.encode(mine.e.publicKey), "n": B64.encode(mine.n)]), as: UTF8.self))
+        }
+        guard let mine = half, let e = (f["e"] as? String).flatMap(B64.decode), let n = (f["n"] as? String).flatMap(B64.decode), let made = PairCode.settle(.mac, mine, e: e, n: n) else { return XCTFail("配对") }
+        code = made.code; key = made.key
+    }
+    func type(_ typed: String?) {
+        guard isOpen, typed == code, code != nil else { return }
+        mac.psk = key
+        onText(#"{"pair":1,"ok":true}"#)
+    }
     func send(_ text: String) {
+        if let f = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? JSON, f["pair"] != nil { return pair(f) }
         guard let f = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? JSON, let h = try? JSONDecoder().decode(Hello.self, from: Data(text.utf8)) else { return }
         frame = f
         let id = f["d"] as? String
@@ -64,7 +83,9 @@ final class FakeClock: Clock {
     var psk: [UInt8]? = [UInt8](repeating: 9, count: 16), devices: [String: [UInt8]] = [:], reachable = true, wires: [FakeWire] = []
     /** 收到第一帧密文以后做什么。默认：记住的直接放行，扫码的等允许，带口令回来的直接放行。 */
     var token = "tok", water = "reef"
-    var asks: [JSON] = []
+    var asks: [JSON] = [], can: [String] = []
+    /** 不给配对码：off 没开门，busy 等的人太多。 */
+    var refuse: String?
     var wire: FakeWire { wires.last! }
     func dial(_ origin: String) -> Wire { let w = FakeWire(origin, self); wires.append(w); return w }
     func arrived(_ w: FakeWire, device: String?) {
@@ -73,6 +94,7 @@ final class FakeClock: Clock {
     func ok(_ w: FakeWire, keep: DeviceKey? = nil) {
         var m: JSON = ["t": "ok", "token": token, "mac": "Mac", "displays": [["id": "1", "name": "A", "w": 1440, "h": 900], ["id": "2", "name": "B", "w": 1920, "h": 1080]], "display": "1", "ice": [], "water": water]
         if let keep { m["keep"] = ["id": keep.id, "key": keep.key]; devices[keep.id] = keep.secret; psk = nil }
+        if !can.isEmpty { m["can"] = can }
         w.say(m)
         if !asks.isEmpty { w.say(["t": "asks", "list": asks]) }
     }

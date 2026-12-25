@@ -1,33 +1,68 @@
-#!/usr/bin/env node
-/**
- * 剪短片：node site/tools/film/build.mjs wide|tall zh|en          出成片、字幕和封面
- *         node site/tools/film/build.mjs wide zh --look 目录      只出每 0.8 秒一张的小样
- * 先用 shoot.mjs 拍好 desk-zh、desk-en、phone-zh、phone-en。只用本机的 Chrome、ffmpeg、python3（numpy）。
- */
-import { spawn, execFileSync } from "node:child_process"; import { createServer } from "node:http"; import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import { buildSync } from "esbuild"; import { WebSocket } from "ws";
-const ROOT = path.resolve(import.meta.dirname, "../../.."), [, , cut = "wide", lang = "zh", ...rest] = process.argv, look = rest[0] === "--look" ? rest[1] : "", FPS = 30, tall = cut === "tall", name = `${cut}-${lang}`, OUT = path.join(ROOT, "site/media/film"), tmp = fs.mkdtempSync(path.join(os.tmpdir(), "shoal-cut-"));
-const take = (k) => { const dir = path.join(process.env.SHOAL_TAKE || path.join(os.tmpdir(), "shoal-film"), `${k}-${lang}`), m = JSON.parse(fs.readFileSync(path.join(dir, "meta.json"), "utf8")); return { dir, ...m, frames: fs.readdirSync(dir).filter((f) => f.endsWith(".jpg")).map((f) => parseInt(f)).sort((a, b) => a - b) }; };
-const T = { desk: take("desk"), phone: take("phone") }, js = buildSync({ entryPoints: [path.join(import.meta.dirname, "cut.ts")], bundle: true, write: false, format: "iife", globalName: "CUT" }).outputFiles[0].text;
-const html = `<!doctype html><meta charset=utf-8><style>@font-face{font-family:Serif;src:url(/font/shoalserif-400.woff2);font-weight:400}@font-face{font-family:Serif;src:url(/font/shoalserif-600.woff2);font-weight:600}@font-face{font-family:Mono;src:url(/font/jetbrainsmono.woff2)}body{margin:0}</style><canvas></canvas><script>const FILM=${JSON.stringify({ tall, en: lang === "en", desk: T.desk, phone: T.phone })}</script><script>${js}</script>`;
-const server = createServer((q, s) => { const [, a, b] = q.url.split("/"); if (a === "") return s.writeHead(200, { "content-type": "text/html" }).end(html); const f = a === "font" ? path.join(ROOT, "app/fonts", path.basename(b)) : T[a] ? path.join(T[a].dir, `${String(parseInt(b)).padStart(6, "0")}.jpg`) : ""; fs.readFile(f, (e, d) => e ? s.writeHead(404).end() : s.writeHead(200).end(d)); }).listen(0, "127.0.0.1"); await new Promise((r) => server.once("listening", r));
-const kids = [], stop = (c) => { for (const k of kids) try { process.kill(-k.pid, "SIGKILL"); } catch {} fs.rmSync(tmp, { recursive: true, force: true }); process.exit(c); }; for (const k of ["unhandledRejection", "uncaughtException"]) process.on(k, (e) => { console.error(e); stop(1); }); process.on("SIGTERM", () => stop(1)); process.on("SIGINT", () => stop(1));
-async function page(n) {
-  const dir = path.join(tmp, `c${n}`); kids.push(spawn(process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", ["--headless=new", "--no-first-run", "--remote-debugging-port=0", `--user-data-dir=${dir}`, "about:blank"], { detached: true, stdio: "ignore" }));
-  let port; for (let i = 0; i < 100 && !port; i++) { try { port = fs.readFileSync(path.join(dir, "DevToolsActivePort"), "utf8").split("\n")[0]; } catch { await new Promise((r) => setTimeout(r, 100)); } }
-  const tab = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((x) => x.type === "page"), ws = new WebSocket(tab.webSocketDebuggerUrl, { maxPayload: 1e9 }), pend = new Map(); let id = 0; await new Promise((r) => ws.on("open", r)); ws.on("message", (m) => { const d = JSON.parse(m); pend.get(d.id)?.(d.result); pend.delete(d.id); });
-  const call = (method, params = {}) => new Promise((r) => { pend.set(++id, r); ws.send(JSON.stringify({ id, method, params })); }), ev = async (e) => { const r = await call("Runtime.evaluate", { expression: e, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); return r.result.value; };
-  await call("Page.enable"); await call("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` }); for (let i = 0; i < 100; i++) { if (await ev("typeof CUT!=='undefined'").catch(() => false)) break; await new Promise((r) => setTimeout(r, 100)); }
-  await ev("Promise.all(['400 40px Serif','600 40px Serif','700 12px Mono'].map(f=>document.fonts.load(f,'群S'))).then(()=>1)");
-  return { ev, shot: async (t, q = 0.95) => Buffer.from((await ev(`CUT.frame(${t}).then(()=>document.querySelector('canvas').toDataURL('image/jpeg',${q}))`)).slice(23), "base64") };
+// 出短片。在仓库根目录：node site/tools/film/build.mjs [wide|tall] [zh|en] [--proof] [--frames 448,500-520] [--encode]
+//   不写版式和语言就四支都出。--proof 只出半尺寸的检查图和拼图；--frames 只画这几帧（全尺寸）；--encode 不重画，只重新压。
+// 先要有素材：shoot.mjs（Mac 和手机网页）、app-take.sh（真 App）、score.py（声音）。
+import { execFileSync, spawn } from "node:child_process"; import { createServer } from "node:http"; import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import { once } from "node:events";
+import { buildSync } from "esbuild"; import { CdpClient, evalIn, launchChrome } from "../../../phone/test/chrome.mjs"; import { minuteAt } from "./shoot.mjs";
+process.chdir(path.resolve(import.meta.dirname, "../../.."));
+const OUT = "site/media/film", WORK = "dist/film", TAKE = "dist/take", film = JSON.parse(fs.readFileSync("site/tools/score/cues.json")).film;
+const argv = process.argv.slice(2), proof = argv.includes("--proof"), only = argv.includes("--frames") ? argv[argv.indexOf("--frames") + 1] : "", encodeOnly = argv.includes("--encode");
+const want = argv.filter((a, i) => !a.startsWith("--") && argv[i - 1] !== "--frames");
+for (const d of [OUT, WORK]) fs.mkdirSync(d, { recursive: true });
+/** 每半小节一格：落在拍点后面一点，切过去的画面已经站稳。 */
+export const samples = film.bars.flatMap(({ start }) => [start + 9, start + 37]);
+const list = proof ? [...samples, ...(argv.includes('--more') ? [2, 20, 116, 140, 155, 168, 171, 300, 330, 359, 387, 415, 440, 500, 520, 532, 536, 548, 560, 590, 605, 612, 616, 619, 632, 640, 646, 672, 700, 728, 735, 742, 748, 756, 770, 799, 811, 834, 840, 860, 896, 899, 910, 953, 975, 980, 1000, 1009, 1030, 1064, 1066, 1120, 1179] : [])] : only ? only.split(",").flatMap(x => { const [a, b = a] = x.split("-").map(Number); return Array.from({ length: b - a + 1 }, (_, i) => a + i); }) : Array.from({ length: film.frames }, (_, i) => i);
+const TYPES = { ".js": "text/javascript", ".jpg": "image/jpeg", ".woff2": "font/woff2" };
+
+async function draw(cast, name) {
+  const [layout, lang] = name.split("-"), dir = path.join(WORK, name), live = path.join(TAKE, "live", lang), app = path.join(TAKE, `app-${lang}`); fs.mkdirSync(dir, { recursive: true });
+  const takes = Object.fromEntries(fs.readdirSync(live).filter(d => fs.existsSync(path.join(live, d, "meta.json"))).map(d => [d, JSON.parse(fs.readFileSync(path.join(live, d, "meta.json")))]));
+  const count = Object.fromEntries([1, 2, 3, 4].map(k => [k, fs.readdirSync(path.join(app, `${k}`)).filter(f => f.endsWith(".jpg")).length]));
+  const cfg = { tall: layout === "tall", en: lang === "en", scale: proof ? .5 : 1, takes, app: count, cues: film.cues, frames: film.frames };
+  const js = buildSync({ entryPoints: [path.join(import.meta.dirname, "cut.ts")], bundle: true, write: false, loader: { ".png": "dataurl", ".svg": "dataurl", ".webp": "dataurl" }, globalName: "CUT", logLevel: "warning",
+    define: { CFG: JSON.stringify(cfg), MINUTES: JSON.stringify(Array.from({ length: 168 }, (_, i) => minuteAt(784 + i))) } }).outputFiles[0].text;
+  const face = (w, n) => `@font-face{font-family:Shoal;font-weight:${w};src:local("AlibabaPuHuiTi_3_${n.replace(" ", "_")}"),local("Alibaba PuHuiTi 3 ${n}")}`;
+  const html = `<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,"><style>${face(800, "95 ExtraBold")}${face(500, "65 Medium")}@font-face{font-family:Mono;font-weight:100 800;src:url(/mono.woff2)}</style><script src="/cut.js"></script>`;
+  const files = u => u === "/mono.woff2" ? "app/fonts/jetbrainsmono.woff2" : u.startsWith("/take/") ? path.join(live, u.slice(6)) : u.startsWith("/app/") ? u.slice(1).replace(/^app\/(\d)\/(\d+)\.jpg$/, (_, k, n) => path.join(app, k, `${n.padStart(5, "0")}.jpg`)) : "";
+  const server = createServer((q, r) => {
+    if (q.method === "POST") { const n = q.url.split("/")[2]; q.pipe(fs.createWriteStream(path.join(dir, `${proof ? "p" : "f"}${n}.jpg`))).on("finish", () => r.end()); return; }
+    if (q.url === "/") return r.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html);
+    if (q.url === "/cut.js") return r.writeHead(200, { "content-type": "text/javascript; charset=utf-8" }).end(js);
+    const f = files(q.url); if (!f || !fs.existsSync(f)) return r.writeHead(404).end(); r.writeHead(200, { "content-type": TYPES[path.extname(f)] }); fs.createReadStream(f).pipe(r);
+  }).listen(0, "127.0.0.1"); await once(server, "listening");
+  const pages = [], url = `http://127.0.0.1:${server.address().port}/`, t0 = Date.now(); let done = 0, next = 0, captions;
+  const tabs = Math.min(proof ? 2 : 3, list.length), size = proof || only ? 1 : 28;
+  await Promise.all(Array.from({ length: tabs }, async () => {
+    const p = await cast(url); pages.push(p); captions ??= await p.js("CUT.captions");
+    for (let k; (k = next++) * size < list.length;) for (const f of list.slice(k * size, k * size + size)) { await p.js(`CUT.draw(${f})`); if (++done % 112 === 0) console.log(name, `${done}/${list.length}`, Math.round((Date.now() - t0) / 1000) + " 秒"); }
+  }));
+  if (!proof && !only) {
+    await pages[0].js("CUT.draw(238)"); for (let q = 90; q > 30; q -= 5) { const b = Buffer.from((await pages[0].js(`CUT.poster(${q})`)).split(",")[1], "base64"); if (b.length < 240000) { fs.writeFileSync(path.join(dir, "poster.webp"), b); break; } }
+    const clock = f => new Date(Math.round(f * 1000 / 30)).toISOString().slice(11, 23);
+    fs.writeFileSync(path.join(dir, "film.vtt"), "WEBVTT\n\n" + captions.map(([a, b, c]) => `${clock(a)} --> ${clock(b)}\n${c}\n`).join("\n"));
+  }
+  for (const p of pages) await p.close(); server.closeAllConnections(); server.close(); console.log(name, "画完", list.length, "帧", Math.round((Date.now() - t0) / 1000), "秒");
 }
-if (look) {
-  fs.mkdirSync(look, { recursive: true }); const ps = await Promise.all([page(0), page(1), page(2)]), all = Array.from({ length: 57 }, (_, i) => i); await Promise.all(ps.map(async (p, n) => { for (const i of all.filter((x) => x % 3 === n)) fs.writeFileSync(path.join(look, `${name}-${String(i).padStart(2, "0")}.jpg`), await p.shot(i * 0.8 + 0.4, 0.9)); })); stop(0);
+const run = (cmd, args) => new Promise((ok, no) => spawn(cmd, args, { stdio: ["ignore", "inherit", "inherit"] }).on("exit", c => c ? no(Error(`${cmd} ${c}`)) : ok()));
+async function encode(name) {
+  const dir = path.join(WORK, name), log = path.join(dir, "x264"), src = ["-hide_banner", "-loglevel", "error", "-y", "-framerate", "30", "-i", `${dir}/f%d.jpg`];
+  // 声音 192k 大约 1 MB，剩下的都给画面。压成 AAC 峰值会冒 0.6 dB，先让出一点，成片才不过 -1
+  const video = rate => ["-vf", "scale=in_range=pc:out_range=tv:out_color_matrix=bt709,format=yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-c:v", "libx264", "-threads", "4", "-preset", "slower", "-aq-mode", "3", "-b:v", rate, "-maxrate", "6M", "-bufsize", "9M", "-passlogfile", log];
+  for (let rate = 1730; ; rate -= 40) {
+    await run("ffmpeg", [...src, ...video(`${rate}k`), "-pass", "1", "-an", "-f", "null", "/dev/null"]);
+    await run("ffmpeg", [...src, "-i", "dist/score/film-mix.wav", ...video(`${rate}k`), "-pass", "2", "-af", "volume=-0.2dB", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", `${dir}/film.mp4`]);
+    const bytes = fs.statSync(`${dir}/film.mp4`).size; console.log(name, rate + "k", bytes, "字节"); if (bytes <= 10_000_000) break;
+  }
+  for (const [a, b] of [["film.mp4", ".mp4"], ["film.vtt", ".vtt"], ["poster.webp", "-poster.webp"]]) fs.copyFileSync(path.join(dir, a), path.join(OUT, name + b));
 }
-const first = await page(0), total = Math.round((await first.ev("CUT.SECONDS")) * FPS), WORK = 3, size = Math.ceil(total / WORK), parts = []; const pages = [first, ...(await Promise.all([page(1), page(2)]))];
-await Promise.all(pages.map(async (p, n) => { const f = path.join(tmp, `p${n}.mp4`); parts[n] = f; const ff = spawn("ffmpeg", ["-y", "-v", "error", "-f", "image2pipe", "-c:v", "mjpeg", "-framerate", String(FPS), "-i", "-", "-vf", "scale=in_range=pc:out_range=tv:out_color_matrix=bt709,format=yuv420p", "-c:v", "libx264", "-preset", "slow", "-crf", "23", "-profile:v", "high", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", f], { stdio: ["pipe", "inherit", "inherit"] }), done = new Promise((r, x) => ff.on("exit", (c) => c ? x(new Error("ffmpeg " + c)) : r())); for (let i = n * size; i < Math.min(total, (n + 1) * size); i++) { if (!ff.stdin.write(await p.shot(i / FPS))) await new Promise((r) => ff.stdin.once("drain", r)); } ff.stdin.end(); await done; }));
-fs.mkdirSync(OUT, { recursive: true }); fs.writeFileSync(path.join(tmp, "list"), parts.map((f) => `file '${f}'`).join("\n")); const wav = path.join(tmp, "m.wav"), mp4 = path.join(OUT, `${name}.mp4`);
-execFileSync("python3", [path.join(import.meta.dirname, "music.py"), wav, String(total / FPS)]);
-execFileSync("ffmpeg", ["-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", path.join(tmp, "list"), "-i", wav, "-c:v", "copy", "-af", "loudnorm=I=-16:TP=-2:LRA=11", "-ar", "48000", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-shortest", mp4]);
-fs.writeFileSync(path.join(tmp, "p.jpg"), await first.shot(5.0, 0.97)); execFileSync("python3", ["-c", "import sys;from PIL import Image;Image.open(sys.argv[1]).save(sys.argv[2],quality=84)", path.join(tmp, "p.jpg"), path.join(OUT, `${name}-poster.webp`)]);
-const clock = (s) => new Date(s * 1000).toISOString().slice(11, 23), B = 0.8, zh = lang === "zh", cues = [[2, 7, "夜里，你说了一句话。", "One night, you said one sentence."], [8, 13, "（输入框里写着：把首页改成能看七天的天气卡片）", "(Typed: Make the home page show a seven-day forecast)"], [16, 21, "它们分头去做。", "They split up."], [22, 30, "（总控把活派给 Codex、Antigravity、Claude 和 Grok，几家同时在忙）", "(The lead hands work to Codex, Antigravity, Claude and Grok, all at once)"], [31, 38, "要动手的时候，它停下来，等你点头。", "Before it acts, it stops and waits for your nod."], [39.4, 43.6, "你不在电脑前，也行。", "Even when you are away."], [44.2, 48.4, "天亮时，它们都回来了。", "By dawn, they were all back."], [48.6, 52, "（结果：首页能看七天，测试也跑过了）", "(Result: the home page shows seven days, and the tests have run)"], [53, 57, "群游。一句话，大家分头做。", "Shoal. One sentence, many hands."]];
-fs.writeFileSync(path.join(OUT, `${name}.vtt`), "WEBVTT\n\n" + cues.map(([a, b, z, e]) => `${clock(a * B)} --> ${clock(b * B)}\n${zh ? z : e}\n`).join("\n")); console.log(name, total, "帧", (fs.statSync(mp4).size / 1e6).toFixed(1), "MB"); stop(0);
+if (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename) {
+  const names = ["wide-zh", "tall-zh", "wide-en", "tall-en"].filter(n => want.every(a => n.split("-").includes(a)));
+  if (!encodeOnly) {
+    const user = fs.mkdtempSync(path.join(os.tmpdir(), "shoal-film-")), c = await launchChrome(user, ["--disable-background-networking", "--force-color-profile=srgb", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling"]), cdp = new CdpClient(c.wsUrl); await cdp.connect();
+    try {
+      const cast = async url => { const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank", newWindow: true }), { sessionId: s } = await cdp.send("Target.attachToTarget", { targetId, flatten: true }), js = e => evalIn(cdp, s, e); await cdp.send("Page.enable", {}, s); await cdp.send("Runtime.enable", {}, s); await cdp.send("Page.navigate", { url }, s); for (let i = 0; i < 200 && !(await js("typeof CUT!=='undefined'").catch(() => false)); i++) await new Promise(f => setTimeout(f, 50)); await js("CUT.init()"); return { js, close: () => cdp.send("Target.closeTarget", { targetId }) }; };
+      for (const n of names) await draw(cast, n);
+    } finally { cdp.close(); c.proc.kill("SIGKILL"); await new Promise(f => setTimeout(f, 200)); fs.rmSync(user, { recursive: true, force: true, maxRetries: 5 }); }
+  }
+  for (const n of names) { if (!proof && !only) await encode(n); if (!only) execFileSync("python3", [path.join(import.meta.dirname, "sheet.py"), n, proof ? "p" : "f", samples.join(",")]); }
+  process.exit(0);
+}

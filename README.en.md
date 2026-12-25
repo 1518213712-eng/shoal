@@ -1,15 +1,15 @@
 # Shoal 群游
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/media/shots/hero-en-black.webp">
+  <img src="site/media/shots/hero-en-white.webp" alt="Shoal on a Mac, where the lead is splitting a task across several AIs, next to the iPhone app listing the same chat and its jobs" width="100%">
+</picture>
+
 **Talk to one lead. Several AIs swim off with the work and come back when it's done. Away from your desk, carry on from your phone.**
 
 Shoal is an open-source macOS app. You describe the outcome you want. The lead splits the work, hands the pieces to AIs you already use, such as Claude, Codex, Antigravity and Grok, and checks what comes back before passing it to you. In the water on the right of the window, each text-drawn shark is one of them, so you can see who is working on what and how far along they are.
 
 [Website](https://1518213712-eng.github.io/shoal/) · [中文](README.md) · [Design notes (Chinese)](docs/design.md)
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/media/shots/team-en-black.webp">
-  <img src="site/media/shots/team-en-white.webp" alt="The lead splits a task between several AIs, each shown as a shark on the right" width="100%">
-</picture>
 
 ## Why
 
@@ -25,18 +25,51 @@ Shoal takes that part over. You give the lead a goal. It picks agents from the r
 - **Quotas in one place.** Remaining subscription limits, reset times and API balances are listed together wherever they can be read.
 - **Out of quota? It waits, then carries on.** Work that stopped halfway resumes by itself once the quota resets. If you would rather not wait, hand it to another provider.
 - **Earlier chats, continued.** Sync local conversations from supported CLIs and desktop apps and pick them up inside a project.
-- **All of Shoal on your phone.** Scan a code, then use a phone browser or the iPhone app to read chats, start work and answer requests. The phone doubles as a trackpad and keyboard, shows windows in portrait, and passes files and the clipboard both ways.
-- **Power from anywhere.** Lock, dim, sleep, restart or shut down the Mac from your phone, or wake it when it is asleep. Set a time for it to start, or let it wake by itself when a quota resets and carry on.
-- **Mac to Mac.** Follow another Mac's work and operate its screen, with everything the phone can do.
-- **It comes to you.** Get a reminder on your phone when something needs your approval, finishes or stops.
+- **All of Shoal on your phone.** Read chats, start work and answer requests from a phone browser or the iPhone app. The phone also works as a trackpad and keyboard for the Mac's screen.
+- **Pair with a QR code or six digits.** The phone shows a 6-digit code. Type it into Connect on the Mac and you're in.
+- **Dark or locked, still within reach.** Turn the display on and unlock the Mac from your phone. The Mac stays awake with its screen locked or off: always on power, and on battery while it has 20% or more.
+- **Lose the picture, keep the connection.** If the screen feed drops, chats, approvals and file transfers carry on while it recovers. Leave Shoal on your phone and come back to the page you were on.
+- **Shelf.** Drop in files, photos or text, and any device connected to that Mac can pick them up. Items are cleared after 7 days.
+- **Clipboards that match.** Copy on one device, paste on the other. Two connected Macs stay in step all the time, and the iPhone app does while it is open. In a phone browser, use the paste box in Shelf.
+- **It comes to you.** The iPhone app notifies you when something needs your approval, finishes or stops. The web version can too, once you have set up a fixed address and added it to your Home Screen.
+- **Home Screen widget.** See how many jobs are running and how many are waiting for you, and start a new chat in one tap.
+- **Mac to Mac.** Follow another Mac's work and operate its screen, with Shelf and the clipboard included.
+
+One request, several agents at work. You set the roster, and agents ask before acting.
 
 <p align="center">
-  <picture><source media="(prefers-color-scheme: dark)" srcset="site/media/shots/table-en-black.webp"><img src="site/media/shots/table-en-white.webp" alt="The roster: first choices and backups for each type of task" width="49%"></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="site/media/shots/ask-en-black.webp"><img src="site/media/shots/ask-en-white.webp" alt="An agent asks to run a command and waits for a decision" width="49%"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="site/media/shots/team-en-black.webp"><img src="site/media/shots/team-en-white.webp" alt="Chat page: the lead splits a task across several AIs, and each shark on the right is an agent" width="100%"></picture>
 </p>
+
 <p align="center">
-  <picture><source media="(prefers-color-scheme: dark)" srcset="site/media/shots/quota-en-black.webp"><img src="site/media/shots/quota-en-white.webp" alt="Remaining quota and reset times for each subscription" width="75%"></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="site/media/shots/phone-en-black.webp"><img src="site/media/shots/phone-en-white.webp" alt="The phone page showing the Mac's screen and a pending request" width="21.6%"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="site/media/shots/table-en-black.webp"><img src="site/media/shots/table-en-white.webp" alt="Roster: first choices and backups for each kind of task" width="380" vspace="6"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="site/media/shots/ask-en-black.webp"><img src="site/media/shots/ask-en-white.webp" alt="Approval: an agent asks to run a command and waits for you" width="380" vspace="6"></picture>
+</p>
+
+The iPhone app, its Home Screen widgets, and the trackpad in a phone browser.
+
+<p align="center">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="site/media/shots/iphone-en-black.webp"><img src="site/media/shots/iphone-en-white.webp" alt="iPhone app: projects, chats, progress for each job and quota" width="250" vspace="6"></picture>
+  <img src="site/src/app-shots/widget-en.webp" alt="Widgets on the iPhone Home Screen: how many jobs are running and waiting for you" width="250" vspace="6">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="site/media/shots/phone-en-black.webp"><img src="site/media/shots/phone-en-white.webp" alt="Phone web page: the Mac screen above, a trackpad below" width="250" vspace="6"></picture>
+</p>
+
+Shelf: photos, files and text from your phone and your Mac in one place.
+
+<p align="center">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="site/media/shots/shelf-en-black.webp"><img src="site/media/shots/shelf-en-white.webp" alt="The Shelf page on the Mac, with each item marked as from the iPhone or this Mac" width="100%"></picture>
+</p>
+
+Pairing: scan the code, or type the 6 digits shown on your phone.
+
+<p align="center">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="site/media/shots/connect-en-black.webp"><img src="site/media/shots/connect-en-white.webp" alt="Connect page: the six pairing-code boxes and a QR code" width="100%"></picture>
+</p>
+
+Quota: what is left with each provider and when it resets.
+
+<p align="center">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="site/media/shots/quota-en-black.webp"><img src="site/media/shots/quota-en-white.webp" alt="Quota page: remaining quota and reset times for each subscription" width="100%"></picture>
 </p>
 
 ## Supported services
@@ -57,19 +90,32 @@ You need an account that can lead: a Claude Code, Codex, Antigravity or Grok sub
 
 ### Download
 
-1. Get the `.dmg` from [Releases](https://github.com/1518213712-eng/shoal/releases/latest). It needs an Apple silicon Mac with macOS 13 or later.
+[Releases](https://github.com/1518213712-eng/shoal/releases/latest) has one installer for the Mac and one for the iPhone.
+
+**Mac: `Shoal-0.3.0-arm64.dmg`**
+
+1. You need an Apple silicon Mac with macOS 13 or later.
 2. Open it and drag 群游 (Shoal) into Applications.
 3. The app is not notarized by Apple, so macOS blocks it the first time. Double-click it once, close the message, then go to System Settings › Privacy & Security, scroll down and click Open Anyway.
 
 If you would rather not run an app that isn't notarized, build it yourself.
 
-> The 0.2.0 installers are still being tried on real devices. Releases currently has 0.1.0, without the iPhone app, resuming after a quota reset, power controls or Mac to Mac. To use those now, build from source.
+**iPhone: `Shoal-0.3.0-unsigned.ipa`**
+
+1. You need iOS 26 or later. If the browser is enough for you, there is nothing to install.
+2. The package is unsigned and won't install as it is. Sign it with your own signing tool first.
+3. If signing fails, use `Shoal-0.3.0-no-widget-unsigned.ipa`. The only thing it leaves out is the Home Screen widget.
+
+You can also build the app with Xcode from [ios](ios/README.md). It is not on the App Store.
 
 ### On your phone
 
-1. On the Mac, open Connect and pick how to connect (Same Wi-Fi when you're at home). Then create a QR code and scan it with your phone.
-2. The browser is enough, with nothing to install. Each pairing has to be allowed on the Mac.
-3. If you prefer an app, Releases has an unsigned `.ipa`. It needs iOS 26 or later and your own signing tool. You can also build it with Xcode from [ios](ios/README.md). It is not on the App Store.
+1. On the Mac, open Connect and grant Screen Recording and Accessibility when asked.
+2. Pick how to connect (Same Wi-Fi when you're at home), create a QR code and scan it with your phone.
+3. Allow the phone on the Mac. With the app, choose Allow and remember so it can connect directly next time.
+4. If scanning is awkward, tap Connect with a code in the app, pick a nearby Mac or enter its address, then type the six digits from your phone into Connect on the Mac. Typing the code counts as allowing it.
+
+To pair by code over the same Wi-Fi, the Mac must already remember at least one device, so scan the first time. If you have set up a fixed address on your own domain, such as `shark.example.com`, the code works from the start, and opening that address in a phone browser shows six digits too.
 
 ### Build from source
 
@@ -97,6 +143,7 @@ If you built from source and want to install it as an app, package it once. Draw
 ```sh
 python3 -m pip install pillow
 npm run pack        # writes dist/群游.app and replaces an older copy there
+bash tools/swap.sh  # puts it into Applications, keeping the old app and a copy of your data
 ```
 
 ## How it works
@@ -114,7 +161,7 @@ flowchart TB
 
 The hub manages projects, conversations and assignments. Every AI works through a CLI that you installed and signed in to yourself. For API connections, the CLI sends its requests through a relay on your Mac. Phones connect through a separate gateway.
 
-The design notes are in Chinese: [scheduling and approvals](docs/design.md), [accounts and quotas](docs/accounts.md), [remote control](docs/remote.md), [power and wake](docs/power.md).
+The design notes are in Chinese: [scheduling and approvals](docs/design.md), [accounts and quotas](docs/accounts.md), [remote control](docs/remote.md), [display and unlock](docs/power.md), [Shelf and clipboard](docs/tray.md).
 
 ## Privacy and security
 
@@ -137,19 +184,27 @@ Two actions change files that belong to other tools, and only when you trigger t
 
 **Approvals have limits.** Shoal can only hold back requests that a CLI raises. Some edits and commands may run without a prompt. Commit or back up a folder before handing it to an AI.
 
-**Remote control hands this Mac to the other device.** That goes for a phone and for another Mac. It needs the Screen Recording and Accessibility permissions. On the same Wi-Fi the page loads over HTTP while screen and input are encrypted separately, so pair only on networks you trust. Away from home, traffic goes through Cloudflare Tunnel and needs `cloudflared`. Setting up a direct connection contacts STUN servers run by Cloudflare and Xiaomi. A device you chose to remember can reconnect at any time, so remove the ones you no longer use. On the same Wi-Fi they find this Mac again through Bonjour, which advertises a random identifier instead of its name.
+**Remote control hands this Mac to the other device.** That goes for a phone and for another Mac. It needs the Screen Recording and Accessibility permissions. On the same Wi-Fi the page loads over HTTP while screen and input are encrypted separately, so pair only on networks you trust. Away from home, traffic goes through Cloudflare Tunnel and needs `cloudflared`, which you can install from Connect. Setting up a direct connection contacts STUN servers run by Cloudflare and Xiaomi. A device you chose to remember can reconnect at any time, so remove the ones you no longer use. On the same Wi-Fi they find this Mac again through Bonjour, which advertises a random identifier instead of its name.
 
-**Power control needs your permission on the Mac first.** Restart and shut down work only after you allow them once on that Mac. Scheduled starts need a small helper and an administrator password, and you can remove the helper from Connect.
+**Unlocking uses your Mac login password.** It travels to the Mac over the encrypted connection, is used once in memory, and is never saved to disk or logged there. In the iPhone app you can choose Remember with Face ID, which keeps it in that phone's keychain and asks for your face each time. Five wrong attempts in a row mean a 10-minute wait.
 
-**Reminders leave out conversation text by default.** Web push is encrypted on the Mac before it is sent. With Bark, the default message says only that something is waiting for you.
+**Shutting down has to be allowed once on the Mac.** Until then, a phone can't do it.
+
+**Shelf and the clipboard.** Shelf items are stored in this Mac's data folder, readable only by your user account. Shoal reads the contents of the clipboard only while a device is connected, and skips anything a password manager marks as confidential. You can turn syncing off on the Tray page on the Mac.
+
+**Notifications leave out the conversation itself.** They carry the chat's title and a short status, such as “One item needs your approval”. In the app they arrive over its own connection to the Mac. For the web version they are encrypted on the Mac, then delivered by the browser vendor's push service.
 
 Follow each provider's terms when you use a subscription. If you find a security problem, please [report it privately](https://github.com/1518213712-eng/shoal/security/advisories/new) instead of opening a public issue.
 
 ## Known limits
 
 - macOS only. The installer is for Apple silicon and is not notarized by Apple. You may need to grant Screen Recording and Accessibility again after each update.
-- A Mac that is fully shut down cannot be woken over the network. A sleeping one is woken by another Mac running Shoal on the same local network. Ethernet is more dependable, and Wi-Fi alone may not work. With FileVault on, someone has to enter the password at the Mac after a restart.
-- The iPhone app has been tested only in the simulator. Waking, scheduling and Mac-to-Mac have not been tried on enough real devices yet.
+- A Mac that is fully shut down can't be reached until someone presses the power button. Closing the lid puts it to sleep. From there, another Mac running Shoal on the same local network can try to wake it, but that doesn't always work.
+- The Mac stays awake only while Always reachable is on (it is by default) and there is a reason to: a device is connected, Shoal is waiting for a remembered device, or work is unfinished.
+- Unlocking, the Home Screen widget and background notifications in the app have not been tried on enough real devices yet. The same goes for Mac to Mac.
+- With notifications on, the app uses a little more battery. If you swipe it away or turn the phone off, they stop until you open it again.
+- iOS doesn't let apps touch the clipboard in the background, so it syncs only while Shoal is open. Only text and images are synced.
+- After re-signing, the widget may not be able to read the app's data. In that case it shows only its buttons.
 - Some quota readings rely on interfaces or pages that providers have not formally published, and may stop working when those change.
 - The code still carries the earlier names `shark-pool` and 鲨鱼池.
 

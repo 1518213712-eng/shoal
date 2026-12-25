@@ -18,7 +18,7 @@ class Camera(BaseHTTPRequestHandler):
         if not re.fullmatch("[a-z-]+",name):
             self.send_error(400)
             return
-        if "--round4" in sys.argv and name.startswith(("windows-", "asks-", "menu-")):
+        if "--round4" in sys.argv and name.startswith(("asks-", "menu-")):
             time.sleep(1.5)
         if "--four" not in sys.argv or name.split("-")[0] in ["live","sidebar","menu","asks","touch"]:
             sim("io","screenshot","--type=png",str(folder/(name+".png")))
@@ -38,10 +38,9 @@ with HTTPServer(("127.0.0.1",0),Camera) as server:
     try:
         args=["-"+mode] if mode in ["calm","solid","waters","round1","compare"] else []
         if mode.endswith("four"): args=["-four"]
-        if "--windows" in sys.argv: args=["-four","-windowsOnly"]
         en=mode.startswith("en")
         sim("launch",app,"-demo","home","-gallery",str(server.server_port),"-AppleLanguages","(en)" if en else "(zh-Hans)","-AppleLocale","en_US" if en else "zh_CN",*args)
-        while len(seen)<(3 if "--windows" in sys.argv else 9 if mode.endswith("four") else 18 if mode=="compare" else 38 if mode=="waters" else 14 if mode=="round1" else 13):
+        while len(seen)<(9 if mode.endswith("four") else 18 if mode=="compare" else 38 if mode=="waters" else 14 if mode=="round1" else 13):
             before=len(seen)
             server.handle_request()
             if before==len(seen): raise RuntimeError(f"截图信号超时 {before}")

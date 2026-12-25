@@ -39,7 +39,6 @@ private var keys: [CGKeyCode] = []
 /// 大写锁定以电脑眼下的为准；远程按过以后，到松手断开之前以远程的为准。
 private var remoteCaps: Bool?
 private var caps: Bool { remoteCaps ?? (!dry && CGEventSource.flagsState(.combinedSessionState).contains(.maskAlphaShift)) }
-private var simulatedSleep = CommandLine.arguments.contains("--asleep")
 private let padKeys = Set(rawCodes.compactMap { name, code in name.hasPrefix("Numpad") || name == "NumLock" ? code : nil })
 private var simulatedTime = 0.0
 private var lastInput = 0.0
@@ -86,11 +85,9 @@ func rawKey(_ msg: Message) {
           let down = msg["down"] as? Bool else { return }
     let again = msg["again"] as? Bool == true
     if down {
-        guard dry || AXIsProcessTrusted(), keys.contains(key) == again else { return }
-        if dry ? simulatedSleep : CGDisplayIsAsleep(display) != 0 {
-            handle(["k":"wake"])
-            simulatedSleep = false
-        }
+        // 黑着时这一下只点亮。没记进 keys，它的抬起自然也没有下文。
+        if !unlocking && dark() { return touch() }
+        guard dry || AXIsProcessTrusted(), !unlocking, keys.contains(key) == again else { return }
         if !again {
             keys.append(key)
             if key == 57 { remoteCaps = !caps }

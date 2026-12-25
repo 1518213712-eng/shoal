@@ -226,6 +226,8 @@
   scrollbar-width: none;
   padding: 6px 0 18px;
   border-bottom: 1px solid var(--line);
+  /* 右边淡出去，看得出还能往右滑；底下那条线不跟着淡 */
+  mask: linear-gradient(90deg, #000 calc(100% - 44px), transparent), linear-gradient(#000, #000) 0 100% / 100% 1px no-repeat;
 }
 
 #quota .q-rail::-webkit-scrollbar {
@@ -238,6 +240,7 @@
   align-items: center;
   gap: 2px;
   min-width: 100%;
+  padding-right: 40px;
 }
 
 #quota .q-glide {

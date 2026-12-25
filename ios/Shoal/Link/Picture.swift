@@ -12,12 +12,9 @@ import WebRTC
     private(set) var visible = false
     /** 看着的是垫着的旧画面：这时不许操作，免得对着旧图点下去。 */
     private(set) var held = false
-    /** 等太久就撤，别让人对着一张不动的图发呆。 */
-    static let holdFor = 4000.0
 
     @ObservationIgnored let view = PictureView()
     @ObservationIgnored private let clock: Clock
-    @ObservationIgnored private var timer: Ticket?
     @ObservationIgnored private var queue: FrameQueue<[UInt8]>!
     @ObservationIgnored var relayDisplayed: () -> Void = {}
     @ObservationIgnored private var pendingVideo: CGSize?
@@ -54,7 +51,7 @@ import WebRTC
     func previewLast() {
         if preferred == .direct, let buffer = view.video.lastFrame {
             let image = CIImage(cvPixelBuffer:buffer)
-            let small = image.transformed(by:CGAffineTransform(scaleX:480/image.extent.width,y:480/image.extent.width))
+            let small = image.transformed(by:CGAffineTransform(scaleX:960/image.extent.width,y:960/image.extent.width))
             preview = CIContext().createCGImage(small,from:small.extent)
         } else if let still = view.stillFrame { preview = still }
     }
@@ -94,26 +91,29 @@ import WebRTC
         if size.width > 0 { sized(size) }
     }
     private func fresh() {
-        timer?.cancel()
         if held { held = false }
         if !visible { visible = true }
     }
-    private func hold() {
+    func hold() {
         guard visible else { return }
+        // 多久都留着，压暗、不许操作：回来看到的还是离开前的样子
         held = true
-        timer?.cancel()
-        // 超时只撤旧图，不能拆掉这期间新接上的轨道或取消新图解码。
-        timer = clock.after(Self.holdFor) { [weak self] in
-            self?.held = false
-            self?.visible = false
-            self?.view.wipe()
-        }
     }
-    /** 后台里不计时，回来再等。 */
-    func pause() { timer?.cancel() }
+    /** 上次离开时存的那一帧。 */
+    func restore(_ jpeg: [UInt8]) {
+        guard !visible, let image = Self.decode(jpeg) else { return }
+        preview = image
+        view.still(image)
+        visible = true; held = true
+    }
+    /** 眼前这一帧，存起来下次先垫上。 */
+    var frame: Data? {
+        guard visible else { return nil }
+        previewLast()
+        return preview.flatMap { UIImage(cgImage:$0).jpegData(compressionQuality:0.7) }
+    }
     func clear() {
         preview = nil
-        timer?.cancel()
         held = false; visible = false
         pendingVideo = nil; preferred = nil
         view.video.track = nil

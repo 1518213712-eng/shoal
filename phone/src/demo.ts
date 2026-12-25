@@ -24,6 +24,7 @@ export interface ClientLike {
   watchTalk(talkId: string | null): void;
   reconnectNow(): void;
   restart(): void;
+  pair(): void;
   disconnect(): void;
 }
 export function isDemoMode(): boolean {
@@ -154,7 +155,10 @@ export const changes = [
 ];
 export class DemoClient implements ClientLike {
   push?:RemoteClient["push"];
-  call=simulator(p=>this.push?.(p));
+  call=simulator(p=>{
+    if(p.t==="mac")this.update({screen:{dark:p.dark,locked:!!p.locked,lost:p.picture==="lost"}});
+    this.push?.(p);
+  }, () => this.snap.screen!);
   private snap: ClientSnapshot;
   private query = new URLSearchParams(location.search);
   private version = 0;
@@ -164,8 +168,12 @@ export class DemoClient implements ClientLike {
   constructor(private emit: (s: ClientSnapshot) => void) {
     const q = this.query, state = q.get("state") ?? (q.size === 1 && !q.get("demo") ? "flow" : null), water = q.get("water");
     this.snap = {
-      phase: (state === "flow" ? "connecting" : state || "live") as ClientSnapshot["phase"],
-      can:["desk","files","point","power","windows","clip","night","notify"], home:true, usingDevice: !state || state === "flow", mac: "MacBook Pro", lang: q.get("lang") === "en" ? "en" : "zh",
+      // ?state=pair-off 这类：配对页的几种说法。?mac=dark,locked,lost：电脑屏幕的样子。?slow：断着还没接上
+      phase: (state === "flow" ? "connecting" : state?.startsWith("pair") ? "pair" : state || "live") as ClientSnapshot["phase"],
+      pair: state === "pair" ? { code: "122315" } : { why: ({ "pair-off": "off", "pair-busy": "busy", "pair-net": "net" } as const)[state ?? ""] },
+      forgotten: q.has("forgotten"), held: q.has("slow"), slow: q.has("slow"), stale: q.get("slow") === "stale",
+      screen: ((m: string) => ({ dark: m.includes("dark"), locked: m.includes("locked"), lost: m.includes("lost") }))(q.get("mac") ?? ""),
+      can: q.has("old") ? ["desk", "files", "point", "power", "notify"] : ["desk", "files", "point", "power", "unlock", "tray", "notify"], home:true, usingDevice: !state || state === "flow", mac: "MacBook Pro", lang: q.get("lang") === "en" ? "en" : "zh",
       water: isWater(water) ? water : "reef", displays: [{ id: "1", name: "MacBook Pro", w: 1440, h: 900 }, { id: "2", name: "Studio Display", w: 2560, h: 1440 }],
       display: "1", screenW: 1440, screenH: 900, link: "direct", rttMs: 14, quality: "auto",
       perms: { screen: !q.has("noScreen"), input: !q.has("noInput") }, asks: [], talks: [], detail: null,
@@ -198,6 +206,13 @@ export class DemoClient implements ClientLike {
   private update(patch: Partial<ClientSnapshot>) { this.emit(this.snap = { ...this.snap, ...patch }); }
   start() {
     this.emit(this.snap);
+    if (this.query.has("slow")) {
+      // 先连上再断：要看的就是断着的时候，原来那一页还在
+      const phase = this.snap.phase;
+      this.update({ phase: "live", slow: false, stale: false });
+      window.setTimeout(() => this.update({ phase, slow: true, stale: this.query.get("slow") === "stale", link: null, rttMs: null }), 700);
+      return;
+    }
     if (this.query.get("state") !== "connecting" && this.snap.phase === "connecting") {
       const version = ++this.version;
       window.setTimeout(() => version === this.version && this.update({ phase: "wait" }), 1300);
@@ -232,6 +247,7 @@ export class DemoClient implements ClientLike {
     this.update({ detail: talk ? { ...talk, steps: weather(this.snap.lang!).find(t => t.id === id)?.steps ?? [], all: talk.jobs } : null });
   }
   reconnectNow() { this.restart(); }
-  restart() { this.version++; this.update({ phase: "live" }); }
-  disconnect() { this.version++; this.update({ phase: "disconnected" }); }
+  pair() { this.update({ phase: "pair", pair: { code: String(100000 + Math.floor(Math.random() * 900000)) }, held: false }); }
+  restart() { this.version++; this.update({ phase: "live", slow: false, stale: false }); }
+  disconnect() { this.version++; this.update({ phase: "disconnected", held: false }); }
 }

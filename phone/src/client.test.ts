@@ -140,10 +140,10 @@ it("编号逐次递增，乱序按编号返回，超时与断线清空等待", a
  client["handleMacMsg"]({t:"back",n:1,ok:false,error:"e"});
  await expect(a).rejects.toThrow("e");
  expect(await b).toEqual({items:[]});
- const slow=client.call("windows.list",{});
+ const slow=client.call("tray.list",{});
  vi.advanceTimersByTime(15001);
  await expect(slow).rejects.toThrow();
- const pending=Promise.allSettled([client.call("power.state",{}),client.call("clip.get",{})]);
+ const pending=Promise.allSettled([client.call("power.state",{}),client.call("clip.now",{})]);
  client["closeSocket"]();
  expect((await pending).map(p=>p.status)).toEqual(["rejected","rejected"]);
  expect(vi.getTimerCount()).toBe(0)

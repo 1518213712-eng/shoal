@@ -10,12 +10,12 @@ import XCTest
         for (k, v) in en { XCTAssertFalse(v.unicodeScalars.contains { (0x4e00...0x9fff).contains($0.value) }, k) }
     }
     func testEveryPhaseSaysWhatHappenedAndWhatNext() {
-        for p in [Phase.connecting, .wait, .reconnecting, .away, .busy, .closed, .badSecret, .forgotten, .denied, .used, .expired] { for device in [false, true] {
+        for p in [Phase.connecting, .wait, .reconnecting, .away, .busy, .closed, .badSecret, .denied, .used, .expired] { for device in [false, true] {
             guard let s = Status.of(Snapshot(phase: p, usingDevice: device), picture: false) else { XCTFail("\(p)"); continue }
             XCTAssertFalse(s.title.hasPrefix("state.") || s.desc.hasPrefix("state."), "\(p)"); XCTAssertTrue(s.busy || s.action != nil, "\(p)")
         } }
         XCTAssertNil(Status.of(Snapshot(phase: .live), picture: true)); XCTAssertEqual(Status.of(Snapshot(phase: .connecting), picture: false)?.step, 1); XCTAssertEqual(Status.of(Snapshot(phase: .wait), picture: false)?.step, 2); XCTAssertEqual(Status.of(Snapshot(phase: .live), picture: false)?.step, 3)
-        for p in [Phase.denied, .used, .expired, .forgotten, .badSecret] { XCTAssertEqual(Status.of(Snapshot(phase: p), picture: false)?.action, .rescan) }
+        for p in [Phase.denied, .used, .expired, .badSecret] { XCTAssertEqual(Status.of(Snapshot(phase: p), picture: false)?.action, .pair) }
         XCTAssertEqual(Status.of(Snapshot(phase: .closed, usingDevice: true), picture: false)?.action, .restart)
         XCTAssertNotNil(Status.of(Snapshot(phase: .live, screenAllowed: false), picture: true))
     }

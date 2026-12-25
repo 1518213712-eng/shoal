@@ -5,12 +5,13 @@ import { call, run, can, present } from "./api";
 import { diff } from "./file";
 import { reply, type Reply } from "./prose";
 import { clock, tick, timeline } from "../look/marks";
-import { activeSteps, countJobs, faceOf, jobNow, jobText, modelOf, moment, nameOf, shown, stand, stoppable, tally } from "./facts";
+import { activeSteps, countJobs, faceOf, jobNow, jobText, modelOf, moment, nameOf, pathName, shown, stand, stoppable, tally } from "./facts";
 import { piece } from "./pieces";
 import { seeker } from "./seek";
 import { steps, type Steps } from "./steps";
 export function file(s: DeskTalk, path: string, edit = false, back?: () => void) {
-  return button(path, () => diff(s.id, path, edit, back), "choice file", icon("file"), el("span", "grow", path), icon("right"));
+  const name = pathName(path);
+  return button(name, () => diff(s.id, path, edit, back), "choice file", icon("file"), el("span", "grow", name), icon("right"));
 }
 export function changes(s: DeskTalk, items: DeskItem[], back?: () => void) {
   const paths = new Set(items.flatMap(i => i.t === "steps" ? i.list.filter(x => x.verb === "edit").map(x => x.what) : []));

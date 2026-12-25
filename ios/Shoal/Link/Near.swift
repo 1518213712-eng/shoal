@@ -11,7 +11,8 @@ struct Beacon {
 
 @MainActor protocol Discovery: AnyObject {
     var denied: Bool { get }
-    func find(_ ids: Set<String>, done: @escaping ([Beacon]) -> Void)
+    /** 空的是谁都行：配对时列出同一个 Wi‑Fi 里开着的。 */
+    func find(_ ids: Set<String>?, done: @escaping ([Beacon]) -> Void)
     func stop()
 }
 
@@ -22,13 +23,13 @@ struct Beacon {
     private var completion: (([Beacon]) -> Void)?
     private(set) var denied = false
 
-    func find(_ ids: Set<String>, done: @escaping ([Beacon]) -> Void) {
+    func find(_ ids: Set<String>?, done: @escaping ([Beacon]) -> Void) {
         stop()
         #if targetEnvironment(simulator)
         // 模拟器仅用注入的发现替身，避免测试触碰真实局域网。
         return done([])
         #else
-        guard !ids.isEmpty else { return done([]) }
+        guard ids?.isEmpty != true else { return done([]) }
         let type = "_shoal._tcp"
         let scan = NWBrowser(for:.bonjourWithTXTRecord(type:type,domain:"local."),using:.tcp)
         browser = scan
@@ -49,7 +50,7 @@ struct Beacon {
             DispatchQueue.main.async {
                 guard let self, let scan, self.browser === scan else { return }
                 for entry in entries {
-                    guard case let .bonjour(txt) = entry.metadata, let id = txt["id"], ids.contains(id),
+                    guard case let .bonjour(txt) = entry.metadata, let id = txt["id"], ids?.contains(id) != false,
                           case let .service(name,_,domain,_) = entry.endpoint, name == id,
                           !self.services.contains(where: { $0.name == name }) else { continue }
                     let service = NetService(domain:domain,type:type+".",name:name)

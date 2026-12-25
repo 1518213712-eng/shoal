@@ -155,9 +155,9 @@ export function phone(v: unknown): v is PhoneMsg {
       return rtc(v, "answer");
     case "input":
       return only(v, "t", "e") && input(v.e);
-    case "home":
-    case "bye":
     case "rest":
+      return only(v, "t", "tell") && (v.tell === undefined || v.tell === true);
+    case "bye":
     case "relay":
       return only(v, "t");
     case "ping":

@@ -14,7 +14,6 @@ print("构建号",info["CFBundleVersion"])
 mails = re.compile(rb"[A-Za-z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
 for f in root.rglob("*"):
     assert f.name in fonts or f.suffix.lower() not in {".otf",".ttf",".ttc",".woff",".woff2",".mobileprovision"}
-    assert f.name != "_CodeSignature"
     if not f.is_file():
         continue
     data = f.read_bytes()
@@ -27,12 +26,16 @@ for f in root.rglob("*"):
     for enc in ["ascii","utf-16le","utf-16be"]:
         content = data if enc=="ascii" else data.decode(enc,errors="ignore").encode("ascii",errors="replace")
         for address in set(mails.findall(content)):
+            # 签名清单里列着图标的文件名，AppIcon60x60@2x.png 长得像邮箱
+            if f.name == "CodeResources" and re.fullmatch(rb"[A-Za-z0-9]+@[23]x\.png", address):
+                continue
             # WebRTC 内嵌的上游作者署名必须保留，只接受这一处。
             assert f.name == "WebRTC" and address == b"appro@openssl.org" and b"CRYPTOGAMS by <"+address+b">" in data, f.name
             print("WebRTC 含 OpenSSL 作者署名邮箱")
     if data.startswith((b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf")):
         assert check_output(["lipo","-archs",f]).strip()==b"arm64"
-        assert b"LC_CODE_SIGNATURE" not in check_output(["otool","-l",f])
-        assert run(["codesign","-d",f], capture_output=True).returncode!=0
-        print(f.name,"arm64 无签名")
+        # 只许是临时签名：没有证书，也没有团队号
+        seal = run(["codesign","-dvv",f], capture_output=True, text=True).stderr
+        assert "Signature=adhoc" in seal and "TeamIdentifier=not set" in seal and "Authority=" not in seal, f.name
+        print(f.name,"arm64 临时签名")
 print("仅两款衬线字重，无本机路径和开发者邮箱")

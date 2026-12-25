@@ -1,5 +1,5 @@
 import Foundation
-enum Capability: String, Codable, CaseIterable { case desk, files, point, power, wake, keys, windows, notify, night, clip }
+enum Capability: String, Codable, CaseIterable { case desk, files, point, power, wake, keys, unlock, notify, tray }
 
 enum DeskLanguage: String, Codable { case zh, en }
 enum Permission: String, Codable { case ask, edits, plan, bypass }
@@ -7,9 +7,8 @@ enum Division: String, Codable { case solo, split }
 enum Effort: String, Codable, CaseIterable { case low, medium, high, xhigh, max, ultra, persistent }
 enum Reason: String, Codable { case you, lead, quota, net, quit, login, error, plan }
 enum Reminder: String, Codable { case ask, done, cut, quota, battery }
-enum PowerAction: String, Codable { case lock, dark, sleep, restart, off }
+enum PowerAction: String, Codable { case light, lock, dark, off }
 enum Departure: String, Codable { case sleep, restart, off }
-enum Alarm: String, Codable { case wake, on }
 enum FileView: String, Codable { case diff, text, image }
 
 struct Desktop: Codable {
@@ -69,6 +68,11 @@ struct DeskNote: Codable, Equatable {
     var used, before, n, notes, files: Int?
     var from, to, talk, model: String?, why: Reason?, effort: Effort?, fast, ultracode: Bool?
 }
+/** 手机传上去的存在电脑的数据目录里，名字前面加了一串编号；给人看的是原来的名字。项目里的文件照写路径。 */
+func pathName(_ path: String) -> String {
+    guard path.hasPrefix("/") else { return path }
+    return (path as NSString).lastPathComponent.replacingOccurrences(of: "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}-", with: "", options: .regularExpression)
+}
 struct DeskItem: Codable, Equatable {
     enum Kind: String, Codable { case me, say, steps, team, picked, end, cut, memo, note }
     // end 的 jobs 和 files 是数量，其余为列表。
@@ -89,29 +93,55 @@ struct DeskItem: Codable, Equatable {
     var files, jobs: Links?, list: [DeskStep]?, ms: Double?, why: Reason?, note: DeskNote?
     var wait, soon, mid, live, done, cut, on: Bool?
 }
-struct DeskWindow: Codable {
-    let id: Int, app, title, display: String, w, h: Double
-    var front, fitted: Bool?
+/** 电脑屏幕眼下的样子。黑着、锁着时没有画面，不是断线。 */
+struct MacScreen: Equatable { var dark = false, locked = false, lost = false }
+/** 有事要告诉手机的一条。同一个 id 只弹一次。 */
+struct DeskCall: Equatable { let id: String, kind: String, title: String; var body = "", talk: String? }
+struct TrayItem: Codable, Equatable, Identifiable {
+    enum Kind: String, Codable { case file, image, text
+        init(from decoder: Decoder) throws {
+            self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .file
+        }
+    }
+    struct From: Codable, Equatable { var id: String?; let name: String; var kind: String? }
+    let id: String, kind: Kind, name: String
+    var text: String?, cut: Bool?
+    let size: Int, at: Double, from: From
 }
-struct ViewedWindow: Codable { let id: Int, app, title: String; var fitted: Bool? }
+/** stamp 只能比是不是同一份，读不出先后。none 是换了但不给内容。 */
+struct Clip: Codable {
+    let stamp: String
+    var ago: Double?
+    var text: String?
+    var image: Parcel?
+    var none: String?
+}
+/** 画面、中转站、剪贴板、提醒的推送。字段名和对话的撞，单独解。 */
+struct SidePush: Decodable {
+    enum Kind: String, Decodable { case mac, tray, trayGone = "tray-gone", clip, note }
+    let t: Kind
+    var dark, locked: Bool?, picture: String?
+    var item: TrayItem?, id: String?, clip: Clip?
+    var kind, title, body, talk: String?
+}
 struct DeskPush: Decodable {
-    enum Kind: String, Decodable { case desk, talk, talkGone = "talk-gone", item, itemGone = "item-gone", add, step, reset = "thread-reset", away, view }
+    enum Kind: String, Decodable { case desk, talk, talkGone = "talk-gone", item, itemGone = "item-gone", add, step, reset = "thread-reset", away }
     let t: Kind
     var font: String?
     var mac: Desktop.Computer?, lang: DeskLanguage?, water: String?, night: Bool?
     var projects: [Desktop.Project]?, members: [Desktop.Member]?, talk: DeskTalk?
     var id, thread: String?, item: DeskItem?, from: Int?, text: String?, cut: Bool?, step: DeskStep?
-    var `do`: Departure?, undo: Bool?, window: ViewedWindow?, gone: Bool?
+    var `do`: Departure?, undo: Bool?
 }
 
 struct PowerState: Codable {
     struct Battery: Codable { let left: Double, charging: Bool }
-    struct Plan: Codable { let at: Double, `do`: Alarm }
     struct Network: Codable { let name, mac: String, wired: Bool }
     let laptop, ac: Bool
     var battery: Battery?, locked, dark: Bool?
-    let up: Double, vault, awake, timer: Bool
-    var allowed: Bool?, plan: Plan?
+    let up: Double, vault: Bool
+    var awake: Bool
+    var allowed: Bool?
     let nets: [Network]
 }
 struct Parcel: Codable { let name: String, size: Int, ref: String }
@@ -150,13 +180,8 @@ struct FileList: Codable {
     }
     let list: [File?]
 }
-struct NightState: Codable {
-    enum Need: String, Codable { case timer, power }
-    let on: Bool
-    var at: Double?, need: Need?
-}
 struct NotifyState: Codable {
-    enum Way: String, Codable { case web, bark }
+    enum Way: String, Codable { case web, app }
     let key: String, on: [Reminder]
     var way: Way?
 }
@@ -182,16 +207,8 @@ struct TalkSet: Encodable {
     let id: String
     var title: String?, gone: Gone??, seen: Bool?
 }
-struct Schedule: Encodable {
-    let at: Double?, `do`: Alarm
-    enum Keys: CodingKey { case at, `do` }
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: Keys.self)
-        try c.encode(at, forKey:.at)
-        try c.encode(`do`,forKey:.do)
-    }
-}
-enum ClipboardValue: Encodable {
+/** 一段字，或者刚传上去的文件。中转站和剪贴板都这样放。 */
+enum Putting: Encodable {
     case text(String), path(String)
     func encode(to encoder: Encoder) throws {
         var c = encoder.singleValueContainer()
@@ -200,8 +217,9 @@ enum ClipboardValue: Encodable {
 }
 
 struct Method<Arg: Encodable, Reply: Decodable> {
-    let name: String, capability: Capability
-    fileprivate init(_ name: String, _ capability: Capability = .desk) { self.name = name; self.capability = capability }
+    /** 有其中一样就能用。 */
+    let name: String, needs: Set<Capability>
+    fileprivate init(_ name: String, _ needs: Capability...) { self.name = name; self.needs = needs.isEmpty ? [.desk] : Set(needs) }
 }
 enum Methods {
     struct Language: Encodable { let lang: DeskLanguage }
@@ -223,18 +241,15 @@ enum Methods {
     struct Paths: Encodable { let project: String, paths: [String] }
     struct Action: Encodable { let `do`: PowerAction }
     struct Toggle: Encodable { let on: Bool }
-    struct Night: Encodable { var on: Bool? }
     struct Wake: Encodable { let macs: [String] }
     struct Sent: Decodable { let sent: Int }
-    struct Windows: Decodable { let list: [DeskWindow] }
-    struct Window: Encodable { let id: Int }
+    struct Pass: Encodable { let pass: String }
     struct Thumb: Decodable { var image: String? }
-    struct Fit: Encodable { let id: Int, w, h: Double }
-    struct Size: Decodable { let w, h: Double }
-    struct Web: Encodable { let endpoint, p256dh, auth: String }
-    struct Bark: Codable, Equatable { let key: String; var server, encryptionKey: String? }
+    struct ItemID: Codable { let id: String }
+    struct Tray: Decodable { let items: [TrayItem] }
+    struct Words: Decodable { let text: String }
+    struct Stamp: Decodable { let stamp: String }
     struct Notifications: Encodable { let on: [Reminder] }
-    struct Clipboard: Decodable { var text: String?, image: Parcel?, files: [Parcel]? }
     struct Pick: Encodable { let talk, path: String }
     struct Get: Encodable { let ref: String, from: Int }
     struct Chunk: Decodable { let data: String; var last: Bool?, sum: String? }
@@ -266,24 +281,23 @@ enum Methods {
     static let power = Method<Empty,PowerState>("power.state",.power)
     static let perform = Method<Action,Empty>("power.do",.power)
     static let awake = Method<Toggle,Empty>("power.awake",.power)
-    static let schedule = Method<Schedule,Empty>("power.plan",.power)
+    static let unlock = Method<Pass,Empty>("power.unlock",.unlock)
     static let wake = Method<Wake,Sent>("wake",.wake)
-    static let night = Method<Night,NightState>("power.night",.night)
-    static let windows = Method<Empty,Windows>("windows.list",.windows)
-    static let thumb = Method<Window,Thumb>("windows.thumb",.windows)
-    static let focus = Method<Window,Empty>("windows.focus",.windows)
-    static let fit = Method<Fit,Size>("windows.fit",.windows)
-    static let back = Method<Empty,Empty>("windows.back",.windows)
+    static let tray = Method<Empty,Tray>("tray.list",.tray)
+    static let trayAdd = Method<Putting,ItemID>("tray.add",.tray)
+    static let trayText = Method<ItemID,Words>("tray.text",.tray)
+    static let trayThumb = Method<ItemID,Thumb>("tray.thumb",.tray)
+    static let trayTake = Method<ItemID,Parcel>("tray.take",.tray)
+    static let trayDrop = Method<ItemID,Empty>("tray.drop",.tray)
+    static let clip = Method<Empty,Clip>("clip.now",.tray)
+    static let clipPut = Method<Putting,Stamp>("clip.put",.tray)
     static let notify = Method<Empty,NotifyState>("notify.state",.notify)
-    static let web = Method<Web,Empty>("notify.web",.notify)
-    static let bark = Method<Bark,Empty>("notify.bark",.notify)
+    static let app = Method<Empty,Empty>("notify.app",.notify)
     static let reminders = Method<Notifications,Empty>("notify.set",.notify)
     static let test = Method<Empty,Empty>("notify.test",.notify)
     static let off = Method<Empty,Empty>("notify.off",.notify)
-    static let read = Method<Empty,Clipboard>("clip.get",.clip)
-    static let write = Method<ClipboardValue,Empty>("clip.set",.clip)
-    static let pick = Method<Pick,Parcel>("file.pick",.clip)
-    static let get = Method<Get,Chunk>("file.get",.clip)
+    static let pick = Method<Pick,Parcel>("file.pick",.files)
+    static let get = Method<Get,Chunk>("file.get",.files,.tray)
 }
 
 
@@ -298,7 +312,7 @@ extension DeskTalk: DisplayElement {}
 extension DeskTalk.Work: DisplayElement {}
 extension DeskStep: DisplayElement {}
 extension DeskItem: DisplayElement {}
-extension DeskWindow: DisplayElement {}
+extension TrayItem: DisplayElement {}
 extension Methods.Changes.Entry: DisplayElement {}
 extension SearchResults.Hit: DisplayElement {}
 extension Ask: DisplayElement {}

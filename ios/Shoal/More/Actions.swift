@@ -1,21 +1,30 @@
 import AppIntents
+import UserNotifications
 import SwiftUI
 
 enum Destination: Equatable {
-    case lock, dark, wake, compose, screen
-    case notice(kind:String,id:String?,talk:String?)
+    case lock, unlock, wake, compose, screen
+    /** 点了一条提醒，或者小组件上的一段。origin 是哪台电脑说的，小组件不带。 */
+    case notice(kind:String,talk:String?,origin:String?)
 
     init?(url: URL) {
-        guard url.scheme == "shoal", url.host == "notify", let values = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems else { return nil }
-        func value(_ key: String) -> String? { values.first { $0.name == key }?.value }
-        guard let kind = value("kind"), kind == "test" || Reminder(rawValue:kind) != nil else { return nil }
-        self = .notice(kind:kind,id:value("id"),talk:value("talk"))
+        guard url.scheme == "shoal" else { return nil }
+        switch url.host {
+        case "new": self = .compose
+        case "screen": self = .screen
+        case "talk":
+            let q = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems
+            guard let id = q?.first(where:{ $0.name == "id" })?.value, !id.isEmpty else { return nil }
+            self = .notice(kind:q?.contains { $0.name == "ask" } == true ? "ask" : "work",talk:id,origin:nil)
+        default: return nil
+        }
     }
     var capability: String? {
         switch self {
         case .compose: "desk"
-        case .lock,.dark: "power"
-        case .notice: "notify"
+        case .lock: "power"
+        case .unlock: "unlock"
+        case let .notice(_,talk,_): talk == nil ? "notify" : "desk"
         default: nil
         }
     }
@@ -25,12 +34,11 @@ enum Destination: Equatable {
     static let shared = Launch()
     var pending: Destination?
     var item: String?
-    private var locating: Task<Void,Never>?
+    /** 等你点头的那段。电脑推来以后翻到它。 */
     var ask: String?
     private var bound: String?
     private var deadline: Date = .distantPast
     func queue(_ action: Destination) {
-        locating?.cancel()
         pending = action
         bound = nil
         item = nil
@@ -38,7 +46,7 @@ enum Destination: Equatable {
         deadline = Date().addingTimeInterval(45)
     }
     func shortcut(_ item: UIApplicationShortcutItem) {
-        if let action = ["new":Destination.compose,"screen":.screen,"wake":.wake][item.type] { queue(action) }
+        if let action = ["new":Destination.compose,"screen":.screen,"unlock":.unlock,"wake":.wake][item.type] { queue(action) }
     }
     func observe(_ m: AppModel) async {
         guard m.demo == nil else { return }
@@ -58,22 +66,25 @@ enum Destination: Equatable {
                     }
                     if candidates.isEmpty { pending = nil; return }
                     var first = candidates.max { ($0.seen ?? $0.added) < ($1.seen ?? $1.added) }
-                    if case .notice(_,_,let talk) = action, candidates.count > 1 {
-                        first = candidates.first { mac in
-                            guard let secret = mac.device.secret else { return false }
-                            return m.vault.cache?.load(origin:mac.origin,secret:secret)?.desk?.talks.contains { $0.id == talk } == true
-                        }
-                    }
+                    if case .notice(_,_,let origin?) = action { first = candidates.first { $0.origin == origin } }
                     if let first { bound = first.origin; m.open(first) }
-                } else if bound == nil { bound = m.snap.origin }
+                } else if bound == nil {
+                    // 正看着另一台，提醒是这一台说的：换过去
+                    if case .notice(_,_,let origin?) = action, origin != m.snap.origin, let mac = m.macs.first(where:{ $0.origin == origin }) { m.open(mac) }
+                    bound = m.snap.origin
+                }
                 if let bound, bound != m.snap.origin { pending = nil; return }
-                if m.live, action == .lock || action == .dark {
+                if m.live, action == .lock {
                     pending = nil
-                    if m.snap.can.contains(.power) {
-                        m.client.desk.request(Methods.perform,.init(do:action == .lock ? .lock:.dark)) {
-                            if case .failure = $0 { m.say(T("电脑没有完成操作")) }
-                        }
-                    }
+                    if m.snap.can.contains(.power) { m.power(.lock) }
+                    return
+                }
+                if m.live, action == .unlock {
+                    guard m.snap.can.contains(.unlock) else { pending = nil; return }
+                    // 刚接上时还不知道屏幕什么样，先问一句
+                    guard let now = try? await m.client.desk.call(Methods.power,Empty()) else { try? await Task.sleep(for:.seconds(1)); continue }
+                    pending = .screen
+                    if now.locked == true { m.openMac() } else if now.dark == true { m.power(.light) }
                     return
                 }
             }
@@ -89,24 +100,13 @@ enum Destination: Equatable {
             guard m.snap.can.contains(.desk), p.desk != nil else { return }
             p.select(nil)
         case .screen: p.page = 1
-        case let .notice(kind,id,talk):
-            guard m.snap.can.contains(.notify) else { return }
+        case let .notice(kind,talk,_):
+            guard m.snap.can.contains(talk == nil ? .notify : .desk) else { return }
             if let talk {
                 guard p.desk?.talks.contains(where:{ $0.id == talk }) == true else { return }
-                p.select(talk)
-                if kind == "ask" { ask = id }
-                if let id, kind == "done" || kind == "cut" {
-                    item = id
-                    locating = Task { [weak self, weak p] in
-                        guard let self, let p else { return }
-                        while !Task.isCancelled, Date.now < deadline, item == id, p.recent.thread != talk {
-                            try? await Task.sleep(for:.milliseconds(100))
-                        }
-                        if !Task.isCancelled, item == id, p.recent.thread == talk {
-                            try? await p.m.client.desk.locate(id,in:talk)
-                        }
-                    }
-                }
+                // 已经停在这段就别动，草稿和滚到哪儿都留着
+                if p.fresh || p.recent.thread != talk { p.select(talk) } else { p.page = 0 }
+                if kind == "ask" { ask = talk }
             } else {
                 m.panel = kind == "battery" ? .computer : .notice
                 self.pending = nil
@@ -132,13 +132,16 @@ struct LaunchHook: ViewModifier {
         content.onOpenURL { url in
             if let route = Destination(url:url) { Launch.shared.queue(route) }
         }.task(id:Launch.shared.pending) { await Launch.shared.observe(m) }
-        .onChange(of:m.macs,initial:true) {
+        .onChange(of:m.macs.map { [$0.origin] + ($0.capabilities ?? []) + [$0.lan ?? "",$0.nets?.first ?? "",Language.shared.code] },initial:true) {
             guard m.demo == nil else { return }
             var actions = [UIApplicationShortcutItem]()
             if m.macs.contains(where:{ $0.capabilities?.contains("desk") == true }) {
                 actions.append(.init(type:"new",localizedTitle:T("新对话")))
             }
             actions.append(.init(type:"screen",localizedTitle:T("电脑屏幕")))
+            if m.macs.contains(where:{ $0.capabilities?.contains("unlock") == true }) {
+                actions.append(.init(type:"unlock",localizedTitle:T("点亮并解锁")))
+            }
             if m.macs.contains(where:{ $0.lan != nil || $0.nets?.isEmpty == false }) {
                 actions.append(.init(type:"wake",localizedTitle:T("叫醒电脑")))
             }
@@ -159,14 +162,25 @@ struct DestinationHook: ViewModifier {
         .onChange(of:Launch.shared.ask) { focus() }
     }
     private func focus() {
-        if let ask = p.m.snap.asks.first(where:{ $0.id == Launch.shared.ask }) {
+        if let talk = Launch.shared.ask, let ask = p.m.snap.asks.first(where:{ $0.talk == talk }) {
             p.m.goTo(ask)
             Launch.shared.ask = nil
         }
     }
 }
 
-final class QuickDelegate: NSObject, UIApplicationDelegate {
+final class QuickDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    /** 点提醒把应用叫起来时，系统只在启动完之前找得到这个接收的人。 */
+    func application(_ application: UIApplication,didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey:Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        return true
+    }
+    func userNotificationCenter(_ center: UNUserNotificationCenter,willPresent notification: UNNotification) async -> UNNotificationPresentationOptions { [.banner,.sound] }
+    func userNotificationCenter(_ center: UNUserNotificationCenter,didReceive response: UNNotificationResponse) async {
+        let info = response.notification.request.content.userInfo
+        let talk = info["talk"] as? String, kind = info["kind"] as? String ?? "", origin = info["origin"] as? String
+        await MainActor.run { Launch.shared.queue(.notice(kind:kind,talk:talk?.isEmpty == false ? talk : nil,origin:origin)) }
+    }
     func application(_ application: UIApplication,configurationForConnecting session: UISceneSession,options: UIScene.ConnectionOptions) -> UISceneConfiguration {
         if let item = options.shortcutItem { Launch.shared.shortcut(item) }
         let config = UISceneConfiguration(name:nil,sessionRole:session.role)
@@ -190,11 +204,11 @@ struct LockMac: AppIntent {
     }
 }
 
-struct DarkMac: AppIntent {
-    static var title: LocalizedStringResource = "熄屏"
+struct UnlockMac: AppIntent {
+    static var title: LocalizedStringResource = "点亮并解锁"
     static var supportedModes: IntentModes { .foreground }
     @MainActor func perform() async throws -> some IntentResult {
-        Launch.shared.queue(.dark)
+        Launch.shared.queue(.unlock)
         return .result()
     }
 }

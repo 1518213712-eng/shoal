@@ -5,6 +5,7 @@ import { A, call, link, listen, shell, threads } from "./live";
 import { ai, rawLanes, refresh, say, type Talk } from "./data";
 import { beat, board, chief, coming, going, keep, linger, pickOf, project, S, talk } from "./state";
 import { felt } from "./tracks";
+import { loadTray, trayPush } from "./tray";
 import { calmly, colorOf, ensure, ping, pool, pulses } from "./water";
 
 /** 画面要重画到什么程度：live 只是有人做了一步、写了几个字。 */
@@ -112,7 +113,8 @@ listen({
   talk: (p, before) => { moved(p.talk, before as RawTalk | undefined); redraw(); },
   item: (p) => { felt(p.thread); redraw("live"); }, "item-gone": () => redraw("live"), add: (p) => { felt(p.thread); redraw("live"); },
   step: (p) => { felt(p.thread, true); stepped(p.thread, p.step); redraw("live"); },
-  thread: () => redraw(), link: () => { if (!link.on && link.ever) ui.speak(t("后台服务已断开，正在重连")); redraw(); },
+  tray: trayPush, "tray-gone": trayPush,
+  thread: () => redraw(), link: () => { if (link.on) void loadTray(); if (!link.on && link.ever) ui.speak(t("后台服务已断开，正在重连")); redraw(); },
   oops: (p) => { ui.speak(p.text); redraw(); },
 });
 export { EFFORTS };

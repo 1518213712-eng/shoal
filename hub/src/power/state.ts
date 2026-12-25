@@ -2,8 +2,8 @@ import type { PowerState } from "../../../product/desk";
 import { execute, type Run } from "./actions";
 import { macAddress, broadcast, type Network } from "./wake";
 
-type Snapshot = Partial<PowerState> & Pick<PowerState, "awake" | "timer" | "nets">;
-type Probe = Pick<PowerState, "locked" | "dark" | "plan"> & { ports?: Record<string, boolean> };
+type Snapshot = Partial<PowerState> & Pick<PowerState, "awake" | "nets">;
+type Probe = Pick<PowerState, "locked" | "dark"> & { ports?: Record<string, boolean> };
 
 export function battery(text: string): Partial<PowerState> {
   const source = text.match(/Now drawing from '(AC|Battery) Power'/)?.[1];
@@ -36,7 +36,7 @@ export function interfaces(text: string, ports: Probe["ports"] = {}) {
 }
 
 export function powerState(options: {
-  helper: string; awake: () => boolean; timer: () => boolean;
+  helper: string; awake: () => boolean;
   run?: Run; now?: () => number;
 }) {
   const run = options.run ?? execute, now = options.now ?? Date.now;
@@ -76,11 +76,12 @@ export function powerState(options: {
     const { values } = await get();
     const data = structuredClone(values);
     if (data.locked === undefined && lockEvent !== undefined) data.locked = lockEvent;
-    if (data.plan && data.plan.at <= now()) delete data.plan;
-    return { ...data, awake: options.awake(), timer: options.timer() };
+    return { ...data, awake: options.awake() };
   }
   return {
     snapshot,
+    /** 只问电池。拔了电以后每分钟要看一次，不必把别的都查一遍。 */
+    battery: async () => battery(await read("/usr/bin/pmset", "-g", "batt")),
     async state(): Promise<PowerState> {
       const data = await snapshot();
       const missing = (["laptop", "ac", "up", "vault"] as const).filter(key => data[key] === undefined);

@@ -35,7 +35,7 @@ try {
   const early: Msg[] = [];
   const buffer = (m: Msg) => early.push(m);
   process.on("message", buffer);
-  const h = await serve({ dir, port, key, root, log, wake, tell: (m) => tell({ t: "settings" in m ? "settings" : "busy" in m ? "work" : "sites" in m ? "web?" : "perm" in m ? "perm" : "remote", ...m }) });
+  const h = await serve({ dir, port, key, root, log, wake, ...(process.env.SHARK_REAL === "1" ? { clipboard: true as const } : {}), tell: (m) => tell({ t: "settings" in m ? "settings" : "busy" in m ? "work" : "sites" in m ? "web?" : "perm" in m ? "perm" : "remote", ...m }) });
   log(`hub on 127.0.0.1:${h.port}`);
   const left = sweep(path.join(dir, "run", "pids.json")); if (left) log(`cleared ${left} left from last time`);
   fs.rmSync(mark, { force: true });

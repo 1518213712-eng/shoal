@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { FarMac } from "../../product/far";
 
 const { call, confirm, say } = vi.hoisted(() => ({ call: vi.fn(), confirm: vi.fn(), say: vi.fn() }));
-vi.mock("./bits", () => ({ esc: (s: string) => s.replaceAll("<", "&lt;"), toggle: () => "" }));
+vi.mock("./bits", () => ({ esc: (s: string) => s.replaceAll("<", "&lt;"), toggle: () => "", flip() {}, fold: (_: string, title: string, body: string) => title + body }));
 vi.mock("./data", () => ({ moment: () => "10:30", say }));
 vi.mock("./live", () => ({ call, link: { on: true } }));
 vi.mock("./confirm", () => ({ confirmDanger: confirm }));
@@ -16,15 +16,15 @@ beforeEach(async () => {
   vi.clearAllMocks();
   vi.stubGlobal("location", { search: "" });
   vi.stubGlobal("window", { shark: { far } });
-  vi.stubGlobal("document", { addEventListener() {}, querySelector: (s: string) => s === "#cx-link" ? input : null });
+  vi.stubGlobal("document", { addEventListener() {}, querySelector: (s: string) => s === "#cx-link" ? input : s === "#cx-error" ? error : null });
   view = await import("./connect");
   view.initComputers(vi.fn(), vi.fn());
   await Promise.resolve();
 });
 afterEach(() => { vi.unstubAllGlobals(); });
 async function click(action: string) {
-  const b = { disabled: false, dataset: { connect: action }, closest: (s: string) =>
-    s === "details" ? { querySelector: () => error } : action === "wake" ? { dataset: { mac: "a" }, querySelector: () => input } : null };
+  const b = { disabled: false, dataset: { connect: action }, closest: () =>
+    action === "wake" ? { dataset: { mac: "a" }, querySelector: () => input } : null };
   view.connectClick({ target: { closest: () => b } } as unknown as Event);
   await vi.waitFor(() => expect(b.disabled).toBe(false));
 }
@@ -42,15 +42,20 @@ it("没有外壳时隐藏外连入口", async () => {
   vi.stubGlobal("window", {});
   expect((await import("./connect")).computers()).toBe("");
 });
-it("粘贴链接缺口令时说明原因，完整链接只交给外壳一次", async () => {
-  input.value = "https://mac.example/";
+it("只填地址也收，口令不完整的链接说明原因", async () => {
+  input.value = "https://mac.example/#short";
   await click("add");
-  expect(error.textContent).toContain("缺少");
+  expect(error.textContent).toContain("格式不对");
   expect(far.add).not.toHaveBeenCalled();
-  input.value += "#" + "a".repeat(22);
+  for (const link of ["https://mac.example/#" + "a".repeat(22), "mac.example", "http://192.0.2.1:51320/"]) {
+    input.value = link;
+    await click("add");
+    expect(far.add).toHaveBeenLastCalledWith(link);
+  }
+  input.value = "不是地址 吧";
   await click("add");
-  expect(far.add).toHaveBeenCalledWith(input.value);
-  expect(far.add).toHaveBeenCalledTimes(1);
+  expect(error.textContent).toContain("认不出");
+  expect(far.add).toHaveBeenCalledTimes(3);
 });
 it("叫醒发包为零不能报已发送，收到连接后清除等待", async () => {
   far.wake.mockResolvedValueOnce({ sent: 0 }).mockResolvedValueOnce({ sent: 1 });
@@ -62,20 +67,22 @@ it("叫醒发包为零不能报已发送，收到连接后清除等待", async (
   far.onChange.mock.calls[0]![0]([{ ...mac, stage: "live" }]);
   expect(view.computers()).not.toContain("还没回应");
 });
-it("授权定时与重启分别确认，取消不调用，卸载传 false", async () => {
-  const state = { timer: false };
-  call.mockImplementation(async name => name === "power.state" ? state : { ok: true });
+it("关机要先问一句，旧助手只在还留着时出现", async () => {
+  const state: { awake: boolean; old?: true } = { awake: true, old: true };
+  call.mockImplementation(async name => name === "power.state" ? { ...state } : { ok: true });
   await view.readPower();
   confirm.mockResolvedValueOnce(false).mockResolvedValue(true);
-  await click("timer");
-  expect(call).not.toHaveBeenCalledWith("power.timer", expect.anything());
-  await click("timer");
-  expect(call).toHaveBeenCalledWith("power.timer", { on: true });
-  state.timer = true;
-  await click("timer");
-  expect(call).toHaveBeenCalledWith("power.timer", { on: false });
+  await click("allow");
+  expect(call).not.toHaveBeenCalledWith("power.allow", expect.anything());
   await click("allow");
   expect(call).toHaveBeenCalledWith("power.allow", {});
+  await click("awake");
+  expect(call).toHaveBeenCalledWith("power.awake", { on: false });
+  expect(view.powerPanel()).toContain("上一版");
+  delete state.old;
+  await click("clean");
+  expect(call).toHaveBeenCalledWith("power.clean", {});
+  expect(view.powerPanel()).not.toMatch(/定时|夜里|重启/);
 });
 
 it("切换菜单有附近状态，点休眠行直接叫醒", async () => {

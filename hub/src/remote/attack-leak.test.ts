@@ -26,7 +26,7 @@ afterEach(() => { for (const w of open.splice(0)) try { w.terminate(); } catch {
 async function start(near = false) {
   const g = gateway(dir, "127.0.0.1", {
     nearPort: near ? 0 : undefined, now: () => Date.now(), point: () => false,
-    connect: () => {}, device: () => undefined, previous: () => undefined, home: () => false,
+    connect: () => {}, device: () => undefined, previous: () => undefined,
     allowed: () => true, receive: () => {}, disconnect: () => {}, stop: () => {},
   });
   gates.push(g);

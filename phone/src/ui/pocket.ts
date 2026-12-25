@@ -7,16 +7,21 @@ import { pages } from "./pages";
 import { chat, type Conversation } from "./chat";
 import { sidebar } from "./sidebar";
 import { computer } from "./computer";
-import { shortcuts, windows, view } from "./shortcuts";
-import { call, desk, replace, can, run } from "./api";
-import { carry, continueTransfer, fileDrop } from "./transfer";
+import { shortcuts } from "./shortcuts";
+import { call, desk, replace, can, offline, run } from "./api";
+import { continueTransfer } from "./transfer";
+import { clipPush, clipSync } from "./clip";
+import { shelf, shelfDrop, shelfPush, shelfSync } from "./shelf";
+import { notifications } from "./notify";
+import { unlock } from "./power";
+import type { Kept } from "./kept";
 import { allJobs, job, jobPush, talkMenu } from "./job";
 import { effortFor } from "./model";
-export function pocket(client: ClientLike, settings: () => void, change: (page: number) => void) {
+export function pocket(client: ClientLike, settings: () => void, change: (page: number) => void, last?: Kept) {
   const demo = client instanceof DemoClient, q = new URLSearchParams(demo ? location.search : ""), memo = new Map<string, Conversation>();
-  fileDrop(by("stage"));
+  shelfDrop();
   const layout = pages(change), { go } = layout;
-  let active: ReturnType<typeof chat> | undefined, selected = q.get("talk") ?? (demo ? "week" : ""), previous = "", generation = 0, waiting = "", pendingJob = false;
+  let active: ReturnType<typeof chat> | undefined, selected = last?.selected ?? q.get("talk") ?? (demo ? "week" : ""), previous = "", generation = 0, waiting = "", pendingJob = false, drawn = lang;
   let draft: DeskTalk | undefined, waitingThread: string | undefined;
   by("btn-progress").hidden = true;
   const deck = by("ask-bar");
@@ -74,10 +79,14 @@ export function pocket(client: ClientLike, settings: () => void, change: (page: 
     const key = s.id || "new:" + s.project;
     if (!memo.has(key))
       memo.set(key, { draft: { text: "", files: [] }, items: [], more: false, expanded: new Set() });
-    const c = memo.get(key)!, blank = memo.get("new:");
+    // 刚看过的排到最后：存起来的时候只有最近几段带内容
+    const c = memo.get(key)!;
+    memo.delete(key);
+    memo.set(key, c);
+    const blank = memo.get("new:");
     // 建好第一个项目以后，之前写的那几句跟过来
     if (!s.id && s.project && blank) { memo.delete("new:"); if (!c.draft.text) c.draft.text = blank.draft.text; }
-    if (s.unread)
+    if (s.unread && !offline())
       run(() => call("talk.set", { id: s.id, seen: true }));
     active = chat({ ...s, ...c.options }, c, go, id => {
       if (talks().some(x => x.id === id))
@@ -100,22 +109,22 @@ export function pocket(client: ClientLike, settings: () => void, change: (page: 
     const b = tool("对话", "back", () => go(0));
     b.classList.add("extra");
     by("topbar").prepend(b);
-    const add = (name: "窗口" | "快捷动作" | "对话" | "电脑面板", key: "window" | "bolt" | "back" | "power", fn: () => void) => {
+    const add = (name: "快捷动作" | "对话" | "电脑面板", key: "bolt" | "back" | "power", fn: () => void) => {
       const b = tool(name, key, fn);
       b.className = "dock-btn extra";
       b.dataset.name = key;
       by("bottombar").append(b);
     };
     add("对话", "back", () => go(0));
-    if (can("windows"))
-      add("窗口", "window", windows);
     add("快捷动作", "bolt", shortcuts);
-    if (can("power") || can("clip") || can("notify"))
+    if (can("power"))
       add("电脑面板", "power", computer);
   }
   function push(p: DeskPush) {
-    if (p.t === "view")
-      return view(p);
+    if (p.t === "clip")
+      return clipPush(p.clip);
+    if (p.t === "tray" || p.t === "tray-gone")
+      return shelfPush(p);
     if (!desk)
       return;
     if (p.t === "desk") {
@@ -163,11 +172,22 @@ export function pocket(client: ClientLike, settings: () => void, change: (page: 
         const data = await call("desk.open", { lang });
         if (version !== generation)
           return;
+        // 换了语言：已经画出来的行里还是旧的字，得整段重画
+        const spoken = drawn === lang;
+        drawn = lang;
+        if (!spoken && draft) draft.title = t("新对话");
+        const same = active && !waiting && !waitingThread ? data.talks.find(s => s.id === selected && !s.gone) : undefined;
         replace(data);
         document.dispatchEvent(new Event("desk-loaded"));
         const id = waiting || selected;
         waiting = "";
-        show(id === "empty" || (!id && draft) ? "" : talks().find(x => x.id === id)?.id ?? talks()[0]?.id ?? "");
+        // 断了又接上：还是眼前这一段，只把少收到的补进去，不重画
+        if (active && spoken && (same || (!selected && draft && !id))) {
+          list();
+          if (same) active.resync(same);
+          else active.refresh();
+        }
+        else show(id === "empty" || (!id && draft) ? "" : talks().find(x => x.id === id)?.id ?? talks()[0]?.id ?? "");
         const opened = talks().find(x => x.id === id), task = opened?.jobs.find(j => j.id === waitingThread);
         if (opened && task)
           job(opened, task);
@@ -175,19 +195,25 @@ export function pocket(client: ClientLike, settings: () => void, change: (page: 
         if (window.shoalFar && can("power"))
           run(async () => window.shoalFar!.nets((await call("power.state", {})).nets));
         continueTransfer();
+        void shelfSync();
+        clipSync();
         if (demo && version===1) requestAnimationFrame(()=>{
           const page=q.get("page");
           if (page==="settings") settings();
           if (page==="computer") computer();
-          if (page==="transfer") carry();
+          if (page==="shelf") shelf();
+          if (page==="notify") notifications();
+          if (page==="unlock") unlock();
           if (page==="shortcuts") shortcuts();
           if (page==="menu" || page==="composer") by("chat").querySelector("textarea")?.focus();
           if (page==="menu") by("chat").querySelector<HTMLElement>(".config")?.click();
         });
       }
       catch (e) {
-        if (version !== generation)
+        // 又断了：接上还会再来一遍，眼前的内容别动
+        if (version !== generation || offline())
           return;
+        if (active) throw e;
         by("chat").replaceChildren(button(t("重试"), open));
         throw e;
       }
@@ -197,6 +223,14 @@ export function pocket(client: ClientLike, settings: () => void, change: (page: 
     go(-1);
   if (q.get("page") === "sidebar")
     go(1);
+  if (last) {
+    for (const [id, c] of last.talks) memo.set(id, { ...c, expanded: new Set(c.expanded) });
+    replace(last.desk);
+    layout.labels();
+    controls();
+    show(selected);
+    if (last.page) go(last.page);
+  }
   let answered = demo ? client.answered : undefined;
   return {
     refresh() {
@@ -204,7 +238,6 @@ export function pocket(client: ClientLike, settings: () => void, change: (page: 
         if (previous) {
           previous = "";
           generation++;
-          view({ t: "view" });
         }
         return;
       }
@@ -231,6 +264,12 @@ export function pocket(client: ClientLike, settings: () => void, change: (page: 
         if (task)
           job(s, task);
       }
-    }, go, hide: layout.hide
+    }, go, hide: layout.hide,
+    /** 走之前存一份要用的。 */
+    keep(): Pick<Kept, "desk" | "selected" | "talks"> | undefined {
+      if (!desk || !active) return;
+      active.mark();
+      return { desk, selected, talks: [...memo].map(([id, c]) => [id, { ...c, expanded: [...c.expanded] }]) };
+    }
   };
 }

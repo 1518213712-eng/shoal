@@ -7,6 +7,7 @@ import { t as tr } from "../../product/i18n";
 import { ago, refresh, say, ai, apis, baseOf, cutOf, down, dry, dryWhy, effortsOf, family, here, leadAt, left, leftText, moment, nameOfModel, percent, provOf, resetOf, sessions, uses, whyDown, whyText, type Mark, type Project, type Sub, type Talk } from "./data";
 import { A, call, link } from "./live";
 import { dayName, kilo } from "./charts";
+import { fold } from "./bits";
 import { Figure, person } from "./person";
 import { drawMap } from "./tracks";
 import { colorOf, splash } from "./water";
@@ -92,7 +93,7 @@ function pie(l: Seat[], sum: number): string {
 }
 /** 一家的额度：还剩几成、什么时候恢复；这会儿派不了的写为什么。拿不到的照实写，不估。 */
 function quota(id: string): string {
-  const n = left(id), at = resetOf(id), back = at ? `<small class="rs">${esc(tr("{at}恢复", { at }))}</small>` : "";
+  const n = left(id), at = resetOf(id), back = at ? `<small class="rs" title="${esc(tr("{at}恢复", { at }))}">${esc(tr("{at}恢复", { at }))}</small>` : "";
   const out = dry(id), tip = (why: string) => esc(`${why}${tr("。")}${tr("点击查看额度了解下一步")}`);
   if (down(id) && (!out || n === null)) return `<span class="qt low wide" title="${tip(whyDown(id))}" aria-label="${tip(whyDown(id))}"><small>${esc(whyDown(id))}</small></span>`;
   if (n === null) { const m = leftText(id); return `<span class="qt wide"><small>${m ? esc(tr("余额 {n}", { n: m })) : tr("官方未提供剩余额度")}</small></span>`; }
@@ -116,13 +117,12 @@ function routing(p:Project) {
     "<li>"+esc(j.title)+" · "+tr("首选")+" "+esc(ai(r.insteadOf!).name)+" → "+tr("续用会话")+" "+esc(ai(r.who).name)+"</li>").join("");
   const detail = jobs.filter(x=>x.r.alternate).sort((a,b)=>b.j.from-a.j.from).slice(0,3).map(({j,r})=>
     "<li>"+esc(j.title)+" · "+esc(ai(r.who).name)+" / "+esc(ai(r.alternate!).name)+"</li>").join("");
-  return `<details class="routing"><summary>${tr("自动派单")} · ${jobs.length}</summary>
-    <p>${tr("每件平均新增 token（样本数）")}</p>
+  return fold("routing", `${tr("自动派单")} · ${jobs.length}`, `<p>${tr("每件平均新增 token（样本数）")}</p>
     <p>${tr("新开")} ${average(false)}&emsp;${tr("续用")} ${average(true)}</p>
     <p>${tr("仅计有用量、未换人的子任务，扣除缓存读取。任务难度可能不同。")}</p>
     <p>${tr("换人")} ${swaps} · ${tr("同负载有近期会话可选")} ${alt}</p>
     ${chosen ? "<p>"+tr("因续用改选")+" "+reused.length+"</p><ul>"+chosen+"</ul>" : ""}
-    ${detail ? "<p>"+tr("实际首选 / 可续用的备选。仅作对比，按原规则派单。")+"</p><ul>"+detail+"</ul>" : ""}</details>`;
+    ${detail ? "<p>"+tr("实际首选 / 可续用的备选。仅作对比，按原规则派单。")+"</p><ul>"+detail+"</ul>" : ""}`, false, "routing");
 }
 function spend(p: Project): string {
   const l = seats(p), sum = l.reduce((n, s) => n + s.tokens, 0);

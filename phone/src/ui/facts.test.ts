@@ -156,3 +156,7 @@ it("旧版电脑不能当成记忆撤掉了", () => {
   api.replace(desk({ projects: [{ id: "p", name: "P", boss: "codex", at: 1 }] }));
   expect(api.modern()).toBe(true);
 });
+it("手机传上去的文件只写原名，自己带短横线的名字不动", () => {
+  expect(F.fileName("/x/pasted/ba3f89ad-a5b6-43be-b71d-785d3f772105-断线前挂上的.bin")).toBe("断线前挂上的.bin");
+  expect(F.fileName("/x/2026-12-25-会议.md")).toBe("2026-12-25-会议.md");
+});

@@ -4,11 +4,12 @@
 import type { PhoneJob, PhoneState } from "../shared/remote";
 import type { Water } from "../shared/waters";
 import type { Calls, Effort, Item, Lang, Member, Mode, Push, QuotaWait, Why, Win } from "./contract";
-import type { ExtraCalls, ExtraCan } from "./extras";
+import type { ExtraCalls, ExtraCan, Reminder } from "./extras";
+import type { Clip, TrayItem } from "./tray";
 import type { Trail } from "./trail";
 
 /** 电脑在 ok 里报自己会什么。没报的是老版本：客户端把那个入口藏起来，不报错。 */
-export type Can = "desk" | "files" | "point" | "power" | "wake" | /** 收得下实体键盘的按下和抬起。 */ "keys" | ExtraCan;
+export type Can = "desk" | "files" | "point" | "power" | "wake" | /** 收得下实体键盘的按下和抬起。 */ "keys" | /** 点得亮、解得开锁，会推 mac。没有它是老版本。 */ "unlock" | ExtraCan;
 
 /** 桌面端已有、参数和返回原样沿用的。不在这里的一律拒绝。 */
 export const OPEN = [
@@ -71,20 +72,25 @@ export type DeskPush =
   | { t: "talk"; talk: DeskTalk } | { t: "talk-gone"; id: string }
   | { t: "item"; thread: string; item: DeskItem }
   | (Extract<Push, { t: "item-gone" | "add" | "step" | "thread-reset" }> & { cut?: true })
-  /** 电脑马上要睡、重启或关机：接下来断线是正常的，照这个说，别写「连不上」。undo 是没做成，还连着。 */
+  /** 电脑马上要睡或关机：接下来断线是正常的，照这个说，别写「连不上」。undo 是没做成，还连着。restart 只有老版本会发。 */
   | { t: "away"; do: "sleep" | "restart" | "off"; undo?: true }
-  /** 正在看哪个窗口，没带就是整块屏幕。gone：它在电脑上被关掉或收起来了，已经自动回到整屏。 */
-  | { t: "view"; window?: { id: number; app: string; title: string; fitted?: true }; gone?: true };
+  /** 屏幕黑没黑、锁没锁，画面断没断。连上时说一次，之后变了就说。lost 是采不到画面，电脑自己在重试，连接不受影响。 */
+  | { t: "mac"; dark: boolean; locked?: boolean; picture?: "lost" }
+  | { t: "tray"; item: TrayItem } | { t: "tray-gone"; id: string }
+  /** 电脑上刚复制的。 */
+  | { t: "clip"; clip: Clip }
+  /** App 在后台连着时才发：由它在本机弹一条提醒。同一个 id 只弹一次。talk 是点开落在哪段对话。 */
+  | { t: "note"; id: string; kind: Reminder | "test"; title: string; body: string; talk?: string };
 
-export type PowerDo = /** 锁屏 */ "lock" | /** 只熄屏，随时连得上 */ "dark" | "sleep" | "restart" | "off";
+/** 只放点得回来的，外加关机。真睡着、重启都要有人到电脑前才回得来，所以没有。 */
+export type PowerDo = /** 点亮屏幕 */ "light" | "lock" | /** 只熄屏，电脑醒着 */ "dark" | "off";
 export interface PowerState {
   laptop: boolean; ac: boolean; battery?: { left: number; charging: boolean };
   locked?: boolean; dark?: boolean; /** 开机时间。 */ up: number;
   /** 开着磁盘加密：重启、开机后要有人输一次密码，群游才跑得起来。 */ vault: boolean;
-  /** 「一直叫得到」：接着电源时只熄屏、不真睡。 */ awake: boolean;
-  /** 定时要在电脑上用管理员密码点一次头；没点过是 false。 */ timer: boolean;
-  /** 在电脑上允许过群游重启、关机。没允许过，远程这两个按钮换成「要在电脑上点一次」。 */ allowed?: boolean;
-  plan?: { at: number; do: "wake" | "on" };
+  /** 「随时连得上」：屏幕可以黑，电脑不睡。默认开。 */ awake: boolean;
+  /** 在电脑上允许过群游关机。没允许过，远程的关机换成「要在电脑上点一次」。 */ allowed?: boolean;
+  /** 上一版装的定时助手还在这台电脑上。只有电脑自己的界面要管它。 */ old?: true;
   /** 叫醒它要用的网卡地址。客户端记下来，它睡着以后还用得上。 */ nets: { name: string; mac: string; wired: boolean }[];
 }
 
@@ -104,7 +110,7 @@ export interface DeskCalls {
   "desk.put": [{ id: string; name: string; size: number; from: number; data: string; last?: true }, { path?: string; /** 最后一块带：电脑收到的整个文件的 SHA-256，十六进制。 */ sum?: string }];
   /** 断线重连后问这一份收到了多少字节，从那儿接着传；没有就是 0。只认同一次配对或同一台记住的设备，留 10 分钟。 */
   "desk.put.at": [{ id: string }, { at: number }];
-  /** 不传了：收到一半的删掉；刚收完、还没发进对话也没放进剪贴板的也删掉。 */
+  /** 不传了：收到一半的删掉；刚收完、还没发进对话也没放进中转站的也删掉。 */
   "desk.put.drop": [{ id: string }, object];
   /** 这段对话派出去的全部活，新的在前，一页最多 PAGE 件，连航迹在内不超过一帧。before 是手里最后那件的 id。 */
   "desk.jobs": [{ talk: string; before?: string }, { jobs: DeskJob[]; more?: true }];
@@ -112,9 +118,9 @@ export interface DeskCalls {
   "desk.files": [{ talk: string }, { files: { path: string; add?: number; del?: number; gone?: true }[]; more?: true }];
   "power.state": [object, PowerState];
   "power.do": [{ do: PowerDo }, object];
+  /** 屏幕先点亮，再把登录密码打进锁屏里。密码只在这一次用，电脑不存、不记日志。没解开就回一句给人看的原因。 */
+  "power.unlock": [{ pass: string }, object];
   "power.awake": [{ on: boolean }, object];
-  /** at 是 null 就取消。 */
-  "power.plan": [{ at: number | null; do: "wake" | "on" }, object];
   /** 替客户端叫醒同一个局域网里的另一台 Mac。sent 是发出去几个包，不代表它醒了。 */
   "wake": [{ macs: string[] }, { sent: number }];
 }

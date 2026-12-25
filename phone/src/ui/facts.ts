@@ -174,3 +174,7 @@ export function blocks(s: DeskTalk): { title: string; hint?: string }[] {
     out.push({ title: t("电脑上还没有能用的 AI"), hint: t("打开「{mac}」上的群游，在「设置」里安装或登录", { mac }) });
   return out;
 }
+/** 手机传上去的文件存盘时前面加了一串编号免得重名，那串不给人看。 */
+/** 手机传上来的存在数据目录里，名字前面加了一串编号；给人看的是原来的名字。项目里的文件照写路径。 */
+export const pathName = (path: string) => path.startsWith("/") ? fileName(path) : path;
+export const fileName = (path: string) => (path.split("/").pop() ?? path).replace(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}-/, "");

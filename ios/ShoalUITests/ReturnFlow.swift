@@ -1,0 +1,202 @@
+#if targetEnvironment(simulator)
+import UIKit
+import XCTest
+
+/** 指挥那头的电脑，点手机上的东西。far 对着假电脑，real 对着真后台。 */
+class PhoneCase: XCTestCase {
+    var app: XCUIApplication!, base = ""
+    let board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+    /** 环境变量里那头在哪儿。 */
+    class var env: String { "SHOAL_FAR" }
+    /** 手机上要填的地址。 */
+    var address: String { base }
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+        guard let b = ProcessInfo.processInfo.environment[Self.env] else { throw XCTSkip("没有电脑，用 ios/test.sh 跑") }
+        base = b
+        app = XCUIApplication()
+        app.launchArguments = Self.words + ["-noresume", "YES", "-clip", "NO", "-mode.tall", "trackpad"]
+    }
+    static let words = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+    @discardableResult func ctl(_ what: String, _ more: [String: String] = [:]) -> [String: Any] {
+        var u = URLComponents(string: base + "/ctl")!
+        u.queryItems = [URLQueryItem(name: "do", value: what)] + more.map { URLQueryItem(name: $0, value: $1) }
+        // 正文里的加号不转义，那头会读成空格
+        u.percentEncodedQuery = u.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        let wait = DispatchSemaphore(value: 0); var out: [String: Any] = [:]
+        URLSession.shared.dataTask(with: u.url!) { d, _, _ in out = d.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]; wait.signal() }.resume()
+        XCTAssertEqual(wait.wait(timeout: .now() + 20), .success, what)
+        return out
+    }
+    func until(_ what: String, _ seconds: Double = 15, file: StaticString = #filePath, line: UInt = #line, _ ok: ([String: Any]) -> Bool) {
+        let from = Date()
+        while Date().timeIntervalSince(from) < seconds { if ok(ctl("log")) { return }; usleep(100_000) }
+        XCTFail("没等到：\(what)，电脑那头是 \(ctl("log"))", file: file, line: line)
+    }
+    func item(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
+    func see(_ e: XCUIElement, _ seconds: Double = 12, file: StaticString = #filePath, line: UInt = #line) { XCTAssertTrue(e.waitForExistence(timeout: seconds), "\(e)", file: file, line: line) }
+    func tap(_ id: String, file: StaticString = #filePath, line: UInt = #line) { let e = item(id); see(e, file: file, line: line); e.tap() }
+    func away(_ seconds: UInt32) { XCUIDevice.shared.press(.home); sleep(seconds); app.activate() }
+    func keepShot(_ name: String) { let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = name; shot.lifetime = .keepAlways; add(shot) }
+
+    /** 填地址，屏幕上出数字，到「电脑」上输进去。 */
+    func pair() {
+        // 上一条配过的不算，每条都从头来
+        ctl("new"); app.launch()
+        tap("paste"); let url = item("url"); see(url); url.tap(); url.typeText(address); tap("connect")
+        enter()
+        see(item("draft"))
+    }
+    /** 把手机上显示的数字输到电脑上。 */
+    func enter() {
+        let code = item("code"); see(code)
+        let ready = NSPredicate(format: "label MATCHES '[0-9]{6}'")
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: ready, evaluatedWith: code)], timeout: 10), .completed)
+        let back = ctl("code", ["v": code.label])
+        XCTAssertTrue(back["ok"] as? Bool == true || back["name"] != nil, "电脑没认这个码")
+    }
+}
+
+/** 对着 ios/tests/far-gateway.ts 那台假电脑：配对码、回来不换页、解锁、中转站、剪贴板、提醒。 */
+final class ReturnFlow: PhoneCase {
+    /** 停在第一段对话的中间，写了一半。 */
+    private func settle() -> (label: String, y: CGFloat) {
+        tap("sidebar"); let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'talk' AND label CONTAINS '首页改成'")).firstMatch
+        see(row); row.tap()
+        let last = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '第 59 条'")).firstMatch
+        see(last); sleep(1)
+        for _ in 0..<3 { app.swipeDown() }
+        sleep(1)
+        let field = item("draft"); field.tap(); field.typeText("half a sentence")
+        sleep(1)
+        return mark()
+    }
+    private func mark() -> (label: String, y: CGFloat) {
+        let all = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '第 '")).allElementsBoundByIndex
+        let e = all.first { $0.frame.minY > 150 && $0.isHittable } ?? all[0]
+        return (e.label, e.frame.minY)
+    }
+    private func same(_ at: (label: String, y: CGFloat), _ round: Int, file: StaticString = #filePath, line: UInt = #line) {
+        for id in ["arriving", "code", "scan"] { XCTAssertFalse(item(id).exists, "第 \(round) 次出现了 \(id)", file: file, line: line) }
+        XCTAssertEqual(item("draft").value as? String, "half a sentence", "第 \(round) 次草稿变了", file: file, line: line)
+        let e = app.staticTexts.matching(NSPredicate(format: "label == %@", at.label)).firstMatch
+        XCTAssertTrue(e.exists, "第 \(round) 次那一条不见了", file: file, line: line)
+        XCTAssertEqual(e.frame.minY, at.y, accuracy: 1.5, "第 \(round) 次滚动位置变了", file: file, line: line)
+    }
+    private func rounds(_ what: String, _ n: Int = 10, _ one: (Int) -> Void) {
+        pair(); let at = settle(), before = ctl("log")["connections"] as? Int ?? 0
+        for i in 1...n { one(i); same(at, i); usleep(1_200_000); same(at, i) }
+        until("接回来了") { $0["online"] as? Bool == true }
+        let log = ctl("log")
+        print("联调：\(what) \(n) 次，重连 \((log["connections"] as? Int ?? 0) - before) 次，草稿和位置没变")
+        XCTAssertEqual(log["wrong"] as? [String], [])
+    }
+
+    // MARK: 回来不换页
+
+    func testAwayFiveSeconds() { rounds("切走 5 秒") { _ in away(5) } }
+    func testAwayThirtySeconds() { rounds("切走 30 秒") { _ in away(30) } }
+    /** 单数次在眼前断，双数次在后台断；断开以后关一会儿再开。 */
+    func testDropped() {
+        rounds("电脑断开再开") { i in
+            if i % 2 == 1 { ctl("down"); sleep(2); ctl("up") }
+            else { XCUIDevice.shared.press(.home); sleep(1); ctl("down"); sleep(3); ctl("up"); app.activate() }
+        }
+    }
+    /** 断得久了才说一声，接上以后自己收起来，断着时错过的那条补上。 */
+    func testQuietLineThenRelaunchFromTheCache() {
+        pair(); let at = settle()
+        ctl("down"); XCTAssertFalse(app.staticTexts["正在接上"].exists)
+        see(app.staticTexts["正在接上"], 9); same(at, 1)
+        ctl("up"); XCTAssertTrue(app.staticTexts["正在接上"].waitForNonExistence(timeout: 14)); same(at, 2)
+
+        // 从系统里划掉再打开，电脑还关着：直接是上次那一页，内容、草稿、位置都是存着的
+        XCUIDevice.shared.press(.home); sleep(2); ctl("down"); app.terminate()
+        app.launchArguments = Self.words + ["-clip", "NO"]; app.launch()
+        see(item("draft"), 6); XCTAssertFalse(item("arriving").exists)
+        XCTAssertEqual(item("draft").value as? String, "half a sentence")
+        see(app.staticTexts.matching(NSPredicate(format: "label == %@", at.label)).firstMatch, 4)
+        see(app.staticTexts["正在接上"], 9)
+        ctl("up"); XCTAssertTrue(app.staticTexts["正在接上"].waitForNonExistence(timeout: 14))
+        // 电脑不认了：直接给配对码
+        ctl("forget"); see(item("code"), 14); see(app.staticTexts["电脑不认这台设备了，重新配对一次就好"])
+    }
+
+    // MARK: 点亮、解锁
+
+    func testLightAndUnlock() {
+        pair(); tap("screen"); ctl("mac", ["dark": "1", "locked": "1"])
+        see(app.staticTexts["屏幕熄着"]); XCTAssertTrue(app.buttons["点亮"].exists && app.buttons["解锁"].exists)
+        app.buttons["点亮"].tap(); see(app.staticTexts["已锁屏"]); XCTAssertEqual(ctl("log")["dark"] as? Bool, false)
+        app.buttons["解锁"].tap()
+        let pass = app.secureTextFields["macPassword"]; see(pass); pass.tap(); pass.typeText("nope\n")
+        see(app.staticTexts["密码不对"]); XCTAssertEqual(ctl("log")["locked"] as? Bool, true)
+        pass.tap(); pass.typeText("swordfish\n")
+        XCTAssertTrue(pass.waitForNonExistence(timeout: 8)); XCTAssertEqual(ctl("log")["locked"] as? Bool, false)
+        XCTAssertTrue(app.staticTexts["已锁屏"].waitForNonExistence(timeout: 5))
+        ctl("mac", ["lost": "1"]); see(app.staticTexts["画面断了，正在接"]); ctl("mac"); XCTAssertTrue(app.staticTexts["画面断了，正在接"].waitForNonExistence(timeout: 8))
+        tap("more"); see(app.buttons["锁屏"]); XCTAssertTrue(app.buttons["熄屏"].exists); XCTAssertFalse(app.buttons["点亮"].exists || app.buttons["解锁"].exists)
+        XCTAssertEqual(ctl("log")["wrong"] as? [String], [])
+    }
+
+    // MARK: 中转站、剪贴板
+
+    func testShelf() {
+        pair(); ctl("tray", ["name": "Forecast.jpg"]); ctl("tray", ["name": "big.bin", "size": "3000000"])
+        tap("sidebar"); let entry = item("shelf"); see(entry)
+        XCTAssertEqual(entry.value as? String, "2"); entry.tap()
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "shelfItem").count, 2); sleep(1); tap("done")
+        see(entry); XCTAssertNotEqual(entry.value as? String, "2", "看过就没")
+        entry.tap(); app.buttons.matching(NSPredicate(format: "label CONTAINS 'big.bin'")).firstMatch.tap()
+        tap("look"); sleep(4)
+        // 预览是系统的页面，关掉回来
+        let bar = app.navigationBars.firstMatch; see(bar)
+        bar.buttons.allElementsBoundByIndex.min { $0.frame.minX < $1.frame.minX }?.tap()
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 8))
+        tap("dropItem"); until("删掉了") { ($0["tray"] as? [Any])?.count == 1 }
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "shelfItem").count, 1)
+    }
+    /** 别处复制的，回来那一刻对一次；电脑上复制的直接到手机上。 */
+    func testClipboard() {
+        app.launchArguments = Self.words + ["-noresume", "YES", "-mode.tall", "trackpad"]
+        pair(); until("对过一次") { ($0["calls"] as? [String])?.contains("clip.now") == true }
+        XCUIDevice.shared.press(.home); sleep(1)
+        ctl("pb", ["text": "别的应用里复制的"])
+        app.activate()
+        until("到电脑上了") { $0["clip"] as? String == "别的应用里复制的" }
+        // 手机上原来就有别的没对过的，刚连上时会先送一次，所以只数后来的
+        func puts() -> Int? { (ctl("log")["calls"] as? [String])?.filter { $0 == "clip.put" }.count }
+        let before = puts()
+        ctl("copy", ["text": "电脑上新复制的"]); sleep(2)
+        let field = item("draft"); field.tap(); field.press(forDuration: 1.2)
+        let paste = app.menuItems["粘贴"]; see(paste); paste.tap()
+        XCTAssertTrue((field.value as? String ?? "").contains("电脑上新复制的"))
+        XCTAssertNotNil(before); XCTAssertEqual(puts(), before, "电脑推来的不倒回去")
+    }
+
+    // MARK: 提醒
+
+    /** 系统给后台的那点时间早过了，连接还在：说明静音那段声音撑住了。 */
+    func testNoticeAfterAMinuteInBackground() {
+        pair(); tap("sidebar"); tap("notice")
+        // 上一回跑完开关还开着，再点就关了
+        let on = item("notify"); see(on); if on.value as? String != "1" { on.tap() }
+        let allow = board.buttons["允许"]; if allow.waitForExistence(timeout: 6) { allow.tap() }
+        see(item("tryNotify")); tap("done")
+        XCUIDevice.shared.press(.home); until("告诉电脑有事说一声") { ($0["rests"] as? [Bool])?.last == true }
+        sleep(60); XCTAssertEqual(ctl("log")["online"] as? Bool, true, "在后台断了")
+        let n = ctl("log")["connections"] as? Int ?? 0
+        ctl("drop"); until("后台自己接回去", 12) { $0["online"] as? Bool == true && $0["connections"] as? Int == n + 1 }
+        // 弹过的编号应用一直记着，每回得换一个
+        let id = UUID().uuidString
+        for _ in 0..<2 { ctl("note", ["id": id, "title": "图标都换好了", "body": "雨天的图标换成新的", "talk": "b"]) }
+        let banner = board.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '图标都换好了'")).firstMatch
+        see(banner, 8)
+        keepShot("banner")
+        banner.tap()
+        see(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '雨天的图标换成新的'")).firstMatch)
+        XCTAssertFalse(item("arriving").exists)
+        XCTAssertEqual(ctl("log")["wrong"] as? [String], [])
+    }
+}
+#endif

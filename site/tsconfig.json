@@ -1,5 +1,5 @@
 {
   "extends": "../tsconfig.json",
-  "compilerOptions": { "types": [] },
-  "include": ["src", "../app/src/env.d.ts"]
+  "compilerOptions": { "types": ["node"] },
+  "include": ["src", "../app/src/env.d.ts", "../phone/src/raw.d.ts"]
 }

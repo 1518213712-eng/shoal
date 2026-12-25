@@ -3,40 +3,38 @@ import { execFile, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 
-function dry(messages, ...args) {
+const bin = fileURLToPath(new URL("../dist/sp-input", import.meta.url));
+const PASS = "Zq7!\"é😀\\k";
+let everything = "";
+function run(messages, ...args) {
   const input = messages.map(m => JSON.stringify(m)).join("\n") + "\n";
-  const out = execFileSync(fileURLToPath(new URL("../dist/sp-input", import.meta.url)), ["--dry-run", ...args], {input, encoding:"utf8"});
+  const out = execFileSync(bin, ["--dry-run", ...args], {input, encoding:"utf8", env:{...process.env, SP_DRY_PASS:PASS}});
+  everything += out;
   return out.trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
 }
-const crop = {id:5,x:-300,y:100,w:600,h:400};
-const display = {k:"display", id:"2", epoch:8, quality:"auto", bounds:[-1440,-200,1440,900],crop};
+const dry = (...a) => run(...a).filter(e => e.k !== "mac");
+const display = {k:"display", id:"2", epoch:8, quality:"auto", bounds:[-1440,-200,1440,900]};
 const click = {k:"click", seq:1, epoch:8, b:"left", x:.5,y:.5};
 const where = {k:"where"};
-const move = {k:"crop", epoch:8, crop:{...crop,x:-1200}};
-const events = dry([display,where,click,where,move,where,click,
-  {...move,epoch:7,crop}, {...move,crop:{...crop,id:6}},
+const events = dry([display,where,click,where,{...click,seq:1,x:0},{...click,seq:9,epoch:7},
   {...click,k:"down",seq:2,x:0,y:0}, {...click,k:"drag",seq:3,x:1,y:1},
   {...click,k:"up",seq:4,x:1,y:1},where,
   {...click,k:"scroll",seq:5,dx:.25,dy:-.25,phase:"begin"},
-  {...click,seq:6,snap:true,rects:[[-896,295,20,20]]},
-  {...click,x:1,seq:7,snap:true,rects:[[-599,295,20,20]]},
+  {...click,seq:6,snap:true,rects:[[-716,245,20,20]]},
+  {...click,x:1,seq:7,snap:true,rects:[[-25,245,20,20]]},
 ]);
 const points = name => events.filter(e => e.event === name).map(e => [e.x,e.y]);
-assert.deepEqual(points("down"),[[-150,300],[-1200,100],[-894,300],[-601,300]]);
-assert.deepEqual(points("drag"),[[-601,499],[-601,499]]);
-assert.deepEqual(events.filter(e=>e.k==="at").map(e=>[e.x,e.y,e.epoch,e.seq]),[[.5,.5,8,1],[599/600,399/400,8,4]]);
+assert.deepEqual(points("down"),[[-720,250],[-1440,-200],[-714,250],[-8,250]]);
+assert.deepEqual(points("drag"),[[-1,699],[-1,699]]);
+assert.deepEqual(events.filter(e=>e.k==="at").map(e=>[e.x,e.y,e.epoch,e.seq]),[[.5,.5,8,1],[1439/1440,899/900,8,4]]);
 const wheel = events.find(e=>e.event==="wheel");
-assert.deepEqual([wheel.dx,wheel.dy],[150,-100]);
-assert.deepEqual(dry([{...display,crop:{...crop,w:0}},click,where]),[]);
-const offscreen = dry([display,{...click,k:"down"},{...move,crop:{...crop,x:50}},where,
-  {...click,seq:2},move,{...click,seq:3}]);
-assert.deepEqual(offscreen.map(e=>e.event),["move","down","up","move","down","up"]);
+assert.deepEqual([wheel.dx,wheel.dy],[360,-225]);
 for (const args of [[],["--no-login"]]) {
   const [trace,reply] = dry([{k:"lock"}], ...args);
   assert.equal(trace.event,args.length ? "ctrl-cmd-q" : "SACLockScreenImmediate");
   assert.deepEqual(reply,{k:"locked",ok:true});
 }
-console.log("dry: crop, move, stale epoch/id/seq, cursor, click, snap, drag, scroll, invalid, lock + fallback passed");
+console.log("dry: stale epoch/seq, cursor, click, snap, drag, scroll, lock + fallback passed");
 const media = ["play","next","prev","louder","quieter","mute","bad"].map(key=>({k:"media",key}));
 assert.deepEqual(dry(media).map(e=>e.data), [16,17,18,0,1,7].flatMap(n=>[n*65536+0xa00,n*65536+0xb00]));
 const modified = dry([display,{...click,mods:["cmd","shift"]},
@@ -79,16 +77,68 @@ const advance = seconds => ({k:"advance",seconds});
 const idle = dry([key("KeyA"),advance(59),{k:"text",s:"a"},advance(59),where,status,advance(1),status,key("KeyA",false)]);
 assert.deepEqual(idle.map(e=>e.event === "raw" ? e.down : e.k ?? e.event),[true,"stroke","at","status",false,"status"]);
 console.log("dry: raw down/up, repeat, modifiers, release, EOF and 60s idle OK");
-assert.deepEqual(dry([key("KeyA"),key("KeyA",false)],"--asleep").map(e=>e.event),["wake","raw","raw"]);
+
+// 黑着的第一下只点亮，对应的抬起也没有下文，第二下才算。
+const names = list => list.map(e => e.event ?? e.k);
+const second = {...click,seq:5};
+for (const [name,first] of [
+  ["click",[click]],["down/up",[{...click,k:"down"},{...click,k:"up",seq:2}]],
+  ["drag",[{...click,k:"drag"}]],["text",[{k:"text",s:"abc"}]],["key",[{k:"key",key:"a"}]],
+  ["raw",[key("KeyB"),key("KeyB",false)]],
+]) assert.deepEqual(names(dry([display,...first,second],"--asleep")),["wake","move","down","up"],name);
+assert.deepEqual(names(dry([display,key("KeyA"),key("KeyA",false),key("KeyA"),key("KeyA",false)],"--asleep")),["wake","raw","raw"]);
+assert.deepEqual(names(dry([display,click,second],"--asleep","--no-light")),["wake","wake"]);
+assert.deepEqual(names(dry([display,{k:"media",key:"mute"}],"--asleep")),["media","media"]);
+assert.deepEqual(names(dry([display,{...click,k:"up"}],"--asleep")),[]);
+console.log("dry: dark screen swallows only the first press OK");
+
+// 点亮、状态主动报
+const mac = (dark,locked) => ({k:"mac",dark,locked}), lit = ok => ({k:"lit",ok}), wake = {event:"wake"};
+assert.deepEqual(run([]),[mac(false,false)]);
+assert.deepEqual(run([where]).filter(e=>e.k==="mac"),[mac(false,false)]);
+assert.deepEqual(run([{k:"light"},{k:"light"}],"--asleep"),[mac(true,false),wake,mac(false,false),lit(true),wake,lit(true)]);
+assert.deepEqual(run([{k:"light"}],"--asleep","--no-light"),[mac(true,false),wake,lit(false)]);
+
+// 解锁：没锁、对的、错的、没权限、点不亮、打完还锁着
+const unlock = pass => ({k:"unlock",pass}), answer = (ok,why) => why ? {k:"unlocked",ok,why} : {k:"unlocked",ok};
+const typed = [{event:"shift"},{code:0,flags:0x100000,event:"stroke",wrap:[]},{code:51,flags:0,event:"stroke",wrap:[]},
+  {event:"type",n:[...PASS].length},{code:36,flags:0,event:"stroke",wrap:[]}], check = {event:"check"};
+for (const [name,args,pass,want] of [
+  ["not locked",[],PASS,[answer(true)]],
+  ["right",["--locked"],PASS,[wake,check,...typed,mac(false,false),answer(true)]],
+  ["right while dark",["--locked","--asleep"],PASS,[wake,check,...typed,mac(false,false),answer(true)]],
+  ["wrong",["--locked"],PASS+"x",[wake,check,answer(false,"wrong")]],
+  ["empty",["--locked"],"",[wake,check,answer(false,"wrong")]],
+  ["no access",["--locked","--no-access"],PASS,[wake,answer(false,"denied")]],
+  ["stays dark",["--locked","--asleep","--no-light"],PASS,[wake,answer(false,"dark")]],
+  ["still locked",["--locked","--stuck"],PASS,[wake,check,...typed,answer(false,"failed")]],
+]) {
+  const [first,...rest] = run([unlock(pass)],...args);
+  assert.deepEqual(first,mac(args.includes("--asleep"),args.includes("--locked")),name);
+  assert.deepEqual(rest,want,name);
+}
+// 解锁之后的输入照常。写法不对的也要有回话，键序、空白、转义不挑。
+assert.deepEqual(names(run([display,unlock(PASS),click],"--locked")).slice(-4),["unlocked","move","down","up"]);
+const raw = text => execFileSync(bin,["--dry-run","--locked"],{input:text,encoding:"utf8",env:{...process.env,SP_DRY_PASS:PASS}}).trim().split("\n").map(l=>JSON.parse(l)).at(-1);
+const escaped = [...Array(PASS.length).keys()].map(i=>"\\u"+PASS.charCodeAt(i).toString(16).padStart(4,"0")).join("");
+assert.deepEqual(raw(` { "pass" : "${escaped}" , "k" : "unlock" } \n`),answer(true));
+assert.deepEqual(raw(JSON.stringify(unlock(PASS))),answer(true),"last line without newline");
+assert.deepEqual(raw('{"k":"unlock","pass":7}\n'),answer(false,"failed"));
+assert.deepEqual(raw('{"k":"unlock"}\n'),answer(false,"failed"));
+// 太长的一句丢掉，后面的照常
+assert.deepEqual(raw("x".repeat(3<<20)+"\n"+JSON.stringify(unlock(PASS))+"\n"),answer(true));
+for (const part of [PASS,JSON.stringify(PASS).slice(1,-1),"Zq7","\\\\k"]) assert.ok(!everything.includes(part),"password leaked");
+console.log("dry: light, mac, unlock (6 answers), parsing, no password in output OK");
 
 // 只向本测试新开的 dry 进程发信号。保持标准输入打开，确保走信号路径。
-const child = execFile(fileURLToPath(new URL("../dist/sp-input", import.meta.url)), ["--dry-run"], {timeout:5000});
+const child = execFile(bin, ["--dry-run"], {timeout:5000});
 const stopped = once(child,"close");
 let output = "";
 child.stdout.on("data",chunk => { output += chunk; });
+await once(child.stdout,"data");
 child.stdin.write(JSON.stringify(key("MetaRight")) + "\n");
 await once(child.stdout,"data");
 child.kill("SIGTERM");
 assert.deepEqual(await stopped,[0,null]);
-assert.deepEqual(output.trim().split("\n").map(line=>JSON.parse(line).down),[true,false]);
-console.log("dry: wake before raw and signal cleanup OK");
+assert.deepEqual(output.trim().split("\n").slice(1).map(line=>JSON.parse(line).down),[true,false]);
+console.log("dry: signal cleanup OK");

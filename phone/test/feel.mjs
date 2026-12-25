@@ -1,4 +1,4 @@
-// 手感：真的 Chrome 里用手指拖面板、滑卡片、点水，量水的帧率，试键盘被系统收起、返回键、常亮。用演示数据，不连电脑。
+// 手感：真的 Chrome 里用手指滑卡片、点水，量水的帧率，试键盘被系统收起、常亮、换语言、英文引号。用演示数据，不连电脑。
 // node phone/test/feel.mjs
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -285,99 +285,36 @@ async function page(query, fn, { reduce = false, before = "" } = {}) {
   } finally { cdp.close(); chrome.proc.kill("SIGTERM"); await sleep(150); await rm(dir, { recursive: true, force: true }).catch(() => {}); }
 }
 
-const top = `document.getElementById("progress-sheet").getBoundingClientRect().top`, layer = `document.getElementById("progress-layer")`;
+/** 眼前那张卡片正中间的高度：卡片多高跟着字走，不能写死。 */
+const cardY = (js) => js(`(r => r.top + r.height / 2)(document.querySelector('.ask-card[data-front="true"]').getBoundingClientRect())`);
+/** 从画面页打开「快捷动作」：整页盖住水。 */
+const cover = async ({ js, tap }) => { await tap('[data-name="bolt"]'); await waitFor("盖上了", () => js(`!document.getElementById("pocket-layer").hidden`)); await sleep(400); };
+const uncover = async ({ js }) => { await js(`document.querySelector("#pocket-layer .panel-head button, #pocket-layer header button, #pocket-layer button").click()`); await waitFor("收起来了", () => js(`document.getElementById("pocket-layer").hidden`)); await sleep(300); };
 const groups = {
-  async 面板() {
-    await page("", async ({ js, drag, tap, touch }) => {
-      await sleep(400);
-      await tap("#btn-progress"); await sleep(600);
-      assert.ok(await js(`(() => {
-        const b = document.getElementById("btn-kb");
-        b.focus(); b.click();
-        return document.getElementById("bottombar").getAttribute("aria-hidden") === "true" &&
-          getComputedStyle(b).pointerEvents === "none" && ${layer}.contains(document.activeElement) &&
-          document.getElementById("app").dataset.kb === "false";
-      })()`), "面板隔离背景的读屏、焦点和点击");
-      const half = await js(top);
-      assert.ok(half > 200 && half < 500, `先开到半屏：${half}`);
-      // 慢慢拖一点再停住：回原来那档；拖着的时候跟手
-      await touch("touchStart", [195, half + 20]);
-      for (let i = 1; i <= 8; i++) { await touch("touchMove", [195, half + 20 - i * 8]); await sleep(16); }
-      const held = await js(top);
-      assert.ok(half - held > 40 && half - held <= 66, `跟着手指走（头几像素用来认方向）：${half - held}`);
-      await sleep(120); await touch("touchEnd"); await sleep(500);
-      assert.equal(await js(top), half, "放手停住的，回半屏");
-      await drag([195, half + 200], [195, half + 60], 120); await sleep(600);
-      const full = await js(top);
-      assert.ok(full < 30, `往上甩去全屏：${full}`);
-      // 全屏里滚列表，滚的是列表不是面板
-      await drag([195, 600], [195, 380], 160); await sleep(400);
-      const rolled = await js(`document.getElementById("progress-list-view").scrollTop`);
-      assert.ok(rolled > 60 && (await js(top)) === full, `列表滚了 ${rolled}`);
-      // 展开一段再回来：还在原来的位置，焦点回到那一行
-      await tap(`([...document.querySelectorAll(".talk-main")].find((x) => { const r = x.getBoundingClientRect(); return r.top > 120 && r.bottom < 800; }))`); await sleep(500);
-      assert.ok(await js(`!document.getElementById("progress-detail-view").hidden && document.activeElement.id === "btn-progress-back"`), "展开成详情");
-      await tap("#btn-progress-back"); await sleep(500);
-      assert.ok(await js(`document.getElementById("progress-detail-view").hidden && document.activeElement.classList.contains("talk-main")`), "回到列表");
-      assert.equal(await js(`document.getElementById("progress-list-view").scrollTop`), rolled, "回到原来的位置");
-      // 中途改主意：展开到一半就返回，不留半张
-      await js(`document.querySelector(".talk-main").click()`); await sleep(90); await js(`document.getElementById("btn-progress-back").click()`); await sleep(600);
-      assert.ok(await js(`document.getElementById("progress-detail-view").hidden && !document.getElementById("progress-list-view").inert`));
-      // 往下甩：先回半屏，再甩就关
-      await drag([195, 40], [195, 180], 130); await sleep(600);
-      assert.equal(await js(top), half, "从全屏往下甩回半屏");
-      await drag([195, half + 20], [195, half + 160], 110); await sleep(600);
-      assert.deepEqual(await js(`[${layer}.hidden,document.activeElement.id,${layer}.dataset.open]`), [true,"btn-progress","false"], "再甩就关，焦点还给按钮");
-      // 返回键：先退详情，再收面板，不离开网页
-      await tap("#btn-progress"); await sleep(500); await js(`document.querySelector(".talk-main").click()`); await sleep(500);
-      await js("history.back()"); await sleep(500);
-      assert.ok(await js(`document.getElementById("progress-detail-view").hidden && !${layer}.hidden`), "返回键先退详情");
-      await js("history.back()"); await sleep(600);
-      assert.ok(await js(`${layer}.hidden && !!document.getElementById("app")`), "再按收面板");
-      // 带着详情关掉再开，历史不乱
-      await tap("#btn-progress"); await sleep(500); await js(`document.querySelector(".talk-main").click()`); await sleep(400); await tap("#btn-progress-close"); await sleep(700);
-      await tap("#btn-mac"); await sleep(400); await js("history.back()"); await sleep(500);
-      assert.ok(await js(`document.getElementById("menu-layer").hidden && ${layer}.hidden && location.search.includes("demo")`), "菜单也归返回键管");
-      // 关到一半又点开
-      await tap("#btn-progress"); await sleep(500); await js(`document.getElementById("btn-progress-close").click()`); await sleep(100); await js(`document.getElementById("btn-progress").click()`); await sleep(900);
-      assert.equal(await js(top), half, "关到一半再开，照样到半屏");
-      assert.ok(await js('!document.querySelector("#progress-list-view").inert && !document.querySelector("#progress-list-view").hasAttribute("aria-hidden")'), "带着详情关闭再开，可以操作列表");
-    });
-  },
   async 按下反馈() {
-    await page("", async ({ js, touch, drag, tap }) => {
+    await page("&asks=1&many=1", async ({ js, touch, drag, tap }) => {
       await sleep(800);
       const front = '.ask-card[data-front="true"]';
-      for (const i of [1, 2]) {
-        if (i === 2) { await drag([300, 720], [60, 720], 140); await sleep(800); }
-        for (const part of ["deny", "allow"]) {
-          const sel = JSON.stringify(front + " .ask-" + part);
-          const [x,y] = await js(`(() => {const r = document.querySelector(${sel}).getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()`);
-          const read = `(() => {const b=document.querySelector(${sel}),s=getComputedStyle(b); return [b.closest("article").dataset.id,document.elementFromPoint(${x},${y})===b,b.hasAttribute("data-down"),s.transform,s.filter,s.backgroundColor]})()`;
-          const before = await js(read);
-          await touch("touchStart", [x,y]); await sleep(110);
-          const down = await js(read);
-          assert.deepEqual(down.slice(0,3), ["demo-ask-"+i,true,true]);
-          assert.notEqual(down[3], before[3]);
-          assert.notDeepEqual(down.slice(4), before.slice(4));
-          console.log(i, part, down.slice(3).join(" "));
-          await touch("touchCancel"); await sleep(390);
-          assert.deepEqual(await js(read), before);
-        }
+      for (const part of [".ask-deny", ".ask-allow"]) {
+        const sel = JSON.stringify(front + " " + part);
+        const [x,y] = await js(`(() => {const r = document.querySelector(${sel}).getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()`);
+        const read = `(() => {const b=document.querySelector(${sel}),s=getComputedStyle(b); return [b.closest("article").dataset.id,b.contains(document.elementFromPoint(${x},${y})),b.hasAttribute("data-down"),s.transform+s.filter+s.backgroundColor]})()`;
+        const before = await js(read);
+        await touch("touchStart", [x,y]); await sleep(110);
+        const down = await js(read);
+        assert.deepEqual(down.slice(0,3), ["demo-ask-1",true,true]);
+        assert.notEqual(down[3], before[3]);
+        await touch("touchCancel"); await sleep(390);
+        assert.deepEqual(await js(read), before);
       }
-      await js('document.querySelector("#ask-track").style.scrollSnapType="none";document.querySelector("#ask-track").scrollLeft=240');
+      await js('document.querySelector("#ask-track").style.scrollSnapType="none";document.querySelector("#ask-track").scrollLeft=190');
       await sleep(800);
       await tap(front + " .ask-allow"); await sleep(350);
-      assert.equal(await js('document.querySelectorAll(".ask-card").length'), 2, "滑到半路停着也不能批准");
-      await tap("#btn-progress"); await sleep(600);
-      await js('document.getElementById("btn-kb").focus();document.getElementById("btn-kb").click()');
-      assert.ok(await js(`${layer}.contains(document.activeElement) && document.getElementById("app").dataset.kb === "false"`), "没有 inert 时焦点和点击也不能穿过面板");
-      await js('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Tab",bubbles:true}))');
-      assert.ok(await js(`${layer}.contains(document.activeElement)`));
+      assert.equal(await js('document.querySelectorAll(".ask-card").length'), 3, "滑到半路停着也不能批准");
     }, { before: "delete HTMLElement.prototype.inert; delete Array.prototype.at; delete window.structuredClone;" });
   },
   async 卡片() {
-    await page("&asks=long", async ({ js, drag, tap, touch }) => {
+    await page("&asks=long&many=1", async ({ js, drag, tap, touch }) => {
       const front = `document.querySelector('.ask-card[data-front="true"]')`;
       await sleep(700);
       assert.equal(await js(`${front}.dataset.id`), "demo-ask-1");
@@ -385,25 +322,20 @@ const groups = {
       // 从正文上起手也滑得动
       const mid = await js(`(() => { const r = ${front}.querySelector(".ask-detail").getBoundingClientRect(); return r.top + r.height / 2; })()`);
       await drag([300, mid], [60, mid], 140); await sleep(700);
-      assert.equal(await js(`${front}.dataset.id`), "demo-ask-2", "从命令上起手，左滑到第二条");
-      await drag([100, 720], [330, 720], 140); await sleep(700);
+      assert.equal(await js(`${front}.dataset.id`), "demo-ask-3", "从命令上起手，左滑到第二条");
+      { const y = await cardY(js); await drag([100, y], [330, y], 140); } await sleep(700);
       assert.equal(await js(`${front}.dataset.id`), "demo-ask-1", "右滑回第一条");
       await sleep(300);
       // 在页面里掐着时间连点，不受这边来回通信快慢的影响
       await js(`(async () => { const b = ${front}.querySelector(".ask-allow"); b.click(); await new Promise((r) => setTimeout(r, 420)); b.click(); })()`); await sleep(200);
-      assert.equal(await js(`document.querySelectorAll(".ask-card").length`), 2, "连点两下只是展开，不会批掉");
+      assert.equal(await js(`document.querySelectorAll(".ask-card").length`), 3, "连点两下只是展开，不会批掉");
       assert.ok(await js(`(() => { const d = ${front}.querySelector(".ask-detail"); return ${front}.dataset.open === "true" && d.scrollHeight <= d.clientHeight + 1; })()`), "完整命令都露出来");
       await sleep(400);
       await tap('.ask-card[data-front="true"] .ask-allow');
-      assert.equal(await js(`document.querySelectorAll(".ask-card:not([data-leaving])").length`), 2, "慢速第三次补点也不批");
-      await drag([300, 720], [60, 720], 140); await sleep(700);
-      assert.equal(await js(`${front}.dataset.id`), "demo-ask-2", "左滑到第二条");
-      await tap('.ask-card[data-front="true"] .ask-allow'); await sleep(700);
-      assert.deepEqual(await js(`[...document.querySelectorAll(".ask-card")].map((x) => x.dataset.id)`), ["demo-ask-1"], "批的是眼前这条");
-      await sleep(500);
-      const kind = await js(`(() => { const a = ${front}.querySelector(".ask-allow").getBoundingClientRect(), d = ${front}.querySelector(".ask-deny").getBoundingClientRect(); return [d.right <= a.left, d.height >= 48, a.height >= 48]; })()`);
-      assert.deepEqual(kind, [true, true, true], "拒绝在左，允许在右，都够高");
-      for (const sel of [".ask-card .ask-deny", ".ask-card .ask-allow", "#btn-kb", "#btn-mac"]) {
+      assert.equal(await js(`document.querySelectorAll(".ask-card:not([data-leaving])").length`), 3, "慢速第三次补点也不批");
+      const kind = await js(`(() => { const a = ${front}.querySelector(".ask-allow").getBoundingClientRect(), d = ${front}.querySelector(".ask-deny").getBoundingClientRect(); return [a.bottom <= d.top || d.right <= a.left, d.height >= 48, a.height >= 48]; })()`);
+      assert.deepEqual(kind, [true, true, true], "允许和拒绝分得开，都够高");
+      for (const sel of [".ask-card .ask-deny", ".ask-card .ask-allow", "#chat .submit"]) {
         const look = `(() => { const c = getComputedStyle(document.querySelector("${sel}")); return c.transform + c.opacity + c.backgroundColor; })()`, was = await js(look), [x, y] = await js(`(() => { const r = document.querySelector("${sel}").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
         await touch("touchStart", [x, y]); const now = await js(look); await touch("touchCancel"); await sleep(350);
         assert.notEqual(now, was, `${sel} 手指一按就有反应`);
@@ -415,12 +347,14 @@ const groups = {
       await touch("touchStart", [150, 100], [240, 100]); for (let i = 1; i < 8; i++) await touch("touchMove", [150 - i * 9, 100], [240 + i * 9, 100]); await touch("touchEnd");
       await drag([195, 24], [195, 300], 120); await sleep(200);
       assert.deepEqual(await js("[visualViewport.scale, scrollY, document.getElementById('app').getBoundingClientRect().top]"), [1, 0, 0]);
-      const small = await js(`[...document.querySelectorAll("#bottombar button, .ask-card button, .mac-btn")].filter((x) => x.offsetParent && x.getBoundingClientRect().height < 48).map((x) => x.id || x.className)`);
+      const small = await js(`[...document.querySelectorAll(".ask-card .ask-btn")].filter((x) => x.offsetParent && x.getBoundingClientRect().height < 48).map((x) => x.id || x.className)`);
       assert.deepEqual(small, [], "按钮都不矮于 48");
+      await tap('.ask-card[data-front="true"] .ask-deny'); await sleep(900);
+      assert.deepEqual(await js(`[...document.querySelectorAll(".ask-card")].map((x) => x.dataset.id)`), ["demo-ask-3", "demo-ask-4"], "拒的是眼前这条");
     });
   },
   async 水() {
-    await page("&asks=0", async ({ cdp, sid, js, touch, tap, fps }) => {
+    await page("&asks=0&page=screen", async ({ cdp, sid, js, touch, tap, fps }) => {
       await sleep(900);
       const calm = await fps("pad-water", 1500);
       assert.ok(calm > 18 && calm < 38, `平时每秒 30 帧上下：${calm.toFixed(1)}`);
@@ -430,9 +364,9 @@ const groups = {
       await touch("touchStart", [100, 450]); const swipe = (async () => { for (let i = 0; i < 40; i++) { await touch("touchMove", [100 + i * 5, 450 + i * 3]); await sleep(16); } })(), busy = await fps("pad-water", 600); await swipe; await touch("touchEnd");
       assert.ok(busy > 40, `划的时候跟得上：${busy.toFixed(1)}`);
       const last = performance.now();
-      await tap("#btn-progress"); await sleep(500);
+      await cover({ js, tap });
       assert.equal(await fps("pad-water", 500), 0, "面板盖住就停");
-      await tap("#btn-progress-close"); await sleep(400);
+      await uncover({ js });
       assert.ok((await fps("pad-water", 500)) > 10, "收起来接着动");
       await js(`Object.defineProperty(document, "hidden", { value: true, configurable: true }); document.dispatchEvent(new Event("visibilitychange"))`);
       assert.equal(await fps("pad-water", 500), 0, "切到后台就停");
@@ -447,21 +381,41 @@ const groups = {
     });
   },
   async 静止() {
-    await page("&asks=0", async ({ js, fps, tap, touch }) => {
+    await page("&asks=0&page=screen", async ({ js, fps, tap, touch }) => {
       await sleep(600);
       const n = await js(`__puts["pad-water"] ?? 0`);
       assert.ok(n >= 1, "不动也得画出来一帧");
       await touch("touchStart", [195, 500]); await sleep(40); await touch("touchEnd");
       assert.equal(await fps("pad-water", 800), 0, "减少动态效果时水是静止的");
-      await tap("#btn-progress"); await sleep(400);
-      assert.ok(await js(`!${layer}.hidden && ${top} > 200`));
-      await tap("#btn-progress-close"); await sleep(400);
-      assert.ok(await js(`${layer}.hidden`));
+      await cover({ js, tap });
+      await uncover({ js });
     }, { reduce: true });
+  },
+  async 换语言() {
+    await page("&asks=0", async ({ js }) => {
+      await sleep(500);
+      // 演示的内容也跟着换，所以换完以后对话区里一个汉字都不该剩
+      const words = `document.querySelector("#chat").textContent + document.querySelector("#chat textarea").placeholder`, han = /[\u4e00-\u9fff]+/;
+      assert.match(await js(words), han);
+      await js(`[...document.querySelectorAll("#sidebar .side-foot button")].at(-1).click()`);
+      await waitFor("设置里的英文", () => js(`(b => b && (b.click(), true))([...document.querySelectorAll("#pocket-layer button")].find((x) => x.textContent.trim() === "English"))`));
+      await sleep(1500);
+      assert.equal((await js(words)).match(han)?.[0], undefined, "旧行也换成英文");
+    });
+  },
+  async 引号() {
+    await page("&asks=1&lang=en", async ({ js }) => {
+      await sleep(500);
+      // 中文字体里的弯引号占一个整字，混在英文里像多出一个空格
+      for (const font of ["serif", "sans", "system"]) for (const [cls, host] of [["answer lat", "#chat"], ["ask-title", ".ask-card"]]) {
+        const wide = await js(`(async () => { document.documentElement.lang = "en"; document.body.dataset.font = "${font}"; const e = document.createElement("div"); e.className = "${cls}"; e.textContent = "“x”"; document.querySelector("${host}").append(e); await new Promise((ok) => setTimeout(ok, 80)); await document.fonts.ready; const r = document.createRange(); r.setStart(e.firstChild, 0); r.setEnd(e.firstChild, 1); const w = r.getBoundingClientRect().width / parseFloat(getComputedStyle(e).fontSize); e.remove(); return w; })()`);
+        assert.ok(wide < 0.6, `${font} ${cls} 的引号宽 ${wide.toFixed(2)} 个字`);
+      }
+    });
   },
   async 键盘和常亮() {
     const before = `window.__lock = { asked: 0, held: 0 }; Object.defineProperty(navigator, "wakeLock", { value: { request: () => { __lock.asked++; return new Promise((ok) => setTimeout(() => { __lock.held++; const w = new EventTarget(); w.release = async () => { __lock.held--; w.dispatchEvent(new Event("release")); }; ok(w); }, 2000)); } } });`;
-    await page("", async ({ js, tap, size }) => {
+    await page("&page=screen&asks=1", async ({ js, tap, size }) => {
       const open = `document.getElementById("app").dataset.kb`;
       await sleep(500);
       await tap("#btn-kb"); await sleep(300);
@@ -489,10 +443,9 @@ const groups = {
 };
 
 const only = process.argv.slice(2), names = Object.keys(groups).filter((n) => !only.length || only.includes(n));
-// 甩面板要看松手时多快，几个 Chrome 抢着跑时事件会晚到：它单独先跑，别的再一起
-const alone = names.filter((n) => n === "面板"), rest = names.filter((n) => n !== "面板");
-names.splice(0, names.length, ...alone, ...rest);
-const done = [...(await Promise.allSettled(alone.map((n) => groups[n]()))), ...(await Promise.allSettled(rest.map((n) => groups[n]())))];
+// 一次只开一个 Chrome：几个抢着跑，帧率和甩的快慢都量不准
+const done = [];
+for (const n of names) { done.push(...await Promise.allSettled([groups[n]()])); console.log(done.at(-1).status === "fulfilled" ? "过" : "没过", n); }
 done.forEach((r, i) => console.log(r.status === "fulfilled" ? `PASS ${names[i]}` : `FAIL ${names[i]}：${r.reason?.stack ?? r.reason}`));
 server.close();
 process.exit(done.some((r) => r.status === "rejected") ? 1 : 0);

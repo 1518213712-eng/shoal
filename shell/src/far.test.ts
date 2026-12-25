@@ -38,7 +38,13 @@ test("拒绝公网明文、伪造主机、路径和坏口令", () => {
     "http://10.0.0.1@host", "http://desk.local", "file://a", "ws://10.0.0.1", "https://x:123@y", "https://x:0", "https://x?x", "https://x/..", "https://x\\host", "https://x:65536"]) {
     expect(() => pairing(invalid + "/#" + secret)).toThrow();
   }
-  for (const invalid of [null, {}, base, base+"#"+secret, base+"/#", base+"/#bad", base+"/#"+secret+"?", base+"/#"+secret+"#"]) expect(() => pairing(invalid)).toThrow();
+  for (const invalid of [null, {}, base+"#"+secret, base+"/#", base+"/#bad", base+"/#"+secret+"?", base+"/#"+secret+"#"]) expect(() => pairing(invalid)).toThrow();
+});
+test("只有地址的也收：https 域名，局域网 http 要带端口", () => {
+  for (const [link, at] of [[base, base], [" https://Desk.Example/\n", base], ["http://192.168.1.8:51234", "http://192.168.1.8:51234"], ["http://10.0.0.2:51234/", "http://10.0.0.2:51234"]])
+    expect(pairing(link)).toEqual({ base: at });
+  for (const bad of ["", "desk.example", "http://192.168.1.8", "http://desk.example:51234", "http://8.8.8.8:51234", "http://127.0.0.1:51234", "https://desk.example/x", "https://desk.example//",
+    "https://a@desk.example", "https://desk.example?x", "https://desk.example/#", "http://192.168.1.8:0", "http://192.168.1.8:99999", "file:///etc", "javascript:alert(1)"]) expect(() => pairing(bad), bad).toThrow();
 });
 test("只认同一窗口、同一主框架和内置页面", () => {
   const frame = { url: page } as Electron.WebFrameMain;

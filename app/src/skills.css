@@ -1154,8 +1154,7 @@
 #skills .sk-picked button:hover {background:color-mix(in srgb,var(--coral) 11%,transparent);color:var(--coral);}
 #skills .sk-picked button .ic {width:13px;height:13px;}
 #skills .sk-audit { margin-top: 8px; color: var(--soft); font-size: 12px; }
-#skills .sk-audit summary { cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
-#skills .sk-audit summary b { font: 500 11px var(--mono); }
+#skills .sk-audit .fd-h b { font: 500 11px var(--mono); }
 #skills .sk-audit-list { margin-top: 6px; border-top: 1px solid var(--line); }
 #skills .sk-audit-row { display: flex; justify-content: space-between; gap: 12px; padding: 6px 2px; border-bottom: 1px solid var(--line); }
 #skills .sk-audit-row span { min-width: 0; color: var(--ink); font-family: var(--mono); }

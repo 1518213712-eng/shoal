@@ -1,0 +1,268 @@
+// 真后台、真桌面界面、真手机网页一起跑一遍。两个无头标签页，全靠界面上的点按；只有断线和换屏幕用演示后台的开关。
+// nice -n 10 node tools/try/meet.mjs [pair cut screen tray leave restart] ；SHOTS=目录 没过时、过了都存图
+import { strict as assert } from "node:assert";
+import { spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { CdpClient, evalIn, launchChrome, sleep, waitFor } from "../../phone/test/chrome.mjs";
+
+const repo = path.resolve(import.meta.dirname, "../.."), all = ["pair", "cut", "screen", "tray", "leave", "restart"], parts = process.argv.slice(2).filter((x) => all.includes(x));
+const t0 = Date.now(), say = (s) => console.log(`${((Date.now() - t0) / 1000).toFixed(1)}s ${s}`);
+const tmp = await mkdtemp(path.join(os.tmpdir(), "shoal-meet-")), keep = path.join(tmp, "keep"), sum = (b) => createHash("sha256").update(b).digest("hex");
+const free = (p) => new Promise((ok) => { const s = net.createServer().once("error", () => ok(false)).listen(p, "127.0.0.1", () => s.close(() => ok(true))); });
+let port;
+do port = 20000 + Math.floor(Math.random() * 9000); while (!(await free(port) && await free(port + 1) && await free(port + 2)));
+const at = `http://127.0.0.1:${port}`, stage = (what) => fetch(`${at}/stage/${what}`);
+
+// ---------- 后台 ----------
+let hub, log = "";
+const gone = (p) => p.exitCode !== null || p.signalCode !== null;
+async function start() {
+  log = "";
+  hub = spawn(path.join(repo, "node_modules/.bin/tsx"), ["tools/try/stage.ts", String(port), "--door", `--keep=${keep}`], { cwd: repo, detached: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, HOME: tmp, SHARK_HOME: tmp } });
+  for (const s of [hub.stdout, hub.stderr]) s.on("data", (d) => { log += d; });
+  await waitFor("后台起来", () => log.includes("#key="), 40000);
+}
+async function stop() {
+  // 记住要停的是哪一个：重启时 hub 会换成新的，晚到的强杀不能落到新的头上
+  const old = hub;
+  if (!old || gone(old)) return;
+  const over = new Promise((ok) => old.once("exit", ok)), kill = (sig) => { try { process.kill(-old.pid, sig); } catch { /* 已经退了 */ } };
+  kill("SIGTERM");
+  const late = setTimeout(() => kill("SIGKILL"), 6000);
+  await over; clearTimeout(late);
+}
+
+// ---------- 浏览器 ----------
+let chrome, cdp, desk, phone;
+async function tab(url, { w, h, mobile = false, before = "" }) {
+  const context = (await cdp.send("Target.createBrowserContext")).browserContextId;
+  const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank", browserContextId: context }), { sessionId: sid } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
+  const send = (m, p = {}) => cdp.send(m, p, sid), js = (x) => evalIn(cdp, sid, x), errors = [];
+  cdp.on(sid, "Runtime.exceptionThrown", (p) => errors.push(p.exceptionDetails.exception?.description ?? p.exceptionDetails.text));
+  await send("Page.enable"); await send("Runtime.enable"); await send("DOM.enable");
+  await send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile });
+  await send("Emulation.setFocusEmulationEnabled", { enabled: true });
+  if (mobile) await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  const down = path.join(tmp, `down-${mobile ? "phone" : "desk"}`); await mkdir(down, { recursive: true });
+  await cdp.send("Browser.setDownloadBehavior", { behavior: "allow", browserContextId: context, downloadPath: down });
+  await send("Page.addScriptToEvaluateOnNewDocument", { source: before });
+  await send("Page.setInterceptFileChooserDialog", { enabled: true });
+  let chooser;
+  cdp.on(sid, "Page.fileChooserOpened", (p) => chooser?.(p));
+  await send("Page.navigate", { url });
+  const until = (label, x, ms = 10000) => waitFor(label, () => js(x), ms, 60);
+  /** 在元素正中间真按一下：被盖住、点不到的，这里就会露馅。 */
+  const press = async (label, x) => {
+    // 还在滑动的不按：人也是等它停下来才点得准
+    const look = () => js(`(() => { const e = ${x}; if (!e) return; e.scrollIntoView({ block: "nearest" }); const r = e.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2, on = document.elementFromPoint(x, y); return r.width && !e.disabled && on && (e.contains(on) || on.contains(e)) ? [x, y] : undefined; })()`);
+    const spot = await waitFor(label, async () => { const one = await look(); if (!one) return; await sleep(70); const two = await look(); return two && Math.hypot(one[0] - two[0], one[1] - two[1]) < 1 && two; }, 10000, 40);
+    const mouse = (type) => send("Input.dispatchMouseEvent", { type, x: spot[0], y: spot[1], button: "left", clickCount: 1 });
+    if (mobile) { await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: spot[0], y: spot[1] }] }); await sleep(30); await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }); }
+    else { await mouse("mousePressed"); await mouse("mouseReleased"); }
+  };
+  const named = (text, inside = "document") => `[...${inside}.querySelectorAll("button")].filter((b) => b.offsetWidth && [b.getAttribute("aria-label"), b.textContent].some((s) => s?.trim() === ${JSON.stringify(text)})).at(-1)`;
+  return {
+    send, js, until, errors, down, press, named, tap: (text, inside) => press(`「${text}」`, named(text, inside)), type: (text) => send("Input.insertText", { text }),
+    pick: async (files, open) => {
+      const got = new Promise((ok, no) => { chooser = ok; setTimeout(() => no(new Error("没弹出选文件")), 6000); });
+      await open(); const { backendNodeId } = await got; chooser = undefined;
+      await send("DOM.setFileInputFiles", { files, backendNodeId });
+    },
+    shot: async (name) => { if (process.env.SHOTS) { await mkdir(process.env.SHOTS, { recursive: true }); await writeFile(path.join(process.env.SHOTS, name + ".jpg"), Buffer.from((await send("Page.captureScreenshot", { format: "jpeg", quality: 80 })).data, "base64")); } },
+  };
+}
+/** 桌面界面要外壳给文件的位置。这里顶一个：选文件的窗口回哪几个路径由脚本说了算。 */
+const shell = `if (location.port === "${port}") window.shark = new Proxy({ key: "${"s".repeat(40)}", pickFiles: async () => window.picked ?? [], onGo() {}, theme() {} }, { get: (o, k) => o[k] });`;
+/** 记下露过面的整页。 */
+const watch = `window.seen = []; delete window.showSaveFilePicker; { const look = () => { for (const id of ["pair-layer", "status-layer"]) { const e = document.getElementById(id); if (e && !e.hidden && e.offsetWidth && !e.dataset.leaving && window.seen.at(-1) !== id) window.seen.push(id); } requestAnimationFrame(look); }; look(); }`;
+const openPhone = async () => { phone = await tab(`http://127.0.0.1:${port + 2}/`, { w: 390, h: 844, mobile: true, before: watch }); };
+/** 左边栏的项再点一次是收起，已经开着就不点。 */
+const page = async (id) => { const q = `document.querySelector('#side [data-act="page"][data-id="${id}"]')`; if (!await desk.js(`${q}?.classList.contains("on")`)) await desk.press(`左边栏的 ${id}`, q); };
+
+const code = () => phone.until("手机上的 6 位码", `(document.querySelector("#pair-layer:not([hidden]) #pair-code")?.dataset.code || "").match(/^\\d{6}$/)?.[0]`, 15000);
+const inside = `!!document.querySelector("#chat .messages")?.children.length && document.getElementById("app").dataset.phase === "live" && document.getElementById("status-layer").hidden && document.getElementById("pair-layer").hidden`;
+const live = `document.querySelector('#pair .pair-badge[data-stage="connected"]')`, note = `document.getElementById("pair-pin-say")?.textContent`;
+async function enterCode(value) { await desk.press("配对码的格子", `document.getElementById("pair-pin")`); await desk.type(value); }
+/** 手机没连着就配一次。每一项都能单独跑。 */
+async function joined() {
+  if (await phone.js(inside)) return;
+  await page("pair");
+  await enterCode(await code());
+  await phone.until("手机进到对话", inside, 15000);
+  await phone.until("内容铺好", `document.querySelectorAll("#chat .history [data-item]").length > 1`);
+}
+/** 手机回到对话那一页，浮层都收起来。 */
+async function home() {
+  for (let i = 0; i < 6 && await phone.js(`!!document.querySelector("dialog[open], #pocket-layer:not([hidden])")`); i++) { await phone.press("收起浮层", `(document.querySelector("#pocket-layer .panel-head button, #pocket-layer header button") ?? document.querySelector("#pocket-layer button"))`); await sleep(350); }
+}
+const shelfRow = (name) => `[...document.querySelectorAll(".shelf .shelf-item")].find((x) => x.querySelector("b").textContent === ${JSON.stringify(name)})`, trayRow = (name) => `[...document.querySelectorAll("#tray .tr-row")].find((x) => x.querySelector("b").textContent === ${JSON.stringify(name)})`;
+const openShelf = async () => { await home(); await side(); await phone.press("手机的中转站", `document.querySelector("#sidebar .side-foot .shelf-badge").closest("button")`); await phone.until("中转站打开", `!!document.querySelector(".shelf .paste")`); };
+const side = async () => {
+  // 画面页上没有对话的按钮，先退回来
+  if (await phone.js(`document.getElementById("app").dataset.page === "-1"`)) { await phone.press("从画面页回来", `document.querySelector("#topbar .extra")`); await phone.until("回到对话页", `document.getElementById("app").dataset.page !== "-1"`); await sleep(350); }
+  if (await phone.js(`document.getElementById("app").dataset.page !== "1"`)) await phone.press("打开左边栏", `document.querySelector('#chat .tool[aria-label="对话列表"], #chat header button, #chat .subject button')`); await phone.until("左边栏出来", `document.getElementById("app").dataset.page === "1"`); await sleep(350); };
+
+const tests = {
+  async pair() {
+    const shown = await code();
+    await phone.shot("配对页");
+    await page("pair");
+    await enterCode(shown === "111111" ? "222222" : "111111");
+    const said = await desk.until("桌面说没找到", `document.querySelector("#pair-pin-say.bad")?.textContent`);
+    assert.equal(await code(), shown, "输错不影响手机上的码");
+    await enterCode(shown);
+    await phone.until("手机进到对话", inside, 15000);
+    await desk.until("桌面显示已连上", live);
+    await desk.shot("桌面已连上");
+    return `输错说「${said}」，码没变；输对就进去`;
+  },
+  async cut() {
+    await joined(); await home();
+    if (await phone.js(`document.getElementById("app").dataset.page !== "0"`)) { await phone.press("回到对话", `document.querySelector("#sidebar .talk.on, #sidebar [aria-current], #sidebar .row.on") ?? document.querySelector("#sidebar button.talk")`); await phone.until("在对话页", `document.getElementById("app").dataset.page === "0"`); }
+    const data = randomBytes(700_000), file = path.join(tmp, "断线前挂上的.bin"); await writeFile(file, data);
+    await phone.press("输入框", `document.querySelector("#chat textarea")`); await phone.type("断线前写了半句");
+    await phone.pick([file], async () => { await phone.tap("添加", `document.getElementById("chat")`); await sleep(350); await phone.tap("文件"); });
+    await phone.until("附件挂上", `document.querySelector("#chat .attachments button")?.textContent === "断线前挂上的.bin"`, 15000);
+    await home(); await sleep(300);
+    await phone.js(`document.activeElement?.blur(); { const m = window.box = document.querySelector("#chat .messages"); m.scrollTop = Math.round((m.scrollHeight - m.clientHeight) / 2); }`);
+    await sleep(500); await phone.js(`window.seen = []`);
+    const look = `JSON.stringify([document.querySelector("#chat textarea").value, document.querySelector("#chat .attachments").textContent, Math.round(document.querySelector("#chat .messages").scrollTop), document.querySelector("#chat .messages") === window.box, document.querySelector("#chat h1").textContent])`, was = await phone.js(look), times = [];
+    assert(JSON.parse(was)[2] > 0, "这段对话要能滚");
+    const back = (label) => phone.until(label, `document.getElementById("app").dataset.phase === "live"`, 20000);
+    for (let i = 1; i <= 10; i++) {
+      const from = Date.now();
+      // 半秒就接回来了，隔一会儿看一眼会错过，让页面自己记
+      await phone.js(`{ const a = document.getElementById("app"); window.broke = false; const o = new MutationObserver(() => { if (a.dataset.phase !== "live") { window.broke = true; o.disconnect(); } }); o.observe(a, { attributes: true, attributeFilter: ["data-phase"] }); }`);
+      await stage("door?to=cut"); await phone.until("知道断了", `window.broke`, 4000); await back(`第 ${i} 次接回来`);
+      times.push(Date.now() - from); await sleep(250);
+      assert.equal(await phone.js(look), was, `第 ${i} 次断开以后`);
+    }
+    await stage("door?to=off"); await sleep(8000);
+    assert.equal(await phone.js(look), was, "断着的时候");
+    await phone.shot("断着八秒"); await stage("door?to=on"); await back("断 8 秒后接回来"); await sleep(500);
+    assert.equal(await phone.js(look), was, "断 8 秒以后");
+    assert.deepEqual(await phone.js(`window.seen`), [], "没出现过配对页、整页状态");
+    await phone.press("发送", `document.querySelector("#chat .submit")`);
+    await phone.until("发出去了", `!document.querySelector("#chat textarea").value && !document.querySelector("#chat .attachments button")`);
+    const dir = path.join(keep, "home/pasted"), got = await waitFor("后台收到文件", async () => { for (const f of await readdir(dir)) if (f.includes("断线前挂上的") && sum(await readFile(path.join(dir, f))) === sum(data)) return f; });
+    const threads = path.join(keep, "home/threads");
+    await waitFor("消息带着附件进了对话", async () => { for (const f of await readdir(threads)) { const s = await readFile(path.join(threads, f), "utf8"); if (s.includes("断线前写了半句") && s.includes(got)) return true; } }, 10000);
+    times.sort((a, b) => a - b);
+    return `断 10 次，接回来中位 ${times[5]} 毫秒，最慢 ${times[9]} 毫秒；断 8 秒也没换页，附件发到了后台`;
+  },
+  async screen() {
+    await joined(); await home();
+    if (await phone.js(`document.getElementById("app").dataset.page === "1"`)) { await phone.press("回到对话", `document.querySelector("#sidebar button.talk")`); await sleep(500); }
+    await phone.press("去画面页", `document.querySelector("#chat .thumb-btn, #chat [aria-label*='画面'], #chat canvas").closest("button")`);
+    const veil = `(v => v.hidden ? "" : v.innerText.replace(/\\s+/g, " ").trim())(document.getElementById("veil"))`, menu = async () => { await phone.press("更多", `document.getElementById("btn-more")`); return phone.until("菜单里的电源", `[...document.querySelectorAll("#menu-power button")].map((x) => x.textContent.trim()).join()`); };
+    await stage("screen?to=dark"); await phone.until("黑着", `${veil}.includes("点亮")`); assert(!(await phone.js(veil)).includes("解锁"));
+    await phone.press("点亮", `document.querySelector("#veil button")`); await phone.until("亮了", `!/点亮|解锁/.test(${veil})`);
+    assert.equal(await menu(), "锁屏,熄屏"); await phone.tap("锁屏", `document.getElementById("menu-power")`);
+    await phone.until("锁上了", `${veil}.includes("解锁")`, 15000);
+    await phone.shot("锁着");
+    await stage("screen?to=asleep"); await sleep(600);
+    await phone.press("解锁", `[...document.querySelectorAll("#veil button")].find((x) => x.textContent.includes("解锁") || x.textContent.includes("点亮"))`);
+    if (await phone.js(`!document.querySelector("form.unlock")`)) { await sleep(1200); if (await phone.js(`!document.querySelector("form.unlock")`)) await phone.press("再点解锁", `[...document.querySelectorAll("#veil button")].find((x) => x.textContent.includes("解锁"))`); }
+    const pass = async (v) => { await phone.press("密码框", `document.querySelector("form.unlock [type=password]")`); await phone.js(`document.querySelector("form.unlock [type=password]").select()`); await phone.type(v); await phone.press("解锁按钮", `document.querySelector("form.unlock [type=submit], form.unlock button:last-of-type")`); };
+    await pass("wrong-one"); const why = await phone.until("说密码不对", `document.querySelector("form.unlock .why")?.textContent`, 15000);
+    await phone.shot("密码不对"); await pass("demo");
+    await phone.until("框自己收走", `!document.querySelector("form.unlock")`, 15000); await phone.until("画面上没有按钮了", `!/点亮|解锁/.test(${veil})`);
+    assert(!log.includes("wrong-one"), "日志里没有密码");
+    return `点亮、锁屏、解锁都对；输错说「${why}」`;
+  },
+  async tray() {
+    await joined(); await page("tray"); await desk.until("桌面的中转站", `!!document.querySelector("#tray .sheet")`);
+    await openShelf();
+    // 桌面停在中转站页时算看过，数字要在别的页才看得到
+    await page("pair");
+    await phone.press("粘贴框", `document.querySelector(".shelf .paste")`); await phone.type("会议改到三点半"); await phone.tap("放进中转站");
+    await desk.until("左边栏出数字", `document.querySelector("#side .tray-n")?.textContent === "1"`);
+    await page("tray");
+    await desk.until("桌面不刷新就有那段字", trayRow("会议改到三点半"));
+    assert(!(await desk.js(`document.querySelector("#side .tray-n")`)), "看过就没数字");
+    // 三十兆，传到一半断线
+    const big = randomBytes(30 * 1024 * 1024), file = path.join(tmp, "三十兆.bin"); await writeFile(file, big);
+    await phone.pick([file], () => phone.tap("加文件"));
+    const done = `document.querySelector(".shelf .sending progress")?.value ?? 0`;
+    const half = await phone.until("传到三分之一", `(v => v > ${big.length / 3} && v)(${done})`, 40000);
+    await stage("door?to=off"); await sleep(1200); const stopped = await phone.js(done); await stage("door?to=on");
+    const low = await phone.until("接着传", `(v => v && v !== ${stopped} && v)(${done})`, 15000);
+    assert(low >= half, `续传不是重来：断的时候 ${half}，接上以后 ${low}`);
+    await phone.until("传完进了列表", shelfRow("三十兆.bin"), 40000);
+    const from = await desk.until("桌面不刷新就有大文件", `(r => r && r.querySelector(".tr-from em").textContent)(${trayRow("三十兆.bin")})`);
+    assert(from && from !== "这台电脑", "写着是手机放的");
+    const stored = async (name) => { for (const d of await readdir(path.join(keep, "home/tray"), { withFileTypes: true })) if (d.isDirectory()) try { return sum(await readFile(path.join(keep, "home/tray", d.name, name))); } catch { /* 不是这一件 */ } };
+    assert.equal(await stored("三十兆.bin"), sum(big), "电脑收到的和手机发的一样");
+    await desk.shot("桌面中转站"); await phone.shot("手机中转站");
+    // 桌面放
+    await home();
+    const back = randomBytes(3 * 1024 * 1024), out = path.join(tmp, "桌面放的.bin"); await writeFile(out, back);
+    await desk.js(`window.picked = ${JSON.stringify([out])}`); await desk.tap("选文件"); await desk.until("桌面放好", trayRow("桌面放的.bin"));
+    await side(); await phone.until("手机入口出数字", `document.querySelector("#sidebar .shelf-badge")?.textContent === "1"`);
+    await desk.press("中转站页空处", `document.querySelector("#tray .tr-foot small")`);
+    await desk.js(`{ const d = new DataTransfer(); d.setData("text/plain", "桌面贴的一段字"); document.body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: d, bubbles: true, cancelable: true })); }`);
+    await openShelf(); await phone.until("手机有桌面的字", shelfRow("桌面贴的一段字"));
+    await phone.press("桌面放的文件", shelfRow("桌面放的.bin")); await phone.tap("存到手机");
+    await waitFor("手机存下来", () => access(path.join(phone.down, "桌面放的.bin")).then(() => true), 15000); await sleep(300);
+    assert.equal(sum(await readFile(path.join(phone.down, "桌面放的.bin"))), sum(back), "下载后哈希一致");
+    await openShelf();
+    // 两边各删一件
+    await phone.press("那段字", shelfRow("会议改到三点半")); await phone.tap("删掉"); await desk.until("桌面跟着消失", `!${trayRow("会议改到三点半")}`);
+    await desk.press("更多操作", `${trayRow("桌面放的.bin")}.querySelector('[data-pop="tray"]')`);
+    await desk.press("删掉", `[...document.querySelectorAll("#pop [data-opt]")].find((x) => x.textContent.trim() === "删掉")`); await desk.press("确认删掉", `document.querySelector("dialog.confirm-box [data-confirm-do]")`);
+    await phone.until("手机跟着消失", `!!document.querySelector(".shelf .paste") && !${shelfRow("桌面放的.bin")}`);
+    return `30 MB 断在 ${(half / 1048576).toFixed(1)} MB，从 ${(low / 1048576).toFixed(1)} MB 接着传；两个方向哈希一致，来源「${from}」`;
+  },
+  async leave() {
+    await joined(); await page("pair");
+    await desk.press("断开", `document.querySelector('#pair [data-pair="stop"]')`);
+    const title = await phone.until("手机停在说明页", `!document.getElementById("status-layer").hidden && document.getElementById("status-title").textContent`);
+    await phone.shot("被断开"); await sleep(6000);
+    assert.equal(await phone.js(`document.getElementById("app").dataset.phase`), "closed", "不自己重连"); assert(!(await desk.js(`!!${live}`)));
+    await phone.press("重新连接", `document.getElementById("btn-status-action")`); await phone.until("自己点了才连回来", inside, 15000);
+    await desk.until("桌面又连上", live);
+    await desk.press("移除", `document.querySelector('#pair [data-pair="forget"]')`); await desk.press("确认移除", `document.querySelector("dialog.confirm-box [data-confirm-do]")`);
+    await code();
+    assert.equal(await phone.js(`getComputedStyle(document.getElementById("chat")).visibility`), "hidden", "不露后面的内容");
+    await phone.shot("被移除");
+    return `断开停在「${title}」，六秒没自己连；移除后回到配对码`;
+  },
+  async restart() {
+    await joined(); await home();
+    await phone.js(`window.seen = []`);
+    const from = Date.now(); await stop(); await sleep(1500); await start(); const up = Date.now();
+    await phone.until("自己接回来", inside, 40000);
+    assert.deepEqual(await phone.js(`window.seen`), [], "没出现配对页、整页状态");
+    await desk.until("桌面也接回来", `!!document.querySelector("#side .tray-in")`); await page("pair"); await desk.until("桌面显示已连上", live, 15000);
+    return `后台停了 ${((up - from) / 1000).toFixed(1)} 秒，起来后 ${((Date.now() - up) / 1000).toFixed(1)} 秒两边都接上`;
+  },
+};
+
+let bad = 0;
+try {
+  await start(); say("后台起来");
+  chrome = await launchChrome(path.join(tmp, "chrome")); cdp = new CdpClient(chrome.wsUrl); await cdp.connect();
+  desk = await tab(`${at}/`, { w: 1280, h: 860, before: shell }); await openPhone();
+  await desk.until("桌面界面", `!!document.querySelector("#side .tray-in")`, 20000);
+  for (const name of parts.length ? parts : all) {
+    try { say(`PASS ${name}：${await tests[name]()}`); }
+    catch (e) {
+      bad++; say(`FAIL ${name}：${e.message}`);
+      process.env.SHOTS ??= path.join(os.tmpdir(), "shoal-meet-shots");
+      await phone.shot(`没过-${name}-手机`).catch(() => {}); await desk.shot(`没过-${name}-桌面`).catch(() => {}); console.log("  图在", process.env.SHOTS); console.log("  后台还在", !gone(hub), "最后几行", log.split("\n").filter((l) => !l.includes("#key=")).slice(-8));
+      await stage("door?to=on").catch(() => {});
+    }
+  }
+  const errors = [...desk.errors, ...phone.errors]; if (errors.length) { bad++; console.log("页面报错", [...new Set(errors)]); }
+  const lines = log.split("\n").filter((l) => /\berror|TypeError|unhandled/i.test(l)); if (lines.length) console.log("后台日志", lines.slice(0, 8));
+} catch (e) { bad++; say(`FAIL ${e.message}`); }
+finally {
+  cdp?.close(); chrome?.proc.kill("SIGTERM"); await stop(); await sleep(300);
+  await rm(tmp, { recursive: true, force: true }).catch(() => {});
+}
+say(bad ? `没过 ${bad} 项` : "全过");
+process.exit(bad ? 1 : 0);

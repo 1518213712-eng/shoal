@@ -10,8 +10,16 @@ private struct Call<A: Encodable>: Encodable {
 private struct Back<R: Decodable>: Decodable {
     let ok: Bool, data: R?, error: String?
 }
+/** 人停在哪儿。应用被系统收走以后，再打开照样摆回去。 */
+struct Place: Codable, Equatable {
+    var page = 0, panel: String?, project: String?, fresh = false
+    /** 顶上露着的是哪一条；停在最底下就没有。 */
+    var anchor: String?
+    var drafts: [String: String] = [:], files: [String: [String]] = [:]
+}
 struct Recent: Codable {
     var desk: Desktop?
+    var place: Place?
     var thread: String?
     var items: [DeskItem] = []
     var more = false
@@ -84,7 +92,10 @@ struct RecentCache {
     }
     func save(_ value: Recent, origin: String, secret: [UInt8]) throws {
         var copy = value
-        if copy.items.count > 40 { copy.items = Array(copy.items.suffix(40)); copy.more = true }
+        // 停在前面读的，从那儿往后都存，不然回来就跳到底了
+        let from = copy.place?.anchor.flatMap { id in copy.items.firstIndex { $0.id == id } } ?? copy.items.count
+        let keep = min(200, max(40, copy.items.count - from + 4))
+        if copy.items.count > keep { copy.items = Array(copy.items.suffix(keep)); copy.boundary = nil; copy.more = true }
         let box = try AES.GCM.seal(JSONEncoder().encode(copy), using:key(secret,origin))
         try box.combined?.write(to:file,options:[.atomic,.completeFileProtection])
     }
@@ -93,7 +104,17 @@ struct RecentCache {
               let data = try? AES.GCM.open(box,using:key(secret,origin)) else { return nil }
         return try? JSONDecoder().decode(Recent.self,from:data)
     }
-    func erase() { try? FileManager.default.removeItem(at:file) }
+    private var picture: URL { file.deletingPathExtension().appendingPathExtension("frame") }
+    /** 最后一帧画面，和内容用同一把钥匙。 */
+    func save(frame: Data, origin: String, secret: [UInt8]) {
+        guard let box = try? AES.GCM.seal(frame, using:key(secret,origin)) else { return }
+        try? box.combined?.write(to:picture,options:[.atomic,.completeFileProtection])
+    }
+    func frame(origin: String, secret: [UInt8]) -> Data? {
+        guard let box = try? AES.GCM.SealedBox(combined:Data(contentsOf:picture)) else { return nil }
+        return try? AES.GCM.open(box,using:key(secret,origin))
+    }
+    func erase() { for url in [file,picture] { try? FileManager.default.removeItem(at:url) } }
 }
 
 @MainActor @Observable final class DeskLink {
@@ -117,6 +138,8 @@ struct RecentCache {
     }
     private var generation = 0
     private var pageID = 0
+    /** 人点了要去、还没取回来的那段。刚接上时别的回执也会要一遍正看着的，不能把这一次挤掉。 */
+    private var wanted: String?
     private var openID = 0
     private(set) var recent = Recent()
     private(set) var jobPage: Recent?
@@ -152,30 +175,38 @@ struct RecentCache {
             catch { lastError = error }
         }
     }
-    private(set) var window: ViewedWindow?
-    private(set) var gone = false
+    /** 这一次连接里问到过整张桌面，之后变了电脑会推来。 */
+    private(set) var opened = false
     private(set) var away: Departure?
     private(set) var can = Set<Capability>()
     private(set) var lastError: Error?
     var send: (Data) -> Bool = { _ in false }
     var changed: () -> Void = {}
+    /** 画面、中转站、剪贴板和提醒的推送，各有各的地方管。 */
+    var side: (SidePush) -> Void = { _ in }
     init(clock: Clock, cache: RecentCache? = nil) { self.clock = clock; self.cache = cache }
 
     func restore(_ origin: String, _ secret: [UInt8]) {
         flush()
         self.origin = origin; key = secret
         recent = cache?.load(origin:origin,secret:secret) ?? Recent()
-        away = nil; window = nil; gone = false
+        away = nil; wanted = nil
     }
-    // 锁应用不一定断开套接字。同一条连接上的编号不能退回 1。
-    func clear(locked: Bool = false) {
-        let last = serial
+    /** 口令换成记住的那把，内容还是这些。用配对码进来的，到这时才知道该记在哪台名下。 */
+    func rekey(_ origin: String, _ secret: [UInt8]) { self.origin = origin; key = secret; dirty(false) }
+    func clear() {
         disconnect()
-        if locked { serial = last }
         flush()
-        recent = Recent(); key = []; origin = ""; window = nil; gone = false; away = nil
+        recent = Recent(); key = []; origin = ""; away = nil; wanted = nil
     }
-    private func flush() {
+    func keep(_ place: Place) {
+        guard recent.desk != nil, recent.place != place else { return }
+        recent.place = place
+        dirty(false)
+    }
+    func keep(frame: Data) { if !key.isEmpty { cache?.save(frame:frame,origin:origin,secret:key) } }
+    var frame: Data? { key.isEmpty ? nil : cache?.frame(origin:origin,secret:key) }
+    func flush() {
         timer?.cancel(); timer = nil
         if !key.isEmpty, recent.desk != nil { try? cache?.save(recent,origin:origin,secret:key) }
     }
@@ -183,15 +214,17 @@ struct RecentCache {
         if timer == nil { timer = clock.after(450) { [weak self] in self?.flush() } }
         if sidebar { changed() }
     }
+    /** 在后台接上的：只让几样小事能问，不打开整张桌面。 */
+    func arm(_ capabilities: Set<Capability>) { can = capabilities; away = nil }
     func start(_ capabilities: Set<Capability>, language: String) {
-        can = capabilities; away = nil; window = nil; gone = false
+        can = capabilities; away = nil
         for id in abandoned { discardUpload(id) }
         if !can.contains(.desk) { recent = Recent(); return }
         open(language)
     }
     func disconnect() {
         generation += 1
-        jobPage = nil
+        jobPage = nil; opened = false
         let old = pending
         pending = [:]; serial = 0; can = []
         for call in old.values { call.timer.cancel(); call.finish(.failure(DeskError.disconnected)) }
@@ -201,7 +234,7 @@ struct RecentCache {
         call.timer.cancel(); call.finish(result)
     }
     func request<A,R>(_ method: Method<A,R>, _ arg: A, timeout: Double = 15000, answer: @escaping (Result<R,Error>) -> Void) {
-        guard can.contains(method.capability) else { return answer(.failure(DeskError.unsupported)) }
+        guard !can.isDisjoint(with:method.needs) else { return answer(.failure(DeskError.unsupported)) }
         let chunk = method.name == "desk.put" || method.name == "file.get"
         if chunk && pending.values.filter({ $0.chunk }).count >= 4 { return answer(.failure(DeskError.busy)) }
         let n = serial+1
@@ -229,19 +262,23 @@ struct RecentCache {
         request(Methods.open,.init(lang:code)) { [weak self, id = openID] result in
             guard let self, id == openID else { return }
             do {
-                recent.desk = try result.get(); lastError = nil; dirty()
-                if let thread = recent.thread ?? recent.desk?.talks.first(where: { $0.gone == nil })?.id { page(thread) }
+                recent.desk = try result.get(); lastError = nil; opened = true; dirty()
+                // 已经翻开的那段接着用，人停在哪儿就还在哪儿
+                if let thread = wanted ?? recent.thread { page(thread, restoring: true) }
+                else if let first = recent.desk?.talks.first(where: { $0.gone == nil })?.id { page(first) }
             } catch { lastError = error }
         }
     }
     func page(_ thread: String, older: Bool = false, restoring: Bool = false) {
         let before = older ? recent.cursor : nil
-        if older && (before == nil || thread != recent.thread || !recent.more) { return }
+        if older && (before == nil || wanted != nil || thread != recent.thread || !recent.more) { return }
         pageID += 1
+        if !older { wanted = thread }
         request(Methods.thread,.init(id:thread,before:before)) { [weak self,id = pageID] result in
             guard let self, id == pageID else { return }
             do {
                 let page = try result.get()
+                wanted = nil
                 if older {
                     recent.prepend(page)
                 } else if restoring, recent.thread == thread, page.items.isEmpty, page.more {
@@ -257,14 +294,22 @@ struct RecentCache {
                 }
                 if !older { revision += 1 }
                 lastError = nil; dirty(false)
-            } catch { lastError = error }
+            } catch {
+                lastError = error
+                // 断线不算，接上了接着去；电脑说没有这一段就算了
+                if case DeskError.disconnected = error {} else { wanted = nil }
+            }
         }
     }
     func receive(_ data: Data) {
-        struct Message: Decodable { let t: String; var n: Int?, p: DeskPush? }
+        struct Message: Decodable { let t: String; var n: Int? }
+        struct Pushed<P: Decodable>: Decodable { let p: P }
         guard data.count <= 256*1024, let m = try? JSONDecoder().decode(Message.self,from:data) else { return }
         if m.t == "back", let n = m.n { finish(n,.success(data)); return }
-        guard m.t == "push", let p = m.p, !can.isEmpty else { return }
+        guard m.t == "push" else { return }
+        // 「画面变了」可能早于 ok
+        if let p = try? JSONDecoder().decode(Pushed<SidePush>.self,from:data).p { return side(p) }
+        guard !can.isEmpty, let p = try? JSONDecoder().decode(Pushed<DeskPush>.self,from:data).p else { return }
         if (p.t == .talk && p.talk?.id == recent.thread) ||
             (p.thread != nil && (p.thread == recent.thread || p.thread == jobPage?.thread) &&
              [.item,.itemGone,.step,.reset].contains(p.t)) { revision += 1 }
@@ -275,12 +320,11 @@ struct RecentCache {
         }
         switch p.t {
         case .away: away = p.undo == true ? nil : p.do
-        case .view: window = p.window; gone = p.gone == true
         default:
             recent.apply(p)
-            if p.t == .reset, let thread = p.thread, thread == recent.thread { page(thread) }
+            if p.t == .reset, let thread = p.thread, thread == recent.thread, wanted == nil || wanted == thread { page(thread) }
         }
-        dirty([.desk,.talk,.talkGone,.away,.view].contains(p.t))
+        dirty([.desk,.talk,.talkGone,.away].contains(p.t))
     }
 
     // 通知可能指向上一页的消息。用户换了对话或连接，立即放弃这次定位。
@@ -322,46 +366,6 @@ struct RecentCache {
             try await Task.sleep(for:.milliseconds(65))
         }
         throw DeskError.disconnected
-    }
-
-    func upload(_ data: Data, name: String, expectedSHA256: String? = nil) async throws -> String {
-        guard data.count <= 200*1024*1024 else { throw DeskError.invalid }
-        let session = generation, id = UUID().uuidString
-        var from = 0, hash = SHA256()
-        repeat {
-            guard session == generation else { throw DeskError.disconnected }
-            let end = min(data.count,from+180*1024), last = end == data.count
-            let part = data[(data.startIndex+from)..<(data.startIndex+end)]
-            hash.update(data:part)
-            if last, let expectedSHA256, hash.finalize().hex != expectedSHA256 { throw DeskError.invalid }
-            let result = try await call(Methods.put,.init(id:id,name:name,size:data.count,from:from,data:part.base64EncodedString(),last:last ? true : nil))
-            if last, let path = result.path, !path.isEmpty {
-                guard result.sum?.lowercased() == hash.finalize().hex else {
-                    request(Methods.drop,.init(id:id)) { _ in }
-                    throw DeskError.invalid
-                }
-                return path
-            }
-            guard !last, result.path == nil else { throw DeskError.invalid }
-            from = end
-        } while from < data.count
-        throw DeskError.invalid
-    }
-    func download(_ parcel: Parcel, partial: inout Data) async throws {
-        guard (0...200*1024*1024).contains(parcel.size), partial.count <= parcel.size else { throw DeskError.invalid }
-        var hash = SHA256(); hash.update(data:partial)
-        let session = generation
-        while true {
-            guard session == generation else { throw DeskError.disconnected }
-            let part = try await call(Methods.get,.init(ref:parcel.ref,from:partial.count))
-            guard let data = Data(base64Encoded:part.data), partial.count+data.count <= parcel.size,
-                  (part.last == true) == (partial.count+data.count == parcel.size),
-                  !data.isEmpty || part.last == true else { throw DeskError.invalid }
-            hash.update(data:data)
-            if part.last == true, hash.finalize().hex != part.sum { partial.removeAll(); throw DeskError.invalid }
-            partial.append(data)
-            if part.last == true { return }
-        }
     }
 }
 extension SHA256.Digest {

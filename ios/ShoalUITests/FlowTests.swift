@@ -253,8 +253,8 @@ final class LookActions: XCTestCase {
         tap("done")
         tap("sidebar")
         tap("computer")
-        tap("timer")
-        XCTAssertTrue(app.buttons["定时唤醒"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["锁屏"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["解锁"].exists)
     }
 }
 
@@ -280,7 +280,7 @@ final class ThirdTour: XCTestCase {
         tap("sidebar")
         tap("computerEntry")
         tap("done")
-        tap("transfer")
+        tap("shelf")
         tap("done")
         tap("settings")
         tap("water.reef")
@@ -350,9 +350,7 @@ final class FourthTour: XCTestCase {
         xy(0.5,0.54).press(forDuration:0.05,thenDragTo:xy(0.5,0.22))
         xy(0.97,0.25).press(forDuration:0.15,thenDragTo:xy(0.15,0.25),withVelocity:.fast,thenHoldForDuration:0.1)
         tap("more")
-        tap("窗口")
-        tap("fitWindow")
-        tap("window.2")
+        tap("锁屏")
         sleep(2)
     }
 }

@@ -6,16 +6,24 @@ import { FRAME_MAX } from "../../../product/desk";
 import type { CarryCalls, Parcel } from "../../../product/extras";
 import { t } from "../../../product/i18n";
 
-export const MAX = 200 * 1024 * 1024;
+export const MAX = 1024 ** 3;
+/** 磁盘至少给这台电脑留这么多。 */
+export const SPARE = 2 * 1024 ** 3;
 export const TTL = 5 * 60_000;
 export const CHUNK = Math.floor((FRAME_MAX - 256) / 4) * 3;
 export class Refusal extends Error {}
 /** 名字准看，文件却不在了。别的拒绝不能说这一句，不然就能拿它探测文件在不在。 */
 export class Gone extends Refusal {}
 export const invalid = () => new Refusal(t("这次传输请求无效，请重新选择"));
-export const large = () => new Refusal(t("一次最多传 64 个文件，每个不超过 200 MB"));
+export const large = () => new Refusal(t("单个文件不能超过 1 GB"));
 const expired = () => new Refusal(t("文件链接已失效，请重新选择"));
 const changed = () => new Refusal(t("文件已变动或无法读取，请重新选择"));
+
+/** 再放 size 字节还够不够。 */
+export function room(dir: string, size: number) {
+  const { bavail, bsize } = fs.statfsSync(dir);
+  if (bavail * bsize - size < SPARE) throw new Refusal(t("电脑的磁盘剩不到 2 GB，先不收文件"));
+}
 
 type Stamp = fs.BigIntStats;
 function same(a: Stamp, b: Stamp) {
@@ -58,6 +66,7 @@ export class Transfers {
     if (this.entries.size >= 64) throw new Refusal(t("待传的文件太多，请稍后再试"));
     const ref = randomBytes(24).toString("base64url");
     const source = openRegular(input, options.canonical);
+    // 大文件传起来不止几分钟：每取一块就重新算起，停下来才作废。
     const timer = setTimeout(() => this.drop(ref), TTL).unref();
     this.entries.set(ref, { ...source, timer, until: Date.now() + TTL, busy: false, hashed: 0,
       hash: createHash("sha256"), cleanup: options.cleanup });
@@ -115,6 +124,8 @@ export class Transfers {
         e.hash.update(data.subarray(e.hashed - from));
         e.hashed = from + data.length;
       }
+      e.until = Date.now() + TTL;
+      e.timer.refresh();
       const result = { data: data.toString("base64") };
       if (from + data.length !== e.size) return result;
       return { ...result, last: true, sum: e.hash.copy().digest("hex") };

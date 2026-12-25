@@ -171,3 +171,54 @@ it("选择题也推给手机，手机选的按选项答回去", async () => {
   phone("q", true, ["下面"]); phone("q", false); phone("r", true); phone("r", false);
   expect(answer.mock.calls.map(([r]) => r)).toEqual([{ id: "q", do: "choose", picks: ["下面"] }, { id: "q", do: "no" }, { id: "r", do: "yes" }, { id: "r", do: "no" }]);
 });
+
+it("中转站、剪贴板、配对码、旧定时助手接到本机调用；多带字段的、删掉的都拒绝", async () => {
+  const env: NodeJS.ProcessEnv = { HOME: dir, SHARK_HOME: dir, PATH: dir };
+  for (const h of harnesses) env["SHARK_" + h.toUpperCase() + "_BIN"] = path.join(dir, "absent");
+  const key = "test-server-key-0123456789abcdef", bin = path.join(dir, "native/clip/dist/sp-clip"), logs: string[] = [], ran: string[] = [], opened: string[][] = [];
+  fs.mkdirSync(path.dirname(bin), { recursive: true });
+  fs.writeFileSync(bin, "", { mode: 0o700 });
+  const paired = vi.spyOn(Remote.prototype, "pair").mockResolvedValue({ name: "我的 iPhone" }), boards: object[] = [], ops: string[] = [];
+  let stopped = 0;
+  const h = await serve({ dir, port: 0, key, root: dir, env, log: l => logs.push(l), fake: {
+    start: () => { throw new Error("unused"); }, accounts: (changed) => new Accounts({ dir, env, log() {}, changed }),
+    open: async args => { opened.push(args); },
+    clip: { invoke: async (board, q) => { boards.push(board); ops.push(q.op); return q.op === "status" ? { status: "alwaysAllow" } : { error: "empty", count: 1 }; }, watch: () => () => { stopped++; } },
+    power: { run: async (b, args) => { ran.push(path.basename(b) + " " + args.join(" ")); return ""; }, timer: () => false, hold: () => () => {}, send: async () => {} },
+  } });
+  closeServer = h.close;
+  const post = async (name: string, body: unknown = {}) => {
+    const res = await fetch(`http://127.0.0.1:${h.port}/api/${name}`, { method: "POST", headers: { "content-type": "application/json", [KEY_HEADER]: key }, body: JSON.stringify(body) });
+    return { status: res.status, json: await res.json() };
+  };
+  const msgs: Push[] = [], ws = new WebSocket(`ws://127.0.0.1:${h.port}/ws`, ["shark", `key.${key}`]);
+  ws.on("message", d => msgs.push(JSON.parse(String(d)) as Push));
+  await vi.waitFor(() => expect(msgs.some(m => m.t === "hello")).toBe(true));
+
+  expect((await post("tray.put", { text: "只在中转站里的字" })).status).toBe(200);
+  const { items } = (await post("tray.list")).json;
+  expect(items).toMatchObject([{ kind: "text", text: "只在中转站里的字", from: { id: "mac", kind: "mac" } }]);
+  await vi.waitFor(() => expect(msgs.some(m => m.t === "tray")).toBe(true));
+  expect((await post("tray.show", { id: items[0].id })).status).toBe(200);
+  expect(opened).toEqual([["-R", items[0].path]]);
+  expect((await post("tray.drop", { id: items[0].id })).status).toBe(200);
+  await vi.waitFor(() => expect(msgs.some(m => m.t === "tray-gone")).toBe(true));
+
+  expect((await post("clip.state")).json).toEqual({ on: true, access: "ok" });
+  expect((await post("clip.auto", { on: false })).json).toMatchObject({ on: false });
+  expect(stopped).toBe(1);
+  // 没说是真的在用，就只碰随机编号的私有剪贴板
+  expect(boards.length).toBeGreaterThan(0);
+  for (const b of boards) { expect(b).toHaveProperty("privateName"); expect(b).not.toHaveProperty("general"); }
+
+  expect((await post("remote.pair", { code: "123456" })).json).toEqual({ name: "我的 iPhone" });
+  for (const bad of [{}, { code: "12345" }, { code: 123456 }, { code: "123456", more: 1 }, { code: "１２３４５６" }]) expect((await post("remote.pair", bad)).status).toBe(400);
+  expect(paired).toHaveBeenCalledTimes(1);
+  expect((await post("power.clean")).status).toBeLessThan(500);
+  expect((await post("power.clean")).status).not.toBe(404);
+  for (const bad of [{ on: 1 }, {}, { on: true, more: 1 }]) expect((await post("clip.auto", bad)).status).toBe(400);
+  // 这些只有手机那头的加密通道里才有，或者已经没有了
+  for (const gone of ["windows.list", "windows.fit", "power.plan", "power.night", "power.timer", "power.unlock", "power.do", "clip.get", "clip.set", "clip.put", "notify.bark"]) expect((await post(gone)).status, gone).toBe(404);
+  expect(logs.join("\n")).not.toMatch(/只在中转站里的字|123456/);
+  ws.close();
+});

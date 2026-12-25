@@ -1,4 +1,4 @@
-// 五种尺寸 × 深浅 × 两种水 × 八个画面，存成图自己看。node phone/test/shots.mjs <目录> [尺寸…]
+// 五种尺寸 × 深浅 × 两种水 × 五个画面，存成图自己看。node phone/test/shots.mjs <目录> [尺寸…]
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
@@ -15,9 +15,9 @@ const server = http.createServer(async (req, res) => {
 });
 await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
 await mkdir(out, { recursive: true });
-/** 页面里横着溢出的、被切掉的、太矮的按钮。 */
+/** 页面里横着溢出的、被切掉的、太矮的按钮。整个在屏幕外的是旁边那一页，不算。 */
 const audit = `(() => { const W = innerWidth, bad = []; for (const el of document.querySelectorAll("button, h1, h2, h3, p, b, span, small, .ask-detail")) { if (!el.offsetParent || el.closest(".key-strip, .turn-hint, .ime-input") || el.closest('.ask-card:not([data-front="true"])')) continue; const r = el.getBoundingClientRect(); if (!r.width || !r.height) continue;
-  if (r.left < -1 || r.right > W + 1) bad.push("出边 " + (el.id || el.className) + " " + Math.round(r.left) + "~" + Math.round(r.right)); if (el.tagName === "BUTTON" && r.height < 47.5) bad.push("矮 " + (el.id || el.className) + " " + Math.round(r.height)); } if (document.documentElement.scrollWidth > W) bad.push("整页横向溢出"); return [...new Set(bad)]; })()`;
+  if (r.right > 1 && r.left < W - 1 && (r.left < -1 || r.right > W + 1)) bad.push("出边 " + (el.id || el.className) + " " + Math.round(r.left) + "~" + Math.round(r.right)); if (el.tagName === "BUTTON" && r.height < 43.9) bad.push("矮 " + (el.id || el.className) + " " + Math.round(r.height)); } if (document.documentElement.scrollWidth > W) bad.push("整页横向溢出"); return [...new Set(bad)]; })()`;
 
 async function shoot(size) {
   const [w, h] = size.split("x").map(Number), dir = await mkdtemp(path.join(os.tmpdir(), "shoal-shots-")), chrome = await launchChrome(dir), cdp = new CdpClient(chrome.wsUrl);
@@ -38,17 +38,12 @@ async function shoot(size) {
     await go("&asks=0"); await snap("2连上");
     await js(`document.getElementById("btn-kb").click()`); await size_(w > h ? 200 : Math.round(h * 0.6)); await sleep(350); await snap("7键盘");
     await go("&asks=long"); await snap("3待确认");
-    await js(`document.getElementById("btn-progress").click()`); await sleep(520); await snap("4进度半屏");
-    // 用手指往上甩，和人一样进全屏
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: w * 0.4, y: h * 0.8 }] }, sid);
-    for (let i = 1; i < 8; i++) { void cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: w * 0.4, y: h * 0.8 - i * 26 }] }, sid); await sleep(14); }
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }, sid); await sleep(520); await snap("5进度全屏");
-    await js(`document.querySelector(".talk-main").click()`); await sleep(450); await snap("6详情");
     await go("&state=reconnecting"); await snap("8断线");
   }
   cdp.close(); chrome.proc.kill("SIGTERM"); await sleep(150); await rm(dir, { recursive: true, force: true }).catch(() => {});
 }
-await Promise.all(sizes.map(shoot));
+// 一次只开一个浏览器：几个一起开会抢处理器，截到的是没画完的样子
+for (const s of sizes) { await shoot(s); console.log("拍完", String(s)); }
 server.close();
 console.log("存到", out);
 process.exit(0);

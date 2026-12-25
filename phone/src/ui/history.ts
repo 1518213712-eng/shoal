@@ -93,11 +93,14 @@ export function historyWindow(parent: HTMLElement, rows: () => DeskItem[], rende
   const size = new ResizeObserver(draw);
   size.observe(parent);
   return { draw, anchor, restore, node: (id: string) => nodes.get(id), refresh(id?: string) {
+      // 旧的摘掉那一下列表变矮，浏览器会把滚动位置压到顶上：先把高度撑住
+      host.style.minHeight = host.offsetHeight + "px";
       for (const [key, n] of nodes)
         if (!id || id === key) {
           nodes.delete(key);
           n.remove();
         }
       draw();
+      host.style.minHeight = "";
     }, dispose() { cancelAnimationFrame(frame); size.disconnect(); parent.removeEventListener("scroll", scroll); } };
 }

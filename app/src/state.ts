@@ -7,7 +7,7 @@ import { ai, cutOf, effortsOf, here, holdText, LEADS, member, members, modelsOf,
 export type Status = "idle" | "think" | "work" | "wait" | "visit" | "done" | "fail";
 /** 池子里这会儿游着的一条。id 是鲨鱼的名字，sub 是它手上那件活，n 是做了几步。 */
 export interface Run { id: string; by?: string; sub?: string; status: Status; now: string; n: number; called?: boolean; wait?: string; /** 停着等额度。 */ hold?: boolean }
-export type Page = "" | "memo" | "table" | "skills" | "settings" | "quota" | "pair";
+export type Page = "" | "memo" | "table" | "skills" | "settings" | "quota" | "pair" | "tray";
 /** ultracode 只跟着这一段对话，不进 picks：换一段要重新开，和 Claude Code 自己的「仅本次会话」一致。 */
 export interface Pick { model: string; effort: Effort; fast?: boolean; ultracode?: boolean }
 

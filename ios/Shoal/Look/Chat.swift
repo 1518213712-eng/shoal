@@ -8,6 +8,8 @@ import SwiftUI
   var page = 0
   var project: String?
   var fresh = false
+  /** 侧栏最底下那排入口多高。等你点头的卡片摆在它上面，不把中转站、设置盖住。 */
+  var entries = 52.0
   var scrolled = false
   var selection: String?
   var rename: DeskTalk?
@@ -164,8 +166,30 @@ import SwiftUI
       if shot == .nofiles || shot == .nojobs { target = talk; list = shot == .nofiles ? .files : .work }
       if shot == .nochats { demo?.desk?.talks = [] }
       if [.nochats, .sidebar, .progress].contains(shot) { page = -1 }
-      if [.windows, .nowindows, .keyboard, .touch, .viewonly, .frozen, .lost, .guide].contains(shot) { page = 1 }
+      if [.more, .moreDark, .dark, .macLocked, .unlock, .wrong, .cut, .keyboard, .touch, .viewonly, .frozen, .lost, .guide].contains(shot) { page = 1 }
     }
+  }
+  /** 顶上露着的是哪一条，停在最底下就没有。每滚一下都变，不叫界面重画。 */
+  @ObservationIgnored var anchor: String?
+  /** 刚从存着的内容摆回来，要滚到的那一条。 */
+  @ObservationIgnored var back: String?
+  var place: Place {
+    var drafts = drafts, files = attachments
+    drafts[talk?.id ?? ""] = draft
+    files[talk?.id ?? ""] = paths
+    return Place(page: page, panel: m.panel == .scan || m.panel == .paste ? nil : m.panel?.rawValue, project: project, fresh: fresh,
+      anchor: fresh ? nil : anchor, drafts: drafts.filter { !$0.value.isEmpty }, files: files.filter { !$0.value.isEmpty })
+  }
+  func restore(_ place: Place) {
+    page = place.page
+    project = place.project
+    fresh = place.fresh
+    anchor = place.anchor
+    back = place.anchor
+    drafts = place.drafts
+    attachments = place.files
+    draft = drafts[talk?.id ?? ""] ?? ""
+    paths = attachments[talk?.id ?? ""] ?? []
   }
   func reset() {
     model = nil
@@ -272,6 +296,8 @@ struct Chat: View {
   @Environment(\.accessibilityReduceMotion) var calm
   @State private var bottom = true
   @State private var keyboard: CGFloat = 0
+  /** 键盘是切走时系统收的，等它回来。 */
+  @State private var parked = false
   private var m: AppModel { p.m }
   private var motion: Animation {
     calm ? .easeOut(duration: 0.16) : .spring(response: 0.35, dampingFraction: 0.86)
@@ -327,7 +353,16 @@ struct Chat: View {
           keyboard = 0
           return
         }
-        keyboard = max(0, g.size.height - r.minY)
+        let next = max(0, g.size.height - r.minY)
+        // 切走时系统会先收起键盘，回来再弹。人没收过它，页面就别跟着缩放两遍
+        if next < keyboard, UIApplication.shared.applicationState != .active { parked = true; return }
+        parked = false
+        keyboard = next
+      }
+      .task(id: m.active) {
+        guard m.active, parked else { return }
+        try? await Task.sleep(for: .milliseconds(900))
+        if !Task.isCancelled, parked { parked = false; keyboard = 0 }
       }
     }.environment(p.board)
       .overlayPreferenceValue(SendAnchors.self) { anchors in
@@ -459,6 +494,12 @@ struct Chat: View {
       DispatchQueue.main.async { proxy.scrollTo(id, anchor: .center) }
     }
   }
+  /** 上次停在前面哪一条，就摆回那一条。 */
+  private func settle(_ proxy: ScrollViewProxy) {
+    guard let id = p.back, p.recent.items.contains(where: { $0.id == id }) else { return }
+    p.back = nil
+    DispatchQueue.main.async { proxy.scrollTo(id, anchor: .top) }
+  }
   private var history: some View {
     let flow = Flow(p.recent.orderedItems, talk: p.talk, members: p.desk?.members ?? [], lookup: p.lookup)
     return ScrollViewReader { proxy in
@@ -504,13 +545,17 @@ struct Chat: View {
               }
             }
             Color.clear.frame(height: 1).id("last")
-          }.padding(.horizontal, 18).padding(.top, 34)
+          }.scrollTargetLayout().padding(.horizontal, 18).padding(.top, 34)
         }.scrollDismissesKeyboard(.interactively).scrollEdgeEffectStyle(.soft, for: .vertical)
           .defaultScrollAnchor(p.m.demo == nil ? .bottom : .top, for: .initialOffset)
           .onScrollGeometryChange(for: Bool.self) {
             $0.visibleRect.maxY >= $0.contentSize.height - 44
           } action: { _, v in
             bottom = v
+            if v { p.anchor = nil }
+          }
+          .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.2) { ids in
+            if !bottom { p.anchor = ids.first { id in p.recent.items.contains { $0.id == id } } }
           }
           .onScrollGeometryChange(for: Bool.self) {
             $0.contentOffset.y > 0
@@ -527,7 +572,7 @@ struct Chat: View {
           .defaultScrollAnchor(
             bottom && !p.folds.moving && (p.recent.items.last?.t == .say || flow.active != nil && p.recent.items.last?.id == flow.active)
               ? .bottom : nil, for: .sizeChanges)
-          .onChange(of: p.recent.items.map(\.id), initial: true) { focus(proxy) }
+          .onChange(of: p.recent.items.map(\.id), initial: true) { settle(proxy); focus(proxy) }
           .onChange(of: Launch.shared.item) { focus(proxy) }
           .onChange(of: p.start) { proxy.scrollTo("last", anchor: .bottom) }
           .clipped()
@@ -645,7 +690,7 @@ struct Message: View, Equatable {
           } else {
             Text(moment(item.at)).monospacedDigit()
           }
-          Button { UIPasteboard.general.string = item.text } label: { DeskIcon("copy") }
+          Button { UIPasteboard.general.string = item.text; p.m.say(T("已复制")) } label: { DeskIcon("copy") }
             .accessibilityLabel(T("复制"))
         }.font(.footnote).foregroundStyle(l.soft)
       case .team:
@@ -712,7 +757,7 @@ struct Message: View, Equatable {
           } label: {
             HStack {
               DeskIcon("file")
-              Text(path)
+              Text(pathName(path))
             }.font(.system(.footnote, design: .monospaced))
           }
         }

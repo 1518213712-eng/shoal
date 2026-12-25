@@ -1,22 +1,32 @@
-import Foundation
+import SwiftUI
 
 @MainActor enum MoreDemo {
     static var gallery: String?
     static var scene: String { gallery ?? UserDefaults.standard.string(forKey:"more") ?? "" }
     static func show(_ m: AppModel) {
         switch scene {
-        case "empty","half","wait","done","bad":
-            m.panel = .transfer
+        case "empty","full","sending","item","words":
+            m.panel = .shelf
+            let shelf = m.client.shelf, now = Date().timeIntervalSince1970*1000
+            shelf.loaded = true
             guard scene != "empty" else { return }
-            let s = m.client.transfer
-            s.name = "Forecast.jpg"
-            s.size = 8*1048576
-            s.busy = scene == "half" || scene == "wait"
-            s.done = s.busy ? 3355443 : s.size
-            s.paused = scene == "wait"
-            if scene == "done" { s.path = s.name; s.note = "已核对 SHA-256" }
-            if scene == "bad" { s.note = "校验不符，未保留本地副本。请检查电脑上的文件。" }
-        case "notice","set": m.panel = .notice
+            let en = Language.shared.code == "en"
+            shelf.items = [
+                TrayItem(id:"i1",kind:.image,name:"Forecast.png",size:1_482_113,at:now-70_000,from:.init(id:"mac",name:"MacBook Pro",kind:"mac")),
+                TrayItem(id:"i2",kind:.text,name:en ? "Weather card: highs, lows and rain" : "天气卡片：最高最低温、下雨概率",text:en ? "Weather card: highs, lows and rain\nWind can wait until next week" : "天气卡片：最高最低温、下雨概率\n风力下周再加",size:96,at:now-900_000,from:.init(id:"demo",name:"iPhone",kind:"phone")),
+                TrayItem(id:"i3",kind:.file,name:"Week card.pdf",size:8_602_441,at:now-7_400_000,from:.init(id:"pad",name:"iPad",kind:"web")),
+                TrayItem(id:"i4",kind:.file,name:"demo-recording.mov",size:412_602_441,at:now-90_000_000,from:.init(id:"mac",name:"MacBook Pro",kind:"mac"))
+            ]
+            shelf.show(UIImage(cgImage:DemoDesk.draw(en)),for:"i1")
+            if scene == "item" { m.shelfItem = "i1" }
+            if scene == "words" { m.shelfItem = "i2" }
+            if scene == "sending" {
+                let temp = FileManager.default.temporaryDirectory
+                shelf.jobs = [Shelf.Job(url:temp,name:"Beach.mov",size:312*1048576,temporary:false,done:131*1048576,stage:.work),
+                              Shelf.Job(url:temp,name:"Ticket.pdf",size:2*1048576,temporary:false,stage:.paused),
+                              Shelf.Job(url:temp,name:"Notes.zip",size:40*1048576,temporary:false,stage:.failed(T("没传完")))]
+            }
+        case "notice","set","denied": m.panel = .notice; m.notice.demo(scene)
         case "shortcuts": m.panel = .shortcuts
         case "near","direct","relay","sent","failed":
             m.macs[1].asleep = true
@@ -41,7 +51,7 @@ struct MoreGallery: View {
         ZStack {
             if let model { Root(m:model).id(ObjectIdentifier(model)) }
         }.task {
-            let live = ["empty","half","wait","done","bad","notice","set","shortcuts"]
+            let live = ["empty","full","sending","item","words","notice","set","denied","shortcuts"]
             for theme in ["dark","light"] {
                 for scene in live + ["near","direct","relay","sent","failed"] {
                     MoreDemo.gallery = scene

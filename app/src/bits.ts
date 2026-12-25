@@ -19,6 +19,11 @@ const P: Record<string, string> = {
   more: "M3.500 8h.01M8 8h.01M12.500 8h.01", close: "M4.500 4.500l7 7M11.500 4.500l-7 7", check: "M3.500 8.500 6.500 11.500 12.500 4.500", file: "M4 2.500h5L12.500 6v7.500H4zM9 2.500V6h3.500", folder: "M2.500 4.500h4l1.500 1.500h5.500v7h-11z", sun: "M8 5.200a2.800 2.800 0 1 0 0 5.600 2.800 2.800 0 0 0 0-5.600ZM8 1.500v1.300M8 13.200v1.300M1.500 8h1.300M13.200 8h1.300M3.400 3.400l.9.9M11.700 11.700l.9.9M12.600 3.400l-.9.9M4.300 11.700l-.9.9", moon: "M13 9.600A5.500 5.500 0 0 1 6.400 3 5.500 5.500 0 1 0 13 9.600Z", gear: "M3 5h6M12 5h1M3 11h1M7 11h6M10.500 3.500v3M5.500 9.500v3", bars: "M3.500 12.500V9M8 12.500V3.500M12.500 12.500V6.500", side: "M2.500 3.500h11v9h-11zM9.500 3.500v9", sideL: "M2.500 3.500h11v9h-11zM6.500 3.500v9",
   refresh: "M13 8a5 5 0 1 1-1.500-3.500M13 2.500v3h-3",
   swap: "M3 6h9M9.500 3.500 12 6 9.500 8.500M13 10.500H4M6.500 8 4 10.500 6.500 13",
+  tray: "M2.500 9.500 4.300 3.500h7.400l1.800 6v3.500h-11zM2.500 9.500h3.200l1 1.700h2.600l1-1.700h3.200",
+  display: "M2 3h12v8H2zM8 11v2.500M5.500 13.500h5",
+  trash: "M3 4.500h10M6 4.500V2.800h4v1.700M4.200 4.500l.6 9h6.400l.6-9",
+  copy: "M5.500 7q0-1.500 1.500-1.500h5q1.500 0 1.500 1.500v5q0 1.500-1.500 1.500H7q-1.500 0-1.500-1.500zM10 3.500V3q0-1-1-1H3Q2 2 2 3v6q0 1 1 1h.500",
+  lock: "M3.500 7h9v6.500h-9zM5.500 7V5a2.500 2.500 0 0 1 5 0v2",
   plug: "M3 6h10v2.5a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4zM5.5 2.5V6M10.5 2.5V6M8 12.5V15",
   skills: "M2.5 2.5h4.5v4.5h-4.5zM9 2.5h4.5v4.5h-4.5zM2.5 9h4.5v4.5h-4.5zM9 9h4.5v4.5h-4.5z",
 };
@@ -94,7 +99,7 @@ export function patch(box: HTMLElement, list: Piece[], fresh: boolean) {
       if (now.matches(".streaming")) now.style.setProperty("--phase", `-${performance.now() % 1000}ms`);
       if (!fresh && !e && now.matches(".stepflow")) now.querySelector("li:last-child")?.classList.add("stepin");
       now.dataset.k = k; had.set(now, h); if (e || fresh) now.classList.add("kept");
-      if (e) { if (at === e) at = now; e.replaceWith(now); } else box.insertBefore(now, at);
+      if (e) { const held = e.contains(document.activeElement) ? document.activeElement!.id : ""; if (at === e) at = now; e.replaceWith(now); if (held) document.getElementById(held)?.focus({ preventScroll: true }); } else box.insertBefore(now, at);
       e = now;
     }
     if (e === at) at = at.nextElementSibling; else box.insertBefore(e, at);
@@ -112,6 +117,21 @@ export function rewrite(host: HTMLElement, html: string): boolean {
   const s = host.querySelector(".sheet"); if (s) s.scrollTop = top;
   if (on) { const e = host.querySelector<HTMLInputElement>(on); e?.focus({ preventScroll: true }); if (pos && e?.type === "text") e.setSelectionRange(pos[0]!, pos[1]!); }
   return true;
+}
+const folds = new Map<string, boolean>();
+/** 折叠。开没开记在这里，整页重画也不会合上；没点过的按 open。点它的动作在 parts/events。 */
+export const fold = (id: string, title: string, body: string, open = false, cls = "") => {
+  const on = folds.get(id) ?? open;
+  return `<div class="fd${on ? " on" : ""}${cls ? ` ${cls}` : ""}"><button type="button" class="fd-h" id="fold-${id}" data-fold="${id}" aria-expanded="${on}" aria-controls="fold-${id}-in">${ic("down")}<span>${title}</span></button><div class="fd-b" id="fold-${id}-in"${on ? "" : " inert"}><div>${body}</div></div></div>`;
+};
+export function flip(id: string, on?: boolean) {
+  const b = document.getElementById(`fold-${id}`), box = b?.parentElement;
+  if (!b || !box) return;
+  const next = on ?? !box.classList.contains("on");
+  folds.set(id, next);
+  box.classList.toggle("on", next);
+  b.setAttribute("aria-expanded", String(next));
+  (box.querySelector(".fd-b") as HTMLElement).inert = !next;
 }
 /** 开关。 */
 export const toggle = (on: boolean, label: string, data: string, aria = "") => `<button type="button" class="call" role="switch" aria-checked="${on}"${aria ? ` aria-label="${esc(aria)}"` : ""} ${data}>${label}${sw(on)}</button>`;

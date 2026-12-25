@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PhoneTalk } from "../../shared/remote";
 import type { ClientSnapshot } from "./client";
-import { statusOf } from "./status";
+import { staying, statusOf } from "./status";
 import { TEXT } from "./text";
 
 // theme.ts 一加载就要看手机的深浅，测试里没有网页
@@ -12,22 +12,32 @@ vi.stubGlobal("addEventListener", () => {});
 const t = TEXT.zh;
 const snap = (over: Partial<ClientSnapshot>): ClientSnapshot => ({ phase: "live", usingDevice: false, mac: "", lang: "zh", displays: [], display: "", screenW: 0, screenH: 0, link: null, rttMs: null, perms: { screen: true, input: true }, asks: [], talks: [], detail: null, quality: "sharp", ...over });
 
+const CODE = "用配对码连接";
+const DROPPED = ["connecting", "wait", "reconnecting", "away", "busy", "moved"] as const;
+
 describe("没在用的那一屏", () => {
   it("每种情况都有话说、有下一步；画面出来了就不用这一屏", () => {
-    const phases: ClientSnapshot["phase"][] = ["reconnecting", "away", "no-secret", "invalid-qr", "bad-secret", "forgotten", "denied", "used", "expired", "busy", "closed", "disconnected"];
+    const phases: ClientSnapshot["phase"][] = ["reconnecting", "away", "invalid-qr", "bad-secret", "denied", "used", "expired", "busy", "moved", "closed", "disconnected"];
     for (const usingDevice of [false, true]) for (const phase of phases) for (const lang of ["zh", "en"] as const) {
-      const s = statusOf(snap({ phase, usingDevice }), false, false, TEXT[lang])!;
+      const s = statusOf(snap({ phase, usingDevice }), false, TEXT[lang], CODE)!;
       expect(s.title && s.desc && s.action, `${phase}/${usingDevice}/${lang}`).toBeTruthy();
     }
-    expect(statusOf(snap({}), true, false, t)).toBeNull();
-    expect(statusOf(snap({ phase: "connecting" }), false, false, t)).toMatchObject({ step: 1, busy: true });
-    expect(statusOf(snap({ phase: "wait" }), false, false, t)).toMatchObject({ step: 2, busy: true });
-    expect(statusOf(snap({}), false, false, t)).toMatchObject({ step: 3, busy: true });
+    expect(statusOf(snap({}), true, t, CODE)).toBeNull();
+    expect(statusOf(snap({ phase: "connecting" }), false, t, CODE)).toMatchObject({ step: 1, busy: true });
+    expect(statusOf(snap({ phase: "wait" }), false, t, CODE)).toMatchObject({ step: 2, busy: true });
+    expect(statusOf(snap({}), false, t, CODE)).toMatchObject({ step: 3, busy: true });
   });
-  it("口令没用了的不给重连，只说怎么重新扫；记住的手机随时能重连", () => {
-    for (const phase of ["denied", "used", "expired", "forgotten", "bad-secret"] as const) expect(statusOf(snap({ phase }), false, false, t)).toMatchObject({ rescan: true, busy: false });
-    expect(statusOf(snap({ phase: "disconnected", usingDevice: true }), false, false, t)).toMatchObject({ action: t.retry });
-    expect(statusOf(snap({ phase: "forgotten" }), false, true, t)).toMatchObject({ pairing: true });
+  it("口令没用了的，下一步是换成配对码；记住的手机随时能重连", () => {
+    for (const phase of ["denied", "used", "expired", "bad-secret"] as const) expect(statusOf(snap({ phase }), false, t, CODE)).toMatchObject({ pair: true, action: CODE, busy: false });
+    expect(statusOf(snap({ phase: "disconnected", usingDevice: true }), false, t, CODE)).toMatchObject({ action: t.retry });
+  });
+  it("连上过的断了不换页；人点了断开、电脑不认了才换", () => {
+    for (const phase of DROPPED) {
+      expect(staying(snap({ phase, held: true })), phase).toBe(true);
+      expect(statusOf(snap({ phase, held: true }), false, t, CODE), phase).toBeNull();
+      expect(staying(snap({ phase })), phase).toBe(false);
+    }
+    for (const phase of ["closed", "disconnected", "denied", "bad-secret", "pair"] as const) expect(staying(snap({ phase, held: true })), phase).toBe(false);
   });
 });
 

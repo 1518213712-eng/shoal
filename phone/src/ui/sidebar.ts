@@ -7,7 +7,7 @@ import { dye } from "../fish";
 import { allJobs, job } from "./job";
 import { countJobs, countOf, effortName, holdText, modelOf, quotaOf, since, stand, tally, whyText } from "./facts";
 import { kin, clock } from "../look/marks";
-import { carry } from "./transfer";
+import { label, shelf } from "./shelf";
 import { notifications } from "./notify";
 import { scheme } from "./settings";
 import { theme } from "../theme";
@@ -98,7 +98,12 @@ export function sidebar(list: Story[], current: string, open: (id: string, item?
   const foot=el("div","side-foot");
   const link=(name:Word,key:Glyph,action:()=>void)=>foot.append(button(t(name),action,"tool",icon(key),t(name)));
   if(can("power")) link("电脑","display",computer);
-  if(can("clip")) link("互传","swap",()=>carry());
+  if(can("tray")) {
+    link("中转站","tray",shelf);
+    const mark=el("em","shelf-badge");
+    foot.lastElementChild!.append(mark);
+    label(mark);
+  }
   if(can("notify")&&!window.shoalFar) link("提醒","bell",notifications);
   link("设置","gear",settings);
   const from=previous?.offsetTop;

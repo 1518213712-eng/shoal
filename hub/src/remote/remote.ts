@@ -1,7 +1,5 @@
-import type { Can, PowerDo, PushMsg } from "../../../product/desk";
-import type { Crop, ToHelper, Hello as PhoneHello } from "../../../product/phone";
-import type { DeskWindow } from "../../../product/extras";
-import type { View, Windows } from "../windows";
+import type { Can, DeskPush, PushMsg } from "../../../product/desk";
+import type { ToHelper, Hello as PhoneHello, UnlockWhy } from "../../../product/phone";
 import type { DeskSession } from "./desk";
 import { accessSync, constants, statSync } from "node:fs";
 import type { FromPhone as PhoneMsg, ToCapture as HostIn, Control as InputMsg, PointInput, Quality, MobileReview } from "../../../product/phone";
@@ -22,7 +20,8 @@ import type {
   RemoteError,
 } from "../../../shared/remote";
 import { b64, newSecret } from "../../../shared/secure";
-import { gateway, type Peer } from "./gateway";
+import { gateway, type How, type Peer } from "./gateway";
+import { Pairing, type Slot } from "./pair";
 import type { Remote as RemoteState } from "../../../product/contract";
 import { Near, type NearDeps } from "./near";
 import { Fixed } from "./fixed";
@@ -38,7 +37,8 @@ export function executable(file: string) {
 
 export interface RemoteDeps extends NearDeps {
   desk?(push: (msg: PushMsg) => void, can: Can[], device: string | undefined, owner: string): DeskSession;
-  windows?: Windows;
+  /** 这台不会再回来了：它传好没发的附件立刻删。owner 和 desk 收到的是同一个。 */
+  left?(owner: string): void;
   reviews?(): MobileReview[];
   activity?(injected: boolean): void;
   devicesChanged?(): void;
@@ -99,14 +99,44 @@ function lanList() {
   return selectLanAddresses(networkInterfaces());
 }
 
+/** 连着的是谁。front 正看着，back 在后台，gone 走了。 */
+export interface Who { device?: string; name: string; kind: "phone" | "web" | "mac"; state: "front" | "back" | "gone" }
+/** 只连这一次的那台：没人主动断开就一直认它的口令，它断线以后门也留着。 */
+interface Guest { token: string; name: string; kind?: PhoneHello["kind"]; timer?: NodeJS.Timeout }
+type Heard = Record<string, unknown>;
+
+const HOLD = 12 * 3600_000;
+/** 画面断了以后隔多久再试；用完了就一直隔 LONG。 */
+const WAITS = [1000, 2000, 5000, 10000], LONG = 15000;
+const MOVES = new Set(["move", "to", "point", "drag", "scroll"]);
+
 export class Remote {
   private desk?: DeskSession;
   private leaving?: Peer;
   private cleanup = Promise.resolve();
-  private crop?: Crop;
-  private lockReply?: (ok: boolean) => void;
-  private selected?: DeskWindow;
-  private switching = false;
+  /** 等助手回的那一句，按回话的种类各一个。 */
+  private orders = new Map<string, { child: unknown; end(v?: Heard): void }>();
+  private lighting?: Promise<boolean>;
+  private mac?: { dark: boolean; locked?: boolean };
+  /** 画面断了，正在自己重试。 */
+  private lost = false;
+  private tries = 0;
+  private queued = false;
+  private retry?: NodeJS.Timeout;
+  private told = "";
+  private darkAt = 0;
+  /** 人在手机上点了熄屏是什么时候。没人再动它之前，不自己点亮。 */
+  private hush?: number;
+  /** 有人刚要看画面：等助手说出屏幕黑没黑，黑着就点亮一次。 */
+  private lamp = false;
+  /** 输入助手最近几次自己退出的时间。 */
+  private falls: number[] = [];
+  private guest?: Guest;
+  private tell = false;
+  private pairing: Pairing;
+  private seen?: Who;
+  private onWho = new Set<(w: Who) => void>();
+  private redial?: NodeJS.Timeout;
   private s: RemoteState;
   private now: () => number;
   private find: () => string | undefined;
@@ -132,7 +162,7 @@ export class Remote {
   private link?: ReturnType<typeof tunnel>;
   private timer?: NodeJS.Timeout;
   private deadline = 0;
-  private peer?: Peer;
+  private conn?: Peer;
   private token?: string;
   private capture?: WebSocket;
   private displays: Display[] = [];
@@ -154,8 +184,6 @@ export class Remote {
   private where?: NodeJS.Timeout;
   private spot?: { x: number; y: number };
   private fx?: Fixed;
-  /** 只允许本次会话自己申请的主屏幕版接替它。 */
-  private homeId?: string;
   private was?: string;
   private again?: NodeJS.Timeout;
   private making?: AbortController;
@@ -172,10 +200,14 @@ export class Remote {
   constructor(private deps: RemoteDeps) {
     this.now = deps.now ?? Date.now;
     this.find = deps.cloudflared ?? findTunnel;
-    if (deps.dir) this.fx = new Fixed(deps.dir, this.find, deps.log, deps.home, this.now);
+    if (deps.dir) this.fx = new Fixed(deps.dir, this.find, deps.log, deps.home);
     const addresses = (this.deps.addresses ?? lanList)();
     this.s = { stage: "off", via: this.fx?.host ? "fixed" : addresses.length ? "lan" : "tunnel", perms: { screen: false, input: false }, tunnel: !!this.find(), login: false, devices: [], always: true, lan: addresses };
     this.sync();
+    this.pairing = new Pairing(this.now, () => {
+      if (this.pairing.codes) this.s.codes = this.pairing.codes; else delete this.s.codes;
+      this.emit();
+    });
     if (deps.dir) this.near = new Near(deps.dir, deps, () => !!this.fx?.hasNative,
       (address, port) => this.gateway("lan", address, port), () => {
         if (this.localPeer && !this.near?.state?.open) return this.rest();
@@ -192,8 +224,8 @@ export class Remote {
     this.s.login = !!fx?.loggedIn(); this.s.devices = fx?.list() ?? []; this.s.always = fx?.always ?? true;
     if (host) this.s.fixed = { host, state: "ok" }; else if (was?.state === "ok") delete this.s.fixed;
   }
-  /** 应用开着就等记住的手机来。 */
-  private waits = () => !this.shut && !this.suspended && !!this.fx?.host && this.fx.always && this.fx.hasFixed;
+  /** 应用开着就等记住的手机来。一台都没记住也开着：新手机直接打开固定地址，要在这时看得到配对码。 */
+  private waits = () => !this.shut && !this.suspended && !!this.fx?.host && this.fx.always;
   /** 切换网络时不能把刚才点的允许套到新网络上。 */
   async setNear(on: boolean) {
     const hash = this.near?.hash;
@@ -223,26 +255,72 @@ export class Remote {
     if (this.deps.board) this.setBoard(this.local(this.deps.board));
     this.sendDetail();
   }
-  async away(what: PowerDo, undo?: true) {
-    if (!this.desk || !this.peer || what === "lock" || what === "dark") return;
-    const peer = this.peer;
-    if (undo && this.leaving !== peer) return;
+  /** 手机上的群游要跟着断了：先告诉它这是正常的，等它真收到再动手。 */
+  async away(what: "sleep" | "off", undo?: true) {
+    const peer = this.conn;
+    if (!this.desk || !peer || (undo && this.leaving !== peer)) return;
     this.leaving = undo ? undefined : peer;
     await peer.flush({ t: "push", p: { t: "away", do: what, undo } });
-    if (!undo && this.peer !== peer) throw new Error("offline");
+    if (!undo && this.conn !== peer) throw new Error("offline");
   }
-  lock() {
-    return new Promise<void>((resolve, reject) => {
-      if (!this.helper || this.lockReply) return reject(new Error("offline"));
-      const timer = setTimeout(() => this.lockReply?.(false), 5000);
-      this.lockReply = ok => {
-        clearTimeout(timer);
-        this.lockReply = undefined;
-        if (ok) resolve(); else reject(new Error("lock"));
-      };
-      this.write({ k: "lock" });
-    });
+  /** 没锁上就抛。 */
+  async lock() {
+    if ((await this.order({ k: "lock" }, "locked", 5000))?.ok !== true) throw new Error("lock");
   }
+  /** 点亮屏幕，真亮了才是 true。 */
+  light(): Promise<boolean> {
+    this.hush = undefined;
+    this.deps.activity?.(true);
+    return this.lighting ??= this.order({ k: "light" }, "lit", 6000).then(v => {
+      if (v?.ok !== true) return false;
+      this.screen({ dark: false, locked: this.mac?.locked });
+      return true;
+    }).finally(() => { this.lighting = undefined; });
+  }
+  /** 密码只写进助手的标准输入，不进日志，也不进报错。 */
+  async unlock(pass: string): Promise<{ ok: boolean; why?: UnlockWhy }> {
+    this.hush = undefined;
+    this.deps.activity?.(true);
+    const v = await this.order({ k: "unlock", pass }, "unlocked", 20000);
+    if (v?.ok === true) {
+      this.screen({ dark: false, locked: false });
+      return { ok: true };
+    }
+    return { ok: false, why: (["wrong", "dark", "denied"] as const).find(w => w === v?.why) ?? "failed" };
+  }
+  /** 手机上显示的 6 位数字，在电脑上输进来。 */
+  async pair(code: string): Promise<{ name: string } | { no: "none" | "off" }> {
+    // 能不能记住要看眼下是哪个网络，别拿几秒前的说
+    await this.near?.refresh();
+    if (!this.takes(false) && !this.takes(true)) return { no: "off" };
+    const name = await this.pairing.match(code.replace(/\s/g, ""))?.done;
+    return name === undefined ? { no: "none" } : { name };
+  }
+  /** 给正连着、在前台的那台。没有就是 false。 */
+  push(p: DeskPush) {
+    if (!this.connected || !this.conn || this.s.phone?.idle) return false;
+    this.conn.send({ t: "push", p });
+    return true;
+  }
+  /** 给在后台连着、等提醒的那台。真写出去才是 true。 */
+  async note(device: string, p: DeskPush) {
+    const phone = this.s.phone;
+    if (!this.connected || !this.conn || !phone?.idle || !this.tell || phone.device !== device) return false;
+    return this.conn.flush({ t: "push", p }).then(() => true, () => false);
+  }
+  peer() { return this.seen && { ...this.seen }; }
+  onPeer(fn: (w: Who) => void) { this.onWho.add(fn); }
+  private who(state: Who["state"]) {
+    const phone = this.s.phone;
+    const w = state === "gone" ? this.seen && { ...this.seen, state } : phone && {
+      name: phone.name, state, kind: phone.kind === "mac" ? "mac" as const : phone.kind ? "phone" as const : "web" as const,
+      ...(phone.device && { device: phone.device }),
+    };
+    this.seen = state === "gone" ? undefined : w;
+    if (w) for (const fn of this.onWho) fn({ ...w });
+  }
+  /** 有设备连着，或者门开着在等它们回来。固定地址的隧道断了正在重建也算：这时电脑睡了就没人建了。 */
+  get standing() { return this.connected || !!this.guest || this.waits() || !!this.near?.state?.open; }
 
   state() {
     return structuredClone(this.near?.state ? { ...this.s, near: this.near.state } : this.s);
@@ -259,7 +337,7 @@ export class Remote {
   setBoard(talks: PhoneTalk[]) {
     if (JSON.stringify(talks) === JSON.stringify(this.board)) return;
     this.board = structuredClone(talks);
-    if (this.s.stage === "live" && !this.s.phone?.idle) this.peer?.send({ t: "board", talks: this.board });
+    if (this.s.stage === "live" && !this.s.phone?.idle) this.conn?.send({ t: "board", talks: this.board });
   }
 
   private sendDetail() {
@@ -267,7 +345,7 @@ export class Remote {
     if (!this.watching || this.s.stage !== "live" || this.s.phone?.idle) return;
     const talk = this.local(() => this.deps.detail?.(this.watching!));
     this.detailAt = this.now();
-    if (talk) this.peer?.send({ t: "detail", talk });
+    if (talk) this.conn?.send({ t: "detail", talk });
   }
 
   private watch(id: string | null) {
@@ -295,7 +373,7 @@ export class Remote {
       if (!entry.answered) this.asks.push({ ...ask, id: entry.id });
     }
     this.reviews = next;
-    if (!silent && this.s.stage === "live" && !this.s.phone?.idle) this.peer?.send({ t: "asks", list: this.asks });
+    if (!silent && this.s.stage === "live" && !this.s.phone?.idle) this.conn?.send({ t: "asks", list: this.asks });
   }
   private arm(ms: number) {
     clearTimeout(this.timer);
@@ -304,7 +382,7 @@ export class Remote {
   }
   private expire() {
     if (this.s.stage === "asking") void this.decide(false);
-    else this.stop();
+    else this.rest();
   }
 
   private gateway(via: RemoteState["via"], address: string, nearPort?: number) {
@@ -314,16 +392,22 @@ export class Remote {
       nearPort,
       now: this.now,
       point: () => executable(this.deps.helper),
-      connect: (peer, info, dev) => this.connect(peer, info, dev, nearPort !== undefined),
+      connect: (peer, info, dev, how) => this.connect(peer, info, dev, nearPort !== undefined, how),
+      pairing: { list: this.pairing, open: () => this.takes(nearPort !== undefined), native: via === "lan" },
       device: id => via === "fixed" || nearPort !== undefined ? this.fx?.key(id, nearPort !== undefined) : undefined,
       previous: id => via !== "tunnel" ? this.fx?.key(id, via === "lan") : undefined,
-      home: (id) => this.s.devices.some((d) => d.id === id && d.home),
-      allowed: (peer) => peer === this.peer && this.s.stage === "live",
+      allowed: (peer) => peer === this.conn && this.s.stage === "live",
       receive: (msg) => this.receive(msg),
       disconnect: (peer) => this.disconnect(peer),
       // 口令猜错太多：只收掉这张码
       stop: () => { if (nearPort === undefined && (this.s.stage === "ready" || this.s.stage === "asking")) this.rest(); },
     });
+  }
+
+  /** 这扇门眼下收不收配对码。 */
+  private takes(near: boolean) {
+    if (near) return !!this.near?.state?.open && (this.s.stage !== "starting" || this.waitingFixed);
+    return !!this.gate && ["standby", "ready", "asking", "live"].includes(this.s.stage);
   }
 
   /** quiet：不出二维码，只开着等记住的手机。 */
@@ -366,13 +450,8 @@ export class Remote {
       base = url;
     }
     if (via === "fixed") {
-      const link = (this.link = this.fx!.open(port, () => {
-        if (this.link !== link) return;
-        if (this.localPeer) this.closeGate();
-        else this.close("tunnel-failed");
-      }));
       this.waitingFixed = quiet;
-      const url = await link.url;
+      const url = await this.dial(gate, port);
       if (gate !== this.gate) return;
       this.waitingFixed = false;
       if (!url) return this.close("tunnel-failed");
@@ -388,25 +467,71 @@ export class Remote {
     delete this.s.phone; delete this.s.error;
     this.emit();
   }
-  /** 这一次连接结束了。有记住的手机等着就留着门，不然全关。 */
-  private rest() {
+  /** 接上固定地址的隧道。断了重来时门不用重开：只连这一次的那台认的是同一个网址和口令。 */
+  private dial(gate: unknown, port: number) {
+    const link = (this.link = this.fx!.open(port, () => {
+      if (this.link !== link) return;
+      if (this.guest) {
+        this.link = undefined;
+        if (!this.localPeer) this.rest();
+        this.redial = setTimeout(() => { if (gate === this.gate) void this.dial(gate, port); }, 20000);
+      } else if (this.localPeer) this.closeGate();
+      else this.close("tunnel-failed");
+    }));
+    return link.url;
+  }
+  private blank() {
+    const { via, perms, tunnel, login, devices, always, lan, fixed, codes } = this.s;
+    return { via, perms, tunnel, login, devices, always, ...(lan ? { lan } : {}), ...(fixed ? { fixed } : {}), ...(codes ? { codes } : {}) };
+  }
+  /**
+   * 送走眼下这一台。say：电脑前的人点了断开，只有这时才说 closed，手机听了就不再自己接回来。
+   * 别的都直接断开套接字，手机会自己接回来。
+   */
+  private leave(say = false) {
+    const conn = this.conn, guest = this.guest;
+    this.conn = undefined;
+    if (say) conn?.send({ t: "no", why: "closed" });
+    conn?.end();
+    if (guest && guest.token === this.token) {
+      clearTimeout(guest.timer);
+      guest.timer = setTimeout(() => {
+        this.dismiss();
+        if (this.s.stage === "ready" && !this.s.url) this.rest();
+      }, HOLD);
+    }
+    this.token = undefined;
+    // 只连这一次的已经不认了，也算走了
+    this.pause(say || (!guest && !this.s.phone?.device));
+    this.times = [];
+    this.display = "";
+    this.quality = "sharp";
+  }
+  /** 不再认只连这一次的那台。 */
+  private dismiss() {
+    clearTimeout(this.guest?.timer);
+    if (this.guest) this.deps.left?.("p:" + this.guest.token);
+    this.guest = undefined;
+    this.gate?.release();
+  }
+  /** 换一台来接手。在后台等提醒的那台悄悄断开就好，它回到前台会自己接回来；说了 moved 它就不回来了。 */
+  private yield(pairing = false) {
+    if (this.conn && !(this.s.phone?.idle && this.tell) && (pairing || this.desk?.opened)) this.conn.send({ t: "no", why: "moved" });
+    this.leave();
+  }
+  /** 这一次连接结束了。有设备会自己回来就留着门，不然全关。 */
+  private rest(say = false) {
     this.localPeer = false;
-    if (!this.gate || this.gateVia !== "fixed" || !this.waits()) {
+    this.leave(say);
+    if (!this.gate || !(this.guest || (this.gateVia === "fixed" && this.waits()))) {
       this.close();
       if (this.waits()) this.boot();
       return;
     }
     this.arm(0);
-    this.peer?.send({ t: "no", why: "closed" });
-    this.peer?.end();
-    this.peer = undefined;
-    this.token = undefined;
     this.gate.revoke();
-    this.pause();
-    this.times = [];
-    this.display = "";
-    this.quality = "sharp";
-    this.s = { stage: "standby", via: "fixed", perms: this.s.perms, tunnel: this.s.tunnel, login: this.s.login, devices: this.s.devices, always: this.s.always, ...(this.s.lan ? { lan: this.s.lan } : {}), ...(this.s.fixed ? { fixed: this.s.fixed } : {}) };
+    const { name, kind } = this.guest ?? {};
+    this.s = { ...this.blank(), via: this.gateVia!, stage: name ? "ready" : "standby", ...(name && { phone: { name, since: this.now(), ...(kind && { kind }) } }) };
     this.emit();
   }
   /** 打隧道，确认从外面真打得开。打不开换一条再试一次。 */
@@ -428,9 +553,10 @@ export class Remote {
       if (!url) return;
     }
   }
-  /** 断开这一次。 */
+  /** 电脑前的人点了断开。只连这一次的那台也不再认。 */
   stop() {
-    this.rest();
+    this.dismiss();
+    this.rest(true);
   }
   suspend() {
     this.suspended = true;
@@ -450,6 +576,8 @@ export class Remote {
   }
   private closeGate() {
     this.waitingFixed = false;
+    clearTimeout(this.redial);
+    this.dismiss();
     this.gateVia = undefined;
     this.gate?.close();
     this.gate = undefined;
@@ -460,126 +588,154 @@ export class Remote {
     this.localPeer = false;
     clearTimeout(this.again);
     this.arm(0);
-    this.peer?.send({ t: "no", why: "closed" });
-    this.peer?.end();
-    this.peer = undefined;
-    this.token = undefined;
+    this.leave();
     this.closeGate();
-    this.pause();
-    this.times = [];
-    this.display = "";
-    this.quality = "sharp";
-    this.s = { stage: error ? "error" : "off", via: this.s.via, tunnel: this.s.tunnel, perms: this.s.perms, login: this.s.login, devices: this.s.devices, always: this.s.always, ...(this.s.lan ? { lan: this.s.lan } : {}), ...(this.s.fixed ? { fixed: this.s.fixed } : {}), ...(error ? { error } : {}) };
+    this.s = { ...this.blank(), stage: error ? "error" : "off", ...(error ? { error } : {}) };
     this.emit();
-    // 等着的时候隧道断了、画面没采到：过一会儿自己再等上，人不在电脑前没法来点
+    // 等着的时候隧道断了：过一会儿自己再等上，人不在电脑前没法来点
     if (error && this.waits()) this.again = setTimeout(() => this.boot(), 20000);
   }
-  private connect(peer: Peer, info: PhoneHello, dev: string | undefined, near: boolean) {
+  private connect(peer: Peer, info: PhoneHello, dev: string | undefined, near: boolean, how?: How) {
     if (dev !== undefined) return this.returning(peer, dev, info.kind, near);
-    if (this.deadline && this.now() >= this.deadline) return this.expire();
-    if (this.peer || this.token) {
-      const a = Buffer.from(info.token ?? ""),
-        b = Buffer.from(this.token ?? "");
-      if (!this.token || a.length !== b.length || !timingSafeEqual(a, b)) {
-        peer.send({ t: "no", why: "used" });
-        return peer.end();
-      }
-      // 断网时旧 TCP 可能尚未关闭，先撤销旧连接再恢复。
-      if (this.peer) {
-        this.peer.send({ t: "no", why: "closed" });
-        this.peer.end();
-        this.pause();
-        delete this.s.phone!.link;
-      }
-      this.peer = peer;
-      return this.allow();
+    if (how && typeof how === "object") return this.paired(peer, info, how, near);
+    if (how === "held") return this.resume(peer, info);
+    if (this.deadline && this.now() >= this.deadline) {
+      peer.end();
+      return this.expire();
     }
-    this.peer = peer;
+    if (this.s.stage !== "ready" || !this.s.url) {
+      peer.send({ t: "no", why: "used" });
+      return peer.end();
+    }
+    this.conn = peer;
     this.was = info.was;
     this.arm(60000);
     delete this.s.url;
     delete this.s.expires;
-    const keepable = this.s.via === "fixed" || (this.s.via === "lan" && info.kind && this.pairingNetwork && this.pairingNetwork === this.near?.hash);
-    this.s.phone = { name: info.name, since: this.now(), ...(info.kind && { kind: info.kind }), ...(keepable && { keepable: true }) };
+    this.s.phone = { name: info.name, since: this.now(), ...(info.kind && { kind: info.kind }), ...(this.keepable(info.kind, false) && { keepable: true }) };
     this.s.stage = "asking";
     peer.send({ t: "wait" });
     this.emit();
   }
-  /** 记住的手机回来了：不用再问。 */
-  private returning(peer: Peer, dev: string, kind: PhoneHello["kind"], near: boolean) {
-    const transfer = this.homeId === dev, mine = this.s.phone?.device === dev;
-    // 正在给别的手机配对、或者别的手机正连着：等它完
-    const taken = this.s.stage === "asking" || (this.s.stage === "ready" && !!this.s.url) || (this.s.stage === "live" && !mine && !transfer && !this.s.phone?.idle);
-    const available = near ? this.near?.state?.open && (this.s.stage !== "starting" || this.waitingFixed)
-      : this.gateVia === "fixed" && ["standby", "ready", "live"].includes(this.s.stage);
-    if (!this.fx || taken || !available) {
+  /** 能不能记住：固定地址都能，局域网里只有在认得出的网络上的 App 和 Mac。 */
+  private keepable(kind: PhoneHello["kind"], near: boolean) {
+    if (!this.fx) return false;
+    if (near) return !!kind && !!this.near?.here;
+    return this.gateVia === "fixed" || (this.gateVia === "lan" && !!kind && !!this.pairingNetwork && this.pairingNetwork === this.near?.hash);
+  }
+  /** 有别人正用着，或者电脑上正等着配新的一台。 */
+  private taken() {
+    return this.s.stage === "asking" || (this.s.stage === "ready" && !!this.s.url) || (this.s.stage === "live" && !this.s.phone?.idle);
+  }
+  /** 只连这一次的那台断线以后又回来：口令和 token 都得对。 */
+  private resume(peer: Peer, info: PhoneHello) {
+    const guest = this.guest, a = Buffer.from(info.token ?? ""), b = Buffer.from(guest?.token ?? "");
+    if (!guest || a.length !== b.length || !timingSafeEqual(a, b)) {
+      peer.send({ t: "no", why: "used" });
+      return peer.end();
+    }
+    // 断网时旧 TCP 可能尚未关闭，先撤销旧连接再恢复。
+    if (this.token !== guest.token && this.taken()) {
       peer.send({ t: "no", why: "busy" });
       return peer.end();
     }
-    const device = this.fx.returning(dev, this.now());
-    if (!device) return peer.end();
-    // 码用掉了才清：要码的那台 Safari 中途断线重连（会再走一次 allow）不能把它弄丢
-    if (transfer) this.homeId = undefined;
-    // Safari 可能还在后台，明确结束这一次，避免它自动重连。
-    if (this.peer) {
-      this.peer.send({ t: "no", why: this.desk?.opened ? "moved" : "closed" });
-      this.peer.end();
-      this.pause();
-    }
-    this.peer = peer;
-    this.token = b64(newSecret());
-    this.s.devices = this.fx.list();
+    this.yield();
+    clearTimeout(guest.timer);
+    this.enter(peer, guest.token, { name: guest.name, kind: guest.kind }, false);
+    this.allow();
+  }
+  /** 换成这一台，状态里别的都清掉。 */
+  private enter(peer: Peer, token: string, phone: { name: string; kind?: PhoneHello["kind"]; device?: string; keepable?: true }, near: boolean) {
+    this.conn = peer;
+    this.token = token;
     this.localPeer = near;
-    this.s.via = near ? "lan" : "fixed";
+    this.s.via = near ? "lan" : this.gateVia!;
+    this.s.phone = { since: this.now(), ...phone };
+    if (!phone.kind) delete this.s.phone.kind;
     delete this.s.error;
-    this.s.phone = { name: device.name, since: this.now(), device: dev, kind, keepable: true };
     delete this.s.url;
     delete this.s.expires;
     this.gate?.revoke();
-    this.allow(device.keep);
+  }
+  /** 电脑上刚输对配对码：输的人就在电脑前，不用再点允许。 */
+  private paired(peer: Peer, info: PhoneHello, slot: Slot, near: boolean) {
+    if (!this.takes(near)) return peer.end();
+    const keep = this.keepable(info.kind, near);
+    if (this.s.stage === "asking") this.conn?.send({ t: "no", why: "used" });
+    this.yield(this.s.stage === "live");
+    this.enter(peer, b64(newSecret()), { name: info.name, kind: info.kind, ...(keep && { keepable: true }) }, near);
+    const made = keep ? this.keep(info.was) : undefined;
+    if (!made) this.welcome(slot.key);
+    this.pairing.drop(slot, this.s.phone!.name);
+    this.allow(made);
+  }
+  /** 记住眼下这一台。 */
+  private keep(was?: string) {
+    const lan = this.s.via === "lan", phone = this.s.phone!;
+    if (lan) this.near?.set(true);
+    // 同一台手机重新配了一次：旧的那条不留，免得列表里出现两台一样的
+    if (was) this.fx!.forget(was);
+    const { name, ...made } = this.fx!.remember(phone.name, this.now(), phone.kind, lan || undefined);
+    phone.name = name;
+    phone.device = made.id;
+    this.s.devices = this.fx!.list();
+    this.near?.reconcile();
+    return made;
+  }
+  /** 记不住的只连这一次。key 是配对码算出来的，扫码进来的就是那张二维码的口令。 */
+  private welcome(key?: Uint8Array) {
+    clearTimeout(this.guest?.timer);
+    this.guest = { token: this.token!, name: this.s.phone!.name, kind: this.s.phone!.kind };
+    this.gate?.hold(key);
+  }
+  /** 记住的手机回来了：不用再问。 */
+  private returning(peer: Peer, dev: string, kind: PhoneHello["kind"], near: boolean) {
+    const mine = this.s.stage === "live" && this.s.phone?.device === dev;
+    if (!mine && this.taken()) {
+      peer.send({ t: "no", why: "busy" });
+      return peer.end();
+    }
+    const available = near ? this.near?.state?.open && (this.s.stage !== "starting" || this.waitingFixed)
+      : this.gateVia === "fixed" && ["standby", "ready", "live"].includes(this.s.stage);
+    // 门正在开，没有别人占着：不说 busy，它等一下自己再来
+    const device = available ? this.fx?.returning(dev, this.now()) : undefined;
+    if (!device) return peer.end();
+    this.yield();
+    this.s.devices = this.fx!.list();
+    this.enter(peer, b64(newSecret()), { name: device.name, device: dev, kind, keepable: true }, near);
+    this.allow();
   }
   /** keep：记住这台手机，以后它直接连。局域网只记原生客户端。 */
   async decide(ok: boolean, keep = false) {
     if (ok && keep && this.s.stage === "asking" && this.s.via === "lan" && this.s.phone?.keepable) {
-      const peer = this.peer;
+      const peer = this.conn;
       await this.near?.refresh();
-      if (peer !== this.peer) return;
+      if (peer !== this.conn) return;
     }
-    if (this.s.stage !== "asking" || !this.peer) return;
+    if (this.s.stage !== "asking" || !this.conn) return;
     if (!ok || this.now() >= this.deadline) {
-      this.peer.send({ t: "no", why: "denied" });
-      this.peer.end();
-      this.peer = undefined;
+      this.conn.send({ t: "no", why: "denied" });
       return this.rest();
     }
     this.token = b64(newSecret());
-    // 二维码的口令留到这一次结束：没记住的手机断线重连还要用它
-    const lan = this.s.via === "lan";
-    if (keep && this.s.phone?.keepable && this.fx && (!lan || this.pairingNetwork === this.near?.hash)) {
-      if (lan) this.near?.set(true);
-      // 同一台手机重新扫了一次：旧的那条不留，免得列表里出现两台一样的
-      if (this.was) this.fx.forget(this.was);
-      const made = this.fx.remember(this.s.phone.name, this.now(), undefined, this.s.phone.kind, lan || undefined);
-      this.near?.reconcile();
-      this.s.phone.device = made.id;
-      this.s.devices = this.fx.list();
-      return this.allow(made);
-    }
+    if (keep && this.s.phone?.keepable && this.keepable(this.s.phone.kind, false)) return this.allow(this.keep(this.was));
+    this.welcome();
     this.allow();
   }
   private allow(keep?: { id: string; key: string }) {
     this.arm(0);
+    this.tell = false;
     this.s.stage = "live";
     this.display ||= this.displays[0]?.id ?? "";
-    this.quality = this.peer?.point ? "auto" : "sharp";
-    const peer = this.peer!;
+    this.quality = this.conn?.point ? "auto" : "sharp";
+    const peer = this.conn!;
     const can: Can[] = peer.point && executable(this.deps.helper) ? ["point"] : [];
     this.keysEnabled = this.rawCapable && executable(this.deps.helper);
     if (this.keysEnabled) can.push("keys");
     this.deps.devicesChanged?.();
-    this.desk = this.deps.desk?.(m => { if (this.peer === peer) peer.send(m); }, can, this.s.phone?.device, this.s.phone?.device ? "d:" + this.s.phone.device : "p:" + this.token);
+    this.desk = this.deps.desk?.(m => { if (this.conn === peer) peer.send(m); }, can, this.s.phone?.device, this.s.phone?.device ? "d:" + this.s.phone.device : "p:" + this.token);
     if (this.deps.reviews) this.setAsks(this.deps.reviews(), true);
-    this.peer!.send({
+    this.conn!.send({
       t: "ok", can,
       token: this.token!,
       mac: hostname().replace(/\.local$/, ""),
@@ -593,44 +749,39 @@ export class Remote {
       ...(keep ? { keep } : {}),
       ...(this.s.phone?.device && this.s.phone.kind && this.near ? { near: this.near.id } : {}),
     });
-    this.peer!.send({ t: "asks", list: this.asks });
+    this.conn!.send({ t: "asks", list: this.asks });
     this.board = this.deps.board?.() ?? this.board;
-    this.peer!.send({ t: "board", talks: this.board });
-    this.launch();
-    this.write({ k: "wake" });
+    this.conn!.send({ t: "board", talks: this.board });
+    this.begin();
     // 留出 ok 后的第一趟往返，让直接进入对话的客户端先声明不看画面。
     this.eyes = true;
     this.initial = setTimeout(() => {
       this.initial = undefined;
-      if (this.peer === peer) this.startCapture();
+      if (this.conn === peer) this.show();
     }, 120);
     this.emit();
+    this.who("front");
   }
   private disconnect(peer: Peer) {
-    if (peer !== this.peer) return;
-    this.peer = undefined;
-    // 记住的手机随时能再来，用不着留着这一次
-    if (!this.token || this.s.phone?.device) return this.rest();
-    this.pause();
-    this.arm(600000);
-    this.s.stage = "ready";
-    delete this.s.phone!.link;
-    this.emit();
+    if (peer !== this.conn) return;
+    this.conn = undefined;
+    this.rest();
   }
-  private pause() {
+  private pause(gone = false) {
     const desk = this.desk;
     this.desk = undefined;
     this.leaving = undefined;
-    this.crop = this.selected = undefined;
-    this.cleanup = Promise.allSettled([this.cleanup, desk?.close(), this.deps.windows?.disconnect()]).then(() => {});
+    this.cleanup = Promise.allSettled([this.cleanup, desk?.close(gone)]).then(() => {});
     this.watch(null);
     if (this.s.stage === "live") this.toHost({ t: "stop" });
     this.halt();
+    this.who("gone");
   }
   /** 输入助手和画面都收掉。连接不在了，idle 的计时也跟着作废。 */
   private halt() {
     this.cancelInitial();
-    this.lockReply?.(false);
+    this.calmDown();
+    this.lamp = false;
     clearTimeout(this.idleTimer);
     this.idleTimer = undefined;
     if (this.s.phone) delete this.s.phone.idle;
@@ -642,12 +793,22 @@ export class Remote {
     if (this.helper) {
       this.release();
       this.helper.stdin?.end();
+      this.settle(this.helper);
       this.helper = undefined;
     }
   }
-  /** 手机切到后台：画面和输入助手都停掉，连接、口令、看着的对话留着。十分钟没回来就当这次结束了。 */
-  private idle() {
-    if (this.s.stage !== "live" || !this.s.phone || this.s.phone.idle) return;
+  /**
+   * 手机切到后台：画面和输入助手都停掉，连接、口令、看着的对话留着。
+   * 说了 tell 的一直连着等提醒；没说的十分钟没回来就收掉，它回到前台再接。
+   */
+  private idle(tell = false) {
+    if (this.s.stage !== "live" || !this.s.phone) return;
+    if (tell && !this.tell) {
+      this.tell = true;
+      clearTimeout(this.idleTimer);
+      this.conn?.calm(true);
+    }
+    if (this.s.phone.idle) return;
     this.toHost({ t: "stop" });
     // 手机还保持着原来的连接，累计帧号不会因休眠归零。连在途帧也计入下一次采集的偏移。
     const delivered = this.acked + this.pending;
@@ -657,24 +818,27 @@ export class Remote {
     this.s.phone.idle = true;
     clearTimeout(this.detailTimer);
     this.detailTimer = undefined;
-    this.idleTimer = setTimeout(() => {
+    if (!this.tell) this.idleTimer = setTimeout(() => {
       this.idleTimer = undefined;
       if (this.s.stage === "live" && this.s.phone?.idle) this.rest();
     }, 600000);
     this.emit();
+    this.who("back");
   }
   /** 手机回到前台：接着采画面，输入助手重新起一个。 */
   private wake() {
     if (!this.s.phone?.idle) return;
     clearTimeout(this.idleTimer);
     this.idleTimer = undefined;
+    if (this.tell) this.conn?.calm(false);
+    this.tell = false;
     delete this.s.phone.idle;
-    this.peer?.send({ t: "asks", list: this.asks });
-    this.peer?.send({ t: "board", talks: this.board });
+    this.conn?.send({ t: "asks", list: this.asks });
+    this.conn?.send({ t: "board", talks: this.board });
     this.sendDetail();
-    this.launch();
-    this.write({ k: "wake" });
+    this.begin();
     this.emit();
+    this.who("front");
   }
   private cancelInitial() {
     clearTimeout(this.initial);
@@ -683,37 +847,36 @@ export class Remote {
   private receive(msg: PhoneMsg) {
     switch (msg.t) {
       case "call": {
-        const desk = this.desk, peer = this.peer;
+        const desk = this.desk, peer = this.conn;
         if (!desk || !peer) return;
+        const off = msg.do === "power.do" && msg.arg.do === "dark";
+        if (off) this.hush = this.now();
         void desk.call(msg).then(back => {
-          if (this.desk !== desk || this.peer !== peer) return;
+          if (off && !back.ok) this.hush = undefined;
+          if (this.desk !== desk || this.conn !== peer) return;
           if (back.ok) this.touch();
           peer.send(back);
         });
         return;
       }
-      case "home": {
-        if (this.s.stage !== "live" || this.s.via !== "fixed" || !this.fx || !this.s.phone?.device || this.s.phone.idle || !this.peer) return;
-        const { id, key } = this.fx.pend(this.s.phone.name, this.now());
-        this.homeId = id;
-        return this.peer.send({ t: "home", code: id + "." + key });
-      }
       case "bye":
-        return this.stop();
+        // 手机自己要走，不用回它；只连这一次的也就到此为止
+        if (this.guest?.token === this.token) this.dismiss();
+        return this.rest();
       case "ping":
-        return this.peer?.send({ t: "pong", at: msg.at });
+        return this.conn?.send({ t: "pong", at: msg.at });
       case "watch":
         return this.watch(msg.talk);
       case "answer": {
         if (this.s.phone?.idle) return;
         const entry = [...this.reviews].find(([, a]) => a.id === msg.id && !a.answered);
         if (!entry || !this.asks.some(a => a.id === msg.id && accepts(a, msg.ok, msg.picks)))
-          return this.peer?.send({ t: "asks", list: this.asks });
+          return this.conn?.send({ t: "asks", list: this.asks });
         const [id, review] = entry;
         this.touch();
         review.answered = true;
         this.asks = this.asks.filter((a) => a.id !== msg.id);
-        this.peer?.send({ t: "asks", list: this.asks });
+        this.conn?.send({ t: "asks", list: this.asks });
         return msg.picks ? this.answer?.(id, msg.ok, msg.picks) : this.answer?.(id, msg.ok);
       }
       case "input":
@@ -724,9 +887,10 @@ export class Remote {
         if (msg.on) {
           this.eyes = true;
           this.wake();
-          if (start) this.startCapture();
+          if (start) this.show();
         } else if (this.eyes) {
           this.eyes = false;
+          this.calmDown();
           this.toHost({ t: "stop" });
           this.write({ k: "stopFrames" });
           this.release();
@@ -739,22 +903,15 @@ export class Remote {
       case "look":
         if (msg.display !== undefined && !this.displays.some((d) => d.id === msg.display)) return;
         this.touch();
+        const first = this.initial || this.s.phone?.idle;
         this.cancelInitial();
-        if (msg.display !== undefined && this.crop) {
-          this.display = msg.display;
-          this.quality = msg.quality ?? this.quality;
-          this.wake();
-          this.full();
-          void this.deps.windows?.disconnect().catch(() => this.deps.log("window restore failed"));
-          return;
-        }
         if (msg.display !== undefined && msg.display !== this.display) this.release();
         this.display = msg.display ?? this.display;
         this.quality = msg.quality ?? this.quality;
         this.wake();
-        return this.startCapture();
+        return first ? this.show() : this.startCapture();
       case "rest":
-        return this.idle();
+        return this.idle(msg.tell);
       case "relay":
         if (!this.eyes || this.relay && this.s.phone?.link === "relay") return;
         this.relay = true;
@@ -774,61 +931,102 @@ export class Remote {
     if (this.capture?.readyState === WebSocket.OPEN) this.capture.send(JSON.stringify(msg));
   }
   private touch(injected = false) {
-    this.deps.windows?.touch();
     this.deps.activity?.(injected);
   }
 
-  windowCalls(w: Windows) {
-    const peer = this.peer;
-    const choose = async <T>(a: { id: number }, run: () => Promise<T>) => {
-      const row = (await w.calls["windows.list"]({})).list.find(r => r.id === a.id);
-      if (!row || this.peer !== peer || this.switching) throw new Error("window");
-      this.switching = true;
-      this.selected = row;
-      try { return await run(); }
-      catch (e) { if (this.peer === peer) this.full(); throw e; }
-      finally { this.switching = false; }
-    };
-    return {
-      ...w.calls,
-      "windows.focus": (a: { id: number }) => choose(a, () => w.calls["windows.focus"](a)),
-      "windows.fit": (a: { id: number; w: number; h: number }) => choose(a, () => w.calls["windows.fit"](a)),
-    };
-  }
+  // ---------- 画面。断了只影响画面，自己重试，连接不动 ----------
 
-  view(v?: View) {
-    if (!v && this.switching) return;
-    if (!v) return this.full(this.deps.windows?.gone || undefined);
-    if (!this.selected || this.selected.id !== v.id) return;
-    const display = this.deps.windows?.display();
-    if (!display || !this.displays.some(d => d.id === display)) return this.fallback();
-    const { id, app, title } = this.selected;
-    const old = this.crop, crop = this.crop = { id, ...v.rect };
-    this.peer?.send({ t: "push", p: { t: "view", window: { id, app, title, fitted: v.fitted || undefined } } });
-    if (!this.eyes || this.s.phone?.idle) { this.display = display; return; }
-    if (display === this.display && old?.id === id && old.w === crop.w && old.h === crop.h) {
-      this.write({ k: "crop", epoch: this.epoch, crop });
-      return;
-    }
-    if (display !== this.display || old && old.id !== id) this.release();
-    this.display = display;
+  /** 有人在看画面。 */
+  private get watched() { return this.connected && this.eyes && !this.s.phone?.idle; }
+  /** 有人要看画面了：黑着就点亮，然后开始采。 */
+  private show() {
+    if (!this.watched) return;
+    this.lamp = true;
+    this.glow();
     this.startCapture();
+    // 采集窗口是连上以后外壳才开的，给它一点时间；一直没来才算断了
+    if (this.capture || this.lost) return;
+    clearTimeout(this.retry);
+    this.retry = setTimeout(() => this.lose(), 5000);
   }
-  private full(gone?: true) {
-    if (!this.selected && !this.crop) return;
-    this.release();
-    this.crop = this.selected = undefined;
-    this.peer?.send({ t: "push", p: { t: "view", gone } });
-    if (this.connected && !this.s.phone?.idle) this.startCapture();
+  private glow() {
+    if (!this.lamp || !this.mac) return;
+    this.lamp = false;
+    if (this.mac.dark && this.hush === undefined) void this.light();
   }
-  private fallback() {
-    this.full(true);
-    void this.deps.windows?.disconnect().catch(() => this.deps.log("window restore failed"));
+  private tellMac() {
+    if (!this.connected || this.s.phone?.idle || (!this.mac && !this.lost)) return;
+    const p = { t: "mac" as const, dark: !!this.mac?.dark, locked: this.mac?.locked, ...(this.lost && { picture: "lost" as const }) };
+    const said = JSON.stringify(p);
+    if (said === this.told) return;
+    this.told = said;
+    this.push(p);
+  }
+  /** 屏幕黑没黑、锁没锁。 */
+  private screen(next: { dark: boolean; locked?: boolean }) {
+    const was = this.mac;
+    this.mac = next;
+    // 又亮过了，上次那下熄屏就算过去了。刚点下去、还没黑的那一会儿不算
+    if (!next.dark && (was?.dark || this.now() - (this.hush ?? 0) > 5000)) this.hush = undefined;
+    if (next.dark && !was?.dark) {
+      this.darkAt = this.now();
+      if (this.watched) {
+        this.release();
+        this.toHost({ t: "stop" });
+        this.write({ k: "stopFrames" });
+        this.unlink();
+      }
+      this.calmDown();
+    }
+    this.tellMac();
+    this.glow();
+    const lit = was?.dark && !next.dark, opened = was?.locked && next.locked === false;
+    if (!this.initial && (lit || (opened && this.lost))) this.recover();
+  }
+  private unlink() {
+    this.relay = false;
+    if (!this.s.phone?.link) return;
+    delete this.s.phone.link;
+    this.emit();
+  }
+  /** 画面这一摊重新来过：不再算断了，也不再重试。 */
+  private calmDown() {
+    clearTimeout(this.retry);
+    this.queued = this.lost = false;
+    this.tries = 0;
+  }
+  /** 采不到画面。排好了下一次的，再报也不提前、不多排。 */
+  private lose() {
+    if (!this.watched || this.mac?.dark) return;
+    if (!this.lost) {
+      this.lost = true;
+      this.release();
+      this.write({ k: "stopFrames" });
+      this.unlink();
+      this.tellMac();
+    }
+    if (this.queued) return;
+    this.queued = true;
+    clearTimeout(this.retry);
+    this.retry = setTimeout(() => this.recover(), WAITS[this.tries++] ?? LONG);
+  }
+  /** 马上再试一次。 */
+  private recover() {
+    clearTimeout(this.retry);
+    this.queued = false;
+    if (!this.watched || this.mac?.dark) return;
+    this.launch();
+    if (this.capture?.readyState === WebSocket.OPEN && this.display) this.startCapture();
+    else this.lose();
   }
 
   private startCapture() {
-    if (!this.eyes || !this.display || this.s.phone?.idle || !this.connected) return;
+    if (!this.display || !this.watched || this.mac?.dark) return;
     this.cancelInitial();
+    clearTimeout(this.retry);
+    this.queued = false;
+    // 试了以后好也不说、坏也不说，过一阵再试
+    if (this.lost) this.retry = setTimeout(() => this.recover(), LONG);
     // 中转时切屏，采集端从零计数，手机仍沿用原来的帧号。
     this.acked += this.pending;
     this.offset = this.acked;
@@ -839,7 +1037,7 @@ export class Remote {
     this.ahead = undefined;
     this.cursorKey = "";
     this.epoch++;
-    const extra = this.peer?.point ? { epoch: this.epoch, crop: this.crop } : {};
+    const extra = this.conn?.point ? { epoch: this.epoch } : {};
     this.write({ k: "display", id: this.display, quality:this.quality, ...extra });
     this.toHost({ t: "start", display: this.display, quality: this.quality, ice, ...extra });
   }
@@ -851,12 +1049,11 @@ export class Remote {
     ws.on("close", () => {
       if (ws !== this.capture) return;
       this.capture = undefined;
-      this.displays = [];
-      if (this.s.stage === "live") this.close("capture");
+      this.lose();
     });
     ws.on("message", (data: Buffer, binary) => {
       if (ws !== this.capture || ws.readyState !== WebSocket.OPEN) return;
-      const active = this.s.stage === "live" && !this.s.phone?.idle ? this.peer : undefined;
+      const active = this.s.stage === "live" && !this.s.phone?.idle ? this.conn : undefined;
       if (binary) {
         if (
           active &&
@@ -878,17 +1075,21 @@ export class Remote {
       if (!host(msg)) return;
       if (msg.t === "ready") {
         const was = this.displays, old = was.find((d) => d.id === this.display);
+        // 熄屏时系统会说一块屏幕也没有：留着原来选的那块，亮了接着看它
+        if (active && this.display && !msg.displays.length) return this.lose();
         this.displays = msg.displays;
         if (!this.displays.some((d) => d.id === this.display)) this.display = this.displays[0]?.id ?? "";
         if (active) {
           // 屏幕没变就什么都不做：重来一遍画面要黑一下
-          if (JSON.stringify(was) === JSON.stringify(this.displays)) return;
+          if (JSON.stringify(was) === JSON.stringify(this.displays)) {
+            if (this.lost) this.recover();
+            return;
+          }
           // 允许的时候采集窗口还没就绪：屏幕列表补给手机
           active.send({ t: "displays", list: this.displays, display: this.display });
           const now = this.displays.find((d) => d.id === this.display);
-          if (this.crop && old?.id !== now?.id) return this.fallback();
           if (old && old.id !== now?.id) this.release();
-          if (!this.initial && (!old || !now || old.id !== now.id || old.w !== now.w || old.h !== now.h)) this.startCapture();
+          if (!this.initial && (this.lost || !old || !now || old.id !== now.id || old.w !== now.w || old.h !== now.h)) this.startCapture();
         }
         return;
       }
@@ -896,16 +1097,15 @@ export class Remote {
       switch (msg.t) {
         case "failed":
           if (msg.epoch !== undefined && msg.epoch !== this.epoch) return;
-          if (msg.why === "crop") return this.crop ? this.fallback() : undefined;
-          return this.close("capture");
+          return this.lose();
         case "input":
           if (this.s.phone?.link === "direct") this.input(msg.e);
           return;
         case "rtc":
           return active.send(msg);
         case "look":
-          if (msg.display !== this.display || (this.peer?.point && msg.epoch !== this.epoch)) return;
-          if (this.peer?.point) {
+          if (this.mac?.dark || msg.display !== this.display || (this.conn?.point && msg.epoch !== this.epoch)) return;
+          if (this.conn?.point) {
             this.cursorKey = "";
             if (!msg.local) this.write({k:"stopFrames"});
           }
@@ -913,6 +1113,8 @@ export class Remote {
           this.relay = msg.link === "relay";
           if (!this.relay) this.pending = this.acked = this.offset = 0;
           active.send(msg);
+          this.calmDown();
+          this.tellMac();
           this.emit();
       }
     });
@@ -926,6 +1128,7 @@ export class Remote {
   private input(e: InputMsg) {
     // 手机看不见屏幕的时候点的东西不算数：免得后台的误触动了电脑
     if (this.s.phone?.idle || !this.helper || (!this.eyes && e.k !== "media")) return;
+    if (this.mac?.dark && e.k !== "media") return this.stir(e);
     const now = this.now();
     while (this.times.length && now - this.times[0] >= 1000) this.times.shift();
     // 抬键只允许对应一次已经转发的按下，不占限额，也不能被重复挤掉。
@@ -942,7 +1145,7 @@ export class Remote {
     const limit = e.k === "up" ? 400 : e.k === "move" || e.k === "to" || e.k === "drag" || e.k === "point" || e.k === "scroll" ? 390 : 398;
     if (this.times.length >= limit) return;
     if ("seq" in e) {
-      if (!this.peer?.point || e.epoch !== this.epoch || e.seq <= this.seq || !this.s.phone?.link) return;
+      if (!this.conn?.point || e.epoch !== this.epoch || e.seq <= this.seq || !this.s.phone?.link) return;
       if ("after" in e) {
         // 数据通道之间没有顺序保证。先到的拖动必须等到按下，点按后的移动也一样。
         if (e.after > this.barrier && (!this.ahead || this.ahead.seq < e.seq)) this.ahead = e;
@@ -960,16 +1163,92 @@ export class Remote {
       this.input(next);
     }
   }
+  /** 屏幕黑着时动了一下：和真鼠标一样只点亮，这一下不算点击。 */
+  private stir(e: InputMsg) {
+    if (e.k === "up" || e.k === "settle" || (e.k === "raw" && (!e.down || e.again)) || ("phase" in e && (e.phase === "end" || e.phase === "cancel"))) return;
+    // 刚点完熄屏，手指离开时带出来的那点移动不算
+    if (MOVES.has(e.k) && this.now() - this.darkAt < 1500) return;
+    void this.light();
+  }
   private write(msg: ToHelper) {
     const stream = this.helper?.stdin;
-    if (stream && stream.writableLength > 256 * 1024 && msg.k !== "release") return this.close("capture");
-    if (stream?.writable) {
-      if (msg.k === "wake") this.deps.activity?.(true);
-      stream.write(JSON.stringify(msg) + "\n");
+    if (!stream?.writable) return;
+    // 助手一时读不过来：移动和问位置的丢掉，后面还会有；攒到一兆就是卡死了，换一个
+    if (stream.writableLength > 256 * 1024 && (MOVES.has(msg.k) || msg.k === "where" || msg.k === "status")) return;
+    if (stream.writableLength > 1024 * 1024) return void this.helper?.kill("SIGKILL");
+    stream.write(JSON.stringify(msg) + "\n");
+  }
+  /** 让助手做一件事，等它回那一句。没有助手在跑就临时起一个，做完收掉。没做成是 undefined。 */
+  private order(msg: ToHelper, reply: "locked" | "lit" | "unlocked", ms: number) {
+    return new Promise<Heard | undefined>(resolve => {
+      if (this.orders.has(reply) || !executable(this.deps.helper)) return resolve(undefined);
+      const own = this.helper ? undefined : spawn(this.deps.helper, [], { env: plainEnv(), stdio: ["pipe", "pipe", "ignore"] });
+      const end = (v?: Heard) => {
+        // 上一次临时起的助手退出得晚，别把后面这次的等待也撤了
+        if (this.orders.get(reply)?.end !== end) return;
+        this.orders.delete(reply);
+        clearTimeout(timer);
+        if (own) {
+          own.stdin.end();
+          setTimeout(() => own.kill("SIGKILL"), 2000).unref();
+        }
+        resolve(v);
+      };
+      const timer = setTimeout(end, ms);
+      this.orders.set(reply, { child: own ?? this.helper, end });
+      if (!own) return this.write(msg);
+      own.on("error", () => end()).on("exit", () => end());
+      own.stdin.on("error", () => end());
+      createInterface({ input: own.stdout }).on("line", line => this.heard(own, parse(line)));
+      own.stdin.write(JSON.stringify(msg) + "\n");
+    });
+  }
+  /** 这个助手没了，等它回话的都不用等了。 */
+  private settle(child: unknown) {
+    for (const o of [...this.orders.values()]) if (o.child === child) o.end();
+  }
+  /** 助手说的话里，和有没有人连着无关的那几句。 */
+  private heard(child: unknown, v: unknown) {
+    if (!object(v)) return true;
+    if (v.k === "mac") {
+      if (typeof v.dark === "boolean") this.screen({ dark: v.dark, locked: typeof v.locked === "boolean" ? v.locked : undefined });
+      return true;
     }
+    const wanted = this.orders.get(String(v.k));
+    if (!wanted) return false;
+    if (wanted.child === child) wanted.end(v);
+    return true;
+  }
+  /** 助手自己退出了：重新起一个。一分钟里退了五次还不行，就当没有输入权限，连接照样留着。 */
+  private fell(child: unknown) {
+    if (child !== this.helper) return;
+    this.deps.log("remote: input helper unavailable");
+    this.settle(child);
+    this.helper = undefined;
+    this.pressed.clear();
+    clearInterval(this.poll);
+    clearInterval(this.where);
+    this.falls.push(this.now());
+    this.launch();
+    if (!this.helper) {
+      this.mac = undefined;
+      this.s.perms = { ...this.s.perms, input: false };
+      this.conn?.send({ t: "perms", ...this.s.perms });
+      this.emit();
+    }
+    // 没有光标的那种画面是助手采的，它没了画面就停在那儿，得从头来
+    if (!this.initial) this.startCapture();
+  }
+  /** 新连上、从后台回来：上次听说的屏幕状态早过时了，等助手重新说。 */
+  private begin() {
+    this.told = "";
+    this.mac = undefined;
+    this.launch();
   }
   private launch() {
-    if (!executable(this.deps.helper)) return;
+    if (this.helper || !executable(this.deps.helper)) return;
+    this.falls = this.falls.filter(at => this.now() - at < 60000);
+    if (this.falls.length > 5) return;
     const child = (this.helper = spawn(this.deps.helper, [], { env: plainEnv(), stdio: ["pipe", "pipe", "ignore", "pipe"] }));
     // 只有本机采集窗能收这条管道。头部是采集轮次和 JPEG 字节数，切屏前的尾帧丢掉。
     let pending = Buffer.alloc(0);
@@ -978,55 +1257,52 @@ export class Remote {
       pending = Buffer.concat([pending, chunk]);
       while (pending.length >= 8) {
         const epoch = pending.readUInt32BE(), n = pending.readUInt32BE(4);
-        if (!n || n > 16 * 1024 * 1024) return this.close("capture");
+        // 对不上长度就再也找不回边界，只能换一个助手
+        if (!n || n > 16 * 1024 * 1024) return void child.kill("SIGKILL");
         if (pending.length < n + 8) break;
-        if (this.eyes && this.peer?.point && this.epoch === epoch && this.capture?.readyState === WebSocket.OPEN &&
+        if (this.eyes && this.conn?.point && this.epoch === epoch && this.capture?.readyState === WebSocket.OPEN &&
             this.capture.bufferedAmount < 1024 * 1024) this.capture.send(pending.subarray(0, n+8));
         pending = pending.subarray(n+8);
       }
     });
     child.stdio[3]?.on("error", () => {});
-    const fail = () => {
-      if (child !== this.helper) return;
-      this.deps.log("remote: input helper unavailable");
-      this.close("capture");
-    };
+    const fail = () => this.fell(child);
     child.on("error", fail).on("exit", fail);
     child.stdin!.on("error", fail);
     createInterface({ input: child.stdout! }).on("line", (line) => {
       if (child !== this.helper) return;
       const v = parse(line);
-      if (object(v) && v.k === "locked") return this.lockReply?.(v.ok === true);
-      if (this.eyes && object(v) && v.k === "screenLost" && v.epoch === this.epoch) return this.crop ? this.fallback() : this.close("capture");
-      if (object(v) && v.k === "at") return this.cursor(v.x, v.y, v);
-      if (!object(v) || v.k !== "status" || typeof v.input !== "boolean" || typeof v.screen !== "boolean") return;
+      if (this.heard(child, v) || !object(v)) return;
+      if (v.k === "screenLost" && v.epoch === this.epoch) return this.lose();
+      if (v.k === "at") return this.cursor(v.x, v.y, v);
+      if (v.k !== "status" || typeof v.input !== "boolean" || typeof v.screen !== "boolean") return;
       this.rawCapable = v.keys === true;
       if (!this.rawCapable) this.keysEnabled = false;
       this.s.perms = { input: v.input, screen: v.screen };
-      this.peer?.send({ t: "perms", ...this.s.perms });
+      this.conn?.send({ t: "perms", ...this.s.perms });
       this.emit();
     });
     this.write({ k: "status" });
     this.poll = setInterval(() => this.write({ k: "status" }), 3000);
-    this.where = setInterval(() => { if (this.eyes) this.write({ k: "where" }); }, this.peer?.point ? 33 : 125);
+    this.where = setInterval(() => { if (this.eyes) this.write({ k: "where" }); }, this.conn?.point ? 33 : 125);
   }
   /** 鼠标挪了才告诉手机；手机在后台时不发。 */
   private cursor(x: unknown, y: unknown, v: Record<string, unknown>) {
     if (typeof x !== "number" || typeof y !== "number" || !(x >= 0 && x <= 1 && y >= 0 && y <= 1)) return;
-    if (!this.eyes || !this.peer || this.s.stage !== "live" || this.s.phone?.idle) return;
-    if (this.peer.point) {
+    if (!this.eyes || !this.conn || this.s.stage !== "live" || this.s.phone?.idle) return;
+    if (this.conn.point) {
       const {epoch, seq, shape} = v;
       if (!this.s.phone?.link || epoch !== this.epoch || typeof seq !== "number" ||
           (shape !== "arrow" && shape !== "hand" && shape !== "text")) return;
       const key = [x,y,epoch,seq,shape].join(",");
       if (key === this.cursorKey) return;
       this.cursorKey = key;
-      this.peer.send({t:"cursor", x,y,epoch,seq,shape});
+      this.conn.send({t:"cursor", x,y,epoch,seq,shape});
       return;
     }
     if (this.spot && Math.abs(this.spot.x - x) < 5e-4 && Math.abs(this.spot.y - y) < 5e-4) return;
     this.spot = { x, y };
-    this.peer.send({ t: "cursor", x: Math.round(x * 1e4) / 1e4, y: Math.round(y * 1e4) / 1e4 });
+    this.conn.send({ t: "cursor", x: Math.round(x * 1e4) / 1e4, y: Math.round(y * 1e4) / 1e4 });
   }
   /** 没连着手机时也能查权限、弹系统的授权窗口：起一个助手，问完就关。 */
   private once(msg: HelperIn, ready?: () => void) {
@@ -1038,7 +1314,7 @@ export class Remote {
     child.stdin.on("error", () => undefined);
     createInterface({ input: child.stdout }).on("line", (line) => {
       const v = parse(line);
-      if (!object(v) || v.k !== "status" || typeof v.input !== "boolean" || typeof v.screen !== "boolean") return;
+      if (this.heard(child, v) || !object(v) || v.k !== "status" || typeof v.input !== "boolean" || typeof v.screen !== "boolean") return;
       this.rawCapable = v.keys === true;
       ready?.();
       if (v.input === this.s.perms.input && v.screen === this.s.perms.screen) return;
@@ -1129,7 +1405,7 @@ export class Remote {
     void this.fx
       .make(host, ac.signal)
       .then(
-        () => { if (!this.peer) this.s.via = "fixed"; },
+        () => { if (!this.conn) this.s.via = "fixed"; },
         (e: Error) => { this.s.fixed = { host: this.s.fixed?.host ?? "", state: "error", why: e.message }; },
       )
       .finally(() => {
@@ -1182,7 +1458,10 @@ export class Remote {
     this.deps.devicesChanged?.();
     this.sync();
     this.near?.reconcile();
-    if ((here && this.s.phone?.device === id) || (this.s.stage === "standby" && !this.waits())) return this.rest();
-    this.emit();
+    // 走固定地址的只断开：它自己接回来时门会说不认了，它就换成配对码。先说了断开，它会停在那儿不再回来。
+    // 局域网里不会告诉它钥匙作废了，不说一声它会一直重连
+    if ((here && this.s.phone?.device === id) || (this.s.stage === "standby" && !this.waits())) this.rest(here && this.localPeer);
+    else this.emit();
+    this.deps.left?.("d:" + id);
   }
 }

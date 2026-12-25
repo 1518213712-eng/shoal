@@ -273,12 +273,10 @@ struct Sidebar: View {
       let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
       layout {
         entry(.computer, "电脑", "display")
-        if p.m.snap.can.contains(.files) || p.m.snap.can.contains(.clip) {
-          entry(.transfer, "互传", "swap")
-        }
+        if p.m.snap.can.contains(.tray) { entry(.shelf, "中转站", "tray", p.m.client.shelf.badge) }
         if p.m.snap.can.contains(.notify) { entry(.notice, "提醒", "bell") }
         entry(.settings, "设置", "gear")
-      }
+      }.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { p.entries = $0 }
     }
   }
   private func latest(_ project: Desktop.Project, _ desk: Desktop) -> Double {
@@ -289,21 +287,28 @@ struct Sidebar: View {
     p.board.heading = t.title
     p.board.open("talk", p.actions(t))
   }
-  private func entry(_ panel: Panel, _ key: String, _ icon: String) -> some View {
+  private func entry(_ panel: Panel, _ key: String, _ icon: String, _ badge: String = "") -> some View {
     Button {
       p.m.panel = panel
     } label: {
       VStack {
-        DeskIcon(icon)
+        DeskIcon(icon).overlay(alignment: .topTrailing) {
+          if !badge.isEmpty {
+            Text(badge).font(.caption2.bold()).monospacedDigit().fixedSize().foregroundStyle(l.onMain).padding(.horizontal, 5)
+              .frame(minWidth: 17, minHeight: 17).background(l.main, in: .capsule).alignmentGuide(.trailing) { $0[.leading] + 8 }.offset(y: -7)
+          }
+        }
         Text(T(key)).font(.footnote).fixedSize(horizontal: false, vertical: true)
       }
       .frame(maxWidth: .infinity, minHeight: 44)
-    }.accessibilityIdentifier(panel == .computer ? "computerEntry" : panel.rawValue)
+    }.accessibilityIdentifier(panel == .computer ? "computerEntry" : panel.rawValue).accessibilityValue(badge)
   }
 }
 
 @MainActor func connection(_ m: AppModel) -> String {
-  guard let link = m.snap.link else { return m.live ? T("等待电脑") : L("state.reconnecting.title") }
+  // 没在看画面时本来就没有画面那条线，连着就是连着
+  guard m.live else { return m.hush?.text ?? T("已连接") }
+  guard let link = m.snap.link else { return T("已连接") + (m.snap.rtt.map { " · \($0) ms" } ?? "") }
   return L(link == .direct ? "live.direct" : "live.relay")
     + (m.snap.rtt.map { " · \($0) ms" } ?? "")
 }

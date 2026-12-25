@@ -7,16 +7,19 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 ios = Path(__file__).resolve().parent.parent
 root = ios.parent
-cat = ios / "Shoal/Assets.xcassets"
-if cat.exists(): rmtree(cat)
+cat, faces = ios / "Shoal/Assets.xcassets", ios / "Shoal/Faces.xcassets"
+for c in (cat, faces):
+    if c.exists(): rmtree(c)
 info = {"author": "xcode", "version": 1}
 def write(folder, contents):
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "Contents.json").write_text(json.dumps({**contents, "info": info}, indent=2) + "\n")
 write(cat, {})
+# 小组件也用各家的图标，单独一份目录，不把整套图塞进去
+write(faces, {})
 for f in sorted((root / "app/icons").iterdir()):
     if f.suffix not in (".png", ".svg"): continue
-    d = cat / f"face-{f.stem}.imageset"; d.mkdir(parents=True)
+    d = faces / f"face-{f.stem}.imageset"; d.mkdir(parents=True)
     copyfile(f, d / f.name)
     write(d, {"images": [{"idiom": "universal", "filename": f.name}], **({"properties": {"preserves-vector-representation": True}} if f.suffix == ".svg" else {})})
 def color(hexa): return {"color-space": "srgb", "components": {"red": "0x" + hexa[0:2], "green": "0x" + hexa[2:4], "blue": "0x" + hexa[4:6], "alpha": "1.000"}}

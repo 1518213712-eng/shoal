@@ -2,16 +2,17 @@ import { call, can, run } from "./api";
 import { download } from "./transfer";
 import { button, el, panel, row, small, t, toast, tool } from "./base";
 import { ui } from "../gen";
+import { pathName } from "./facts";
 const picture = /\.(png|jpe?g|webp|heic|gif|avif|bmp|tiff?)$/i;
 /** 电脑说「不在了」用的是这台手机选的语言；刚换过语言时可能还是另一种，两种都认。 */
 const GONE = "文件已经不在了", gone = (said: string) => said === GONE || said === ui[GONE];
 export function diff(talk: string, path: string, edit: boolean, back?: () => void) {
   const d = panel(t(edit ? "文件改动" : "查看原文"), back);
-  d.append(el("b", "", path));
+  d.append(el("b", "", pathName(path)));
   const actions = row();
   d.append(actions);
-  if (can("clip"))
-    actions.append(button(t("存到手机"), () => download(() => call("file.pick", { talk, path }))));
+  if (can("files"))
+    actions.append(button(t(window.shoalFar ? "存到这台 Mac" : "存到手机"), () => download(() => call("file.pick", { talk, path }))));
   if (edit)
     actions.append(button(t("查看原文"), () => diff(talk, path, false, () => diff(talk, path, true, back))));
   if (!can("files"))

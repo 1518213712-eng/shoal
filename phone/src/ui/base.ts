@@ -49,6 +49,10 @@ export function toast(message: string) {
   clearTimeout(timer);
   timer = window.setTimeout(() => n.hidden = true, 2000);
 }
+/** 顶上那行小字，还有拖文件时的提示：弹层在最上面一层，要跟着进去才看得见。 */
+const floats: HTMLElement[] = [];
+export function float(node: HTMLElement) { floats.push(node); lift(); return node; }
+function lift() { (layer().hidden ? by("app") : layer()).append(...floats); }
 export const layer = () => by("pocket-layer") as HTMLDialogElement;
 let opener: HTMLElement | null = null;
 export function close() {
@@ -62,6 +66,7 @@ export function close() {
   dropLayer(close);
   by("app").append(by("notice"));
   d.replaceChildren();
+  lift();
   opener?.focus({ preventScroll: true });
   opener = null;
   document.dispatchEvent(new Event("cover"));
@@ -85,6 +90,7 @@ export function panel(title: string, back?: () => void, menu = false) {
   d.setAttribute("aria-label", title);
   by("app").append(by("notice"));
   d.replaceChildren(head, body);
+  lift();
   d.oncancel = e => { e.preventDefault(); close(); };
   d.onclick = e => { if (e.target === d && menu && !document.elementFromPoint(e.clientX,e.clientY)?.closest(".panel-content,.panel-head"))
     close(); };

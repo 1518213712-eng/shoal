@@ -1,4 +1,5 @@
 import { t } from "../../product/i18n";
+import "./confirm.css";
 
 export interface DangerConfirmOptions {
   title: string;
@@ -7,16 +8,15 @@ export interface DangerConfirmOptions {
   trigger?: HTMLElement;
 }
 
-/** 危险动作统一走原生 dialog，取消或 Esc 后把焦点还给发起按钮。 */
+/** 应用自己的小窗，不用系统弹窗。收不回来的动作统一先问一句；取消或 Esc 后把焦点还给发起的按钮。 */
 export function confirmDanger(options: DangerConfirmOptions): Promise<boolean> {
   const triggerSelector = options.trigger
-    ? Object.entries(options.trigger.dataset).map(([key, value]) => `[data-${key}="${CSS.escape(value ?? "")}"]`).join("")
+    ? Object.entries(options.trigger.dataset).map(([key, value]) => `[data-${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}="${CSS.escape(value ?? "")}"]`).join("")
     : "";
   const dialog = document.createElement("dialog");
-  // 复用全局对 reader 弹层的键盘隔离，Esc 不会继续传给页面切换逻辑。
-  dialog.className = "danger-confirm reader";
-  dialog.setAttribute("aria-labelledby", "danger-confirm-title");
-  dialog.innerHTML = `<h2 id="danger-confirm-title"></h2><p></p><footer><button type="button" class="btn" data-confirm-cancel></button><button type="button" class="btn ink" data-confirm-do></button></footer>`;
+  dialog.className = "confirm-box";
+  dialog.setAttribute("aria-labelledby", "confirm-title");
+  dialog.innerHTML = `<h2 id="confirm-title"></h2><p></p><footer><button type="button" class="btn" data-confirm-cancel></button><button type="button" class="btn ink" data-confirm-do></button></footer>`;
   dialog.querySelector("h2")!.textContent = options.title;
   dialog.querySelector("p")!.textContent = options.body;
   dialog.querySelector<HTMLButtonElement>("[data-confirm-cancel]")!.textContent = t("取消");

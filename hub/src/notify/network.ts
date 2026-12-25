@@ -24,7 +24,7 @@ function isPublic(address: string) {
     !address.includes("%") && !reserved.check(address, "ipv6");
 }
 
-export function target(raw: string, way: "web" | "bark") {
+export function target(raw: string) {
   if (typeof raw !== "string" || raw.length > 4096 || !/^https:\/\/[^/?#]+/i.test(raw) ||
       /[\s\\#\x00-\x1f\x7f]/.test(raw) || /[@%]/.test(raw.split("/")[2].split("?")[0])) throw new InvalidTarget();
   let url: URL;
@@ -33,14 +33,9 @@ export function target(raw: string, way: "web" | "bark") {
   if (url.username || url.password || !host || (isIP(ip) ? !isPublic(ip) :
     host.length > 253 || !host.includes(".") || /\.(local|localhost|internal|lan)$/.test(host) ||
     host.split(".").some(s => !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(s)))) throw new InvalidTarget();
-  if (way === "web") {
-    if (url.port || (url.pathname === "/" && !url.search) ||
-      !(host === "fcm.googleapis.com" || host === "updates.push.services.mozilla.com" ||
-        host.endsWith(".push.apple.com") || host === "notify.windows.com" || host.endsWith(".notify.windows.com"))) throw new InvalidTarget();
-  } else {
-    if (raw.includes("?")) throw new InvalidTarget();
-    url.pathname = url.pathname.replace(/\/+$/, "") + "/push";
-  }
+  if (url.port || (url.pathname === "/" && !url.search) ||
+    !(host === "fcm.googleapis.com" || host === "updates.push.services.mozilla.com" ||
+      host.endsWith(".push.apple.com") || host === "notify.windows.com" || host.endsWith(".notify.windows.com"))) throw new InvalidTarget();
   return url;
 }
 
@@ -63,9 +58,9 @@ export async function resolveTarget(url: URL, signal: AbortSignal) {
 }
 
 export interface Packet { headers: Record<string, string>; body: Buffer }
-export interface Reply { status: number; after?: string; code?: number }
+export interface Reply { status: number; after?: string }
 
-export async function post(url: URL, way: "web" | "bark", signal: AbortSignal, prepare: () => Packet): Promise<Reply> {
+export async function post(url: URL, signal: AbortSignal, prepare: () => Packet): Promise<Reply> {
   const { address, family } = await resolveTarget(url, signal);
   signal.throwIfAborted();
   // 固定刚检查过的地址，保留原始 Host 和 TLS 验证。https.request 不追随重定向。
@@ -76,23 +71,9 @@ export async function post(url: URL, way: "web" | "bark", signal: AbortSignal, p
       lookup: (_, _options, cb) => cb(null, address, family),
       headers: { ...headers, "Content-Length": body.length },
     }, res => {
-      const status = res.statusCode ?? 0, after = res.headers["retry-after"];
       res.on("error", reject);
-      if (way === "web" || status < 200 || status >= 300) {
-        res.destroy();
-        resolve({ status, after });
-        return;
-      }
-      let data = "";
-      res.setEncoding("utf8");
-      res.on("data", chunk => {
-        data += chunk;
-        if (data.length > 8192) res.destroy(Error("oversize response"));
-      });
-      res.on("end", () => {
-        try { resolve({ status, after, code: JSON.parse(data).code }); }
-        catch { resolve({ status: 502 }); }
-      });
+      res.destroy();
+      resolve({ status: res.statusCode ?? 0, after: res.headers["retry-after"] });
     });
     req.on("error", reject);
     req.end(body);

@@ -2,7 +2,7 @@
 //
 // 口令只走两条路：进程间消息给后台，预加载脚本给自己的窗口。不进环境变量、不进地址、不进日志。
 // 窗口只加载自己起的那个后台：等它报「好了」再开，别人先占着端口装成后台也骗不到口令。
-import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, nativeTheme, Notification, powerMonitor, powerSaveBlocker, screen, session, shell, systemPreferences, type IpcMainEvent, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, nativeTheme, Notification, powerMonitor, screen, session, shell, systemPreferences, type IpcMainEvent, type IpcMainInvokeEvent } from "electron";
 import { execFile, fork, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
@@ -21,7 +21,7 @@ import { reportPower, Wake } from "./power";
 import type { ToShell } from "../../product/shell";
 import { fits, keep } from "./term";
 import { askWeb, closeWeb, forgetWeb, openWeb, setupWeb } from "./web";
-import { busyStatus, forceKillAllowed, restartAllowed, safeSend, shouldPromptForBusy } from "./main-reliability";
+import { Revive, busyStatus, forceKillAllowed, restartAllowed, safeSend, shouldPromptForBusy, copyOut, saveName, trayFile } from "./main-reliability";
 
 const ROOT = path.resolve(__dirname, "../.."), HOME = process.env.SHARK_HOME || path.join(os.homedir(), ".sharkpool"), OWN = path.join(ROOT, "native/own/dist/sp-own");
 /** 每起一次后台换一把：后台要是被人弄死、端口被占去装成它，旧口令拿到也没用。 */
@@ -40,12 +40,9 @@ const snooze = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer
 let only = app.requestSingleInstanceLock(); for (let i = 0; !only && adopted && i < 30; i++) { snooze(200); only = app.requestSingleInstanceLock(); }
 if (!only) app.exit(0);
 
-let win: BrowserWindow | undefined, eye: BrowserWindow | undefined, hub: Hub | undefined, port = 0, leaving = false, quitting = false, falls = 0, awake: number | undefined, up: number | undefined, restart: NodeJS.Timeout | undefined, dark = true, follow = false;
+let win: BrowserWindow | undefined, eye: BrowserWindow | undefined, hub: Hub | undefined, port = 0, leaving = false, quitting = false, falls = 0, restart: NodeJS.Timeout | undefined, dark = true, follow = false;
 /** 后台：自己起的，或者接回来的（它一直在干活，是它把这个外壳拉起来的）。 */
 interface Hub { readonly connected: boolean; send(m: object): void; kill(s?: NodeJS.Signals): void; on(e: "message", fn: (m: Said) => void): unknown; off(e: "message", fn: (m: Said) => void): unknown; gone(fn: () => void): void }
-/** 这会儿为什么不能睡：有活在干，或者手机连着、等着连。屏幕可以黑，电脑不能睡：睡了网就断。 */
-const why = { work: false, phone: false };
-const stay = () => { const on = why.work || why.phone; if (on && up === undefined) up = powerSaveBlocker.start("prevent-app-suspension"); if (!on && up !== undefined) { powerSaveBlocker.stop(up); up = undefined; } };
 let far: ReturnType<typeof setupFar> | undefined, stopPower: (() => void) | undefined;
 const wake = new Wake(message => { if (hub?.connected && port && !leaving) hub.send(message); });
 function connected() {
@@ -109,12 +106,11 @@ async function startHub(at?: number) {
   c.on("error", (e) => log(`shell: hub ${e.message}`));
   c.on("exit", (code, sig) => { if (me === hub) fell(born, `${code ?? sig}`); });
 }
-type Said = Partial<Omit<ToShell, "t">> & { t?: string; port?: number; pid?: number; key?: string; why?: string; settings?: Settings; stage?: RemoteStage; busy?: number; sites?: unknown; perm?: unknown };
+type Said = Partial<Omit<ToShell, "t">> & { t?: string; port?: number; pid?: number; key?: string; why?: string; settings?: Settings; stage?: RemoteStage; sites?: unknown; perm?: unknown };
 function hear(m: Said) {
   if (m.t === "woke" && m.n !== undefined && m.sent !== undefined) wake.reply({ t: "woke", n: m.n, sent: m.sent });
   if (m.t === "settings" && m.settings) dress(m.settings);
   if (m.t === "remote" && m.stage) watch(m.stage);
-  if (m.t === "work") { why.work = !!m.busy; stay(); }
   if (m.t === "web?") askWeb(m.sites);
   if (m.t === "perm") askPerm(m.perm);
 }
@@ -122,7 +118,7 @@ function hear(m: Said) {
 function fell(born: number, how: string) {
   if (leaving) return;
   detach();
-  log(`shell: hub exited ${how}`); watch("off"); why.work = false; stay();
+  log(`shell: hub exited ${how}`); watch("off");
   // 先离开旧地址：页面断了会自己重连，这时那个端口上是谁说不准
   const was = port; port = 0; void win?.loadURL(waiting());
   falls = Date.now() - born > 60000 ? 1 : falls + 1;
@@ -256,14 +252,14 @@ function dress(s: Settings) { water = s.water ?? "tide"; setLang(s.lang); if (!f
 function tint() { nativeTheme.themeSource = follow ? "system" : dark ? "dark" : "light"; win?.setBackgroundColor(background()); far?.look(); }
 
 // ---------- 截屏小窗：手机要连的时候才开，断了就关，屏幕录制的小点跟着灭 ----------
+// 电脑睡不睡归后台管（hub/src/power/awake.ts），屏幕黑不黑归输入助手管：只有它知道有没有人在看画面。
+const revive = new Revive(look);
 function watch(stage: RemoteStage) {
   const on = stage === "ready" || stage === "asking" || stage === "live";
-  // 手机连着的时候屏幕不能自己黑：黑了什么也看不见，锁了也进不来
-  if (stage === "live" && awake === undefined) awake = powerSaveBlocker.start("prevent-display-sleep");
-  if (stage !== "live" && awake !== undefined) { powerSaveBlocker.stop(awake); awake = undefined; }
-  why.phone = stage === "live" || stage === "standby"; stay();
-  if (!on) { eye?.destroy(); eye = undefined; return; }
-  if (eye) return;
+  revive.want(on);
+  if (!on) { const old = eye; eye = undefined; old?.destroy(); }
+}
+function look() {
   const w = (eye = new BrowserWindow({
     show: false, width: 320, height: 200, skipTaskbar: true, focusable: false,
     // 画面流过不了隔离层，这个窗口只能让预加载脚本和页面待在一起；它只装自己那一页，别处去不了
@@ -272,8 +268,8 @@ function watch(stage: RemoteStage) {
   fence(w);
   w.webContents.session.setPermissionRequestHandler((_w, p, done) => done(p === "display-capture" || p === "media"));
   w.webContents.session.setDisplayMediaRequestHandler((_q, done) => { void pickScreen().then((s) => done(s ? { video: s } : {}), () => done({})); });
-  w.webContents.on("render-process-gone", () => { if (eye === w) { eye = undefined; w.destroy(); } });
-  w.on("closed", () => { if (eye === w) eye = undefined; });
+  w.webContents.on("render-process-gone", (_e, d) => { if (eye === w) { log(`shell: capture gone ${d.reason}`); w.destroy(); } });
+  w.on("closed", () => { if (eye === w) { eye = undefined; revive.lost(); } });
   void w.loadURL(`${origin()}/capture/index.html`);
 }
 let wanted = "";
@@ -362,6 +358,22 @@ on("file", async (p: unknown, how: unknown) => {
   if (runs(p) || (s.isFile() && !kindOf(p) && s.mode & 0o111)) { shell.showItemInFolder(p); return "held"; }
   if (await shell.openPath(p)) { shell.showItemInFolder(p); return "shown"; }
   return "ok";
+});
+// 中转站里的文件往外拖。别处的路径、链接一概不认，界面被人钻了空子也拖不走别的文件。
+on("drag", async (p: unknown) => {
+  const file = await trayFile(HOME, p); if (!file) return;
+  const icon = await app.getFileIcon(file, { size: "normal" });
+  if (win) win.webContents.startDrag({ file, icon });
+});
+// 「存到…」：用系统的存储面板复制一份。规矩和往外拖一样，页面说的名字只拿来预填。
+on("saveAs", async (p: unknown, name: unknown) => {
+  const file = await trayFile(HOME, p); if (!file || !win) return "gone";
+  const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath("downloads"), saveName(name, file)), properties: ["createDirectory", "showOverwriteConfirmation"] });
+  if (r.canceled || !r.filePath) return "no";
+  // 面板开着的时候可能被清掉、换掉了，再核一遍
+  const now = await trayFile(HOME, p); if (!now) return "gone";
+  try { await copyOut(now, r.filePath); return "ok"; }
+  catch (e) { log(`shell: save ${(e as NodeJS.ErrnoException).code ?? "failed"}`); return "fail"; }
 });
 // 对话里的命令，人点了「在终端中运行」才到这儿
 on("run", (cmd: unknown, cwd: unknown) => {

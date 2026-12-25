@@ -21,6 +21,7 @@ const api: Shell = {
   pickFolder: (o) => call("folder", o) as ReturnType<Shell["pickFolder"]>, pickFiles: (o) => call("files", o) as Promise<string[]>,
   pathOf: (f) => webUtils.getPathForFile(f), keepImage: (b, type) => call("image", b, type) as Promise<string>,
   open: (u) => void call("open", u), openBrowser: (u, root) => call("browser", u, root) as ReturnType<NonNullable<Shell["openBrowser"]>>, file: (p, how) => call("file", p, how) as ReturnType<NonNullable<Shell["file"]>>, theme: (d, auto) => void call("theme", d, auto), notify: (title, body, talk) => void call("notify", title, body, talk),
+  drag: (path) => void call("drag", path), saveAs: (path, name) => call("saveAs", path, name) as ReturnType<NonNullable<Shell["saveAs"]>>,
   run: (cmd, cwd) => call("run", cmd, cwd) as ReturnType<NonNullable<Shell["run"]>>,
   web: (site) => void call("web", site), webOut: (site) => void call("web:out", site),
   onGo: (fn) => void ipcRenderer.on("go", (_e, id: string) => fn(id)),

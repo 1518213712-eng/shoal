@@ -31,14 +31,19 @@ export interface Far {
   full(on: boolean): void;
   /** 画面有焦点时独占键盘：⌘C、⌘W、⌘Q 这些不再归这边的菜单，都送给网页。 */
   keys(on: boolean): void;
+  /** 这台 Mac 自己的剪贴板。没有就是还不支持，或者用户关了自动对。 */
+  clip?: FarClip;
 }
+/** 图片是 PNG。自己刚写进去的不回报，免得两台来回倒。 */
+export type Copied = { text: string } | { image: Uint8Array };
+export interface FarClip { onCopy(fn: (c: Copied) => void): void; write(c: Copied): Promise<boolean> }
 
 /** 界面里「我能连谁」的一行。 */
 export interface FarMac { id: string; name: string; base: string; /** 对方记住了我，下次直接连。 */ known: boolean; seen?: number; stage?: FarStage; /** 有它才叫得醒。 */ nets?: PowerState["nets"]; /** 这会儿就在同一个 Wi‑Fi 里找到了它。 */ near?: true }
 /** 界面找外壳办的事，挂在 window.shark.far。没有它就是在浏览器里开发，入口藏起来。 */
 export interface FarShell {
   list(): Promise<FarMac[]>;
-  /** link 是另一台 Mac 上复制来的配对链接。认不出就抛一句给人看的话。加完直接打开。 */
+  /** link 是另一台 Mac 上复制来的配对链接，或者只是它的地址：只有地址时，打开的窗口里会显示配对码。认不出就抛一句给人看的话。加完直接打开。 */
   add(link: string): Promise<FarMac>;
   open(id: string): Promise<void>;
   rename(id: string, name: string): Promise<void>;

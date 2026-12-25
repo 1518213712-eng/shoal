@@ -5,15 +5,15 @@ from pathlib import Path
 T = """
 home.title | 连上你的 Mac | Connect to your Mac
 home.scan | 扫码连接 | Scan to connect
-home.paste | 粘贴网址 | Paste a link
+home.paste | 用配对码连接 | Connect with a code
 home.remembered | 记住的电脑 | Remembered Macs
-home.hint | 在电脑上打开群游的「手机」页，屏幕上会出现一个二维码。 | Open Phone in Shoal on your Mac. A QR code will appear there.
+home.hint | 在电脑上打开群游的「连接」，屏幕上会出现一个二维码。也可以在这里取一个配对码，到电脑上输进去。 | Open Connect in Shoal on your Mac to see a QR code. You can also get a pairing code here and enter it there.
 home.seen | 上次连接：{name} | Last connected: {name}
 home.never | 还没连过 | Not connected yet
 home.connectTo | 连接 {name} | Connect to {name}
 home.forget | 从手机上移除 | Remove from this phone
 home.forgetTitle | 移除 {name}？ | Remove {name}?
-home.forgetDesc | 以后要连这台电脑得重新扫码。电脑那边的记录要在电脑上删。 | You will need to scan again to connect. To clear it on the Mac too, remove this phone there.
+home.forgetDesc | 以后要连这台电脑得重新配对，存在这里的登录密码也一起删掉。电脑那边的记录要在电脑上删。 | You will need to pair again to connect. Any saved login password is deleted too. To clear it on the Mac, remove this phone there.
 settings.title | 设置 | Settings
 settings.open | 打开设置 | Open settings
 settings.lock | 打开时要面容解锁 | Require Face ID to open
@@ -22,27 +22,23 @@ settings.lockNone | 这部手机没设锁屏密码，设好以后才能用。 | 
 settings.haptics | 触感 | Haptics
 settings.hapticsDesc | 点按、按住和待确认出现时轻震一下。 | A light tap for clicks, holds and new approval requests.
 settings.macs | 记住的电脑 | Remembered Macs
-settings.noMacs | 还没有。电脑用固定地址，点「允许并记住」以后会出现在这里。 | None yet. Use a fixed address on your Mac and choose Allow and Remember.
+settings.noMacs | 还没有。用配对码连过的电脑会出现在这里。 | None yet. Macs you pair with a code appear here.
 settings.about | 关于 | About
 settings.version | 版本 | Version
 settings.privacy | 群游不统计、不上报。钥匙只存在这部手机里，画面和操作全程加密。 | Shoal collects nothing. Keys stay on this phone, and the screen and your input are encrypted end to end.
 settings.licenses | 开源许可 | Open-source licenses
 scan.title | 对准电脑上的二维码 | Point at the QR code on your Mac
-scan.hint | 在电脑上打开群游，进「手机」页就能看到 | It is in Shoal on your Mac, on the Phone page
+scan.hint | 在电脑上打开群游，点「连接」就能看到 | It is in Shoal on your Mac, under Connect
 scan.torch | 手电筒 | Flashlight
 scan.torchOn | 打开手电筒 | Turn on flashlight
 scan.torchOff | 关掉手电筒 | Turn off flashlight
 scan.denied | 相机没有打开 | Camera access is off
-scan.deniedDesc | 在系统设置里允许群游用相机，或者直接粘贴网址。 | Allow the camera for Shoal in Settings, or paste the link instead.
+scan.deniedDesc | 在系统设置里允许群游用相机，或者改用配对码。 | Allow the camera for Shoal in Settings, or connect with a code instead.
 scan.none | 这台设备没有相机 | No camera on this device
-scan.noneDesc | 把电脑上显示的网址粘贴进来也能连。 | You can paste the link shown on your Mac instead.
+scan.noneDesc | 用配对码也能连。 | You can connect with a code instead.
 scan.openSettings | 打开系统设置 | Open Settings
-paste.title | 粘贴网址 | Paste a link
-paste.placeholder | https://… | https://…
-paste.desc | 电脑上二维码旁边的那串网址，要带着 # 后面的部分。 | Use the full link next to the QR code, including the part after #.
 paste.connect | 连接 | Connect
-link.notShoal | 这不是群游的二维码。在电脑上打开群游的「手机」页再扫。 | That is not a Shoal code. Open Phone in Shoal on your Mac and scan the code there.
-link.noSecret | 网址里少了 # 后面的口令，回电脑上复制完整的。 | The part after # is missing. Copy the full link from your Mac.
+link.notShoal | 这不是群游的地址或二维码。在电脑上打开群游的「连接」就能看到。 | That is not a Shoal address or code. Open Connect in Shoal on your Mac to find it.
 link.badSecret | 这个二维码的口令不完整，在电脑上换一个新的再扫。 | The code is incomplete. Create a new one on your Mac and scan it.
 link.notLocal | 没有加密的网址只能用在同一个 Wi‑Fi 里，这个地址不是。 | Unencrypted links only work on your own Wi‑Fi. This address is somewhere else.
 common.cancel | 取消 | Cancel
@@ -55,7 +51,7 @@ common.home | 回到首页 | Back to start
 state.connecting.title | 正在找你的电脑 | Looking for your Mac
 state.connecting.desc | 一般几秒就好。 | This usually takes a few seconds.
 state.wait.title | 去电脑上点「允许」 | Click Allow on your Mac
-state.wait.desc | 电脑上弹出了一个框。没看到的话，打开群游的「手机」页。 | A prompt just appeared there. If you do not see it, open Phone in Shoal.
+state.wait.desc | 电脑上弹出了一个框。没看到的话，打开群游的「连接」。 | A prompt just appeared there. If you do not see it, open Connect in Shoal.
 state.loading.title | 连上了，画面马上来 | Connected. Your screen is coming
 state.loading.desc | 先试直连，不通就自动走中转。 | Trying a direct link first, then relay if needed.
 state.reconnecting.title | 断了，正在接回来 | Connection lost. Reconnecting
@@ -63,20 +59,18 @@ state.reconnecting.desc | 网一恢复就自动接上，不用重新扫码。 | 
 state.stuck.desc | 一直没连上。看看手机有没有网，电脑醒着没有，群游开着没有。还在继续试。 | Still no luck. Check that this phone is online, your Mac is awake and Shoal is open. Still trying.
 state.away.title | 找不到你的电脑 | Cannot reach your Mac
 state.away.desc | 电脑可能关着或睡着了，群游没开，或者关掉了「记住的手机随时能连」。还在自动重试。 | It may be off or asleep, Shoal may be closed, or remembered phones may be turned off there. Still retrying.
-state.forgotten.title | 电脑不认这部手机了 | Your Mac no longer knows this phone
-state.forgotten.desc | 它在电脑上被移除了，重新扫一次码就行。 | It was removed on the Mac. Scan a new code to pair again.
 state.badSecret.title | 这个二维码没用了 | This code no longer works
-state.badSecret.desc | 在电脑上换一个新的二维码再扫。 | Create a new QR code on your Mac and scan it.
+state.badSecret.desc | 用配对码连接，或者在电脑上换一个新的二维码再扫。 | Connect with a code, or create a new QR code on your Mac and scan it.
 state.denied.title | 电脑上点了不允许 | Denied on your Mac
-state.denied.desc | 还要连的话，在电脑上换一个新的二维码再扫。 | To connect, create a new QR code on your Mac and scan it.
+state.denied.desc | 还要连的话，用配对码，或者在电脑上换一个新的二维码再扫。 | To connect, use a code, or create a new QR code on your Mac and scan it.
 state.used.title | 二维码已经用过了 | This code was already used
-state.used.desc | 一个二维码只给一部手机用一次。在电脑上换一个新的。 | Each code works once, for one phone. Create a new one on your Mac.
+state.used.desc | 一个二维码只给一部手机用一次。用配对码连接，或者在电脑上换一个新的。 | Each QR code works once, for one phone. Connect with a code, or create a new one on your Mac.
 state.expired.title | 二维码过期了 | This code has expired
-state.expired.desc | 为了安全，二维码只在一小段时间里有用。换一个新的再扫。 | Codes only work for a short time. Create a new one on your Mac and scan it.
+state.expired.desc | 为了安全，二维码只在一小段时间里有用。用配对码连接，或者换一个新的再扫。 | QR codes only work for a short time. Connect with a code, or create a new one on your Mac.
 state.busy.title | 电脑这会儿腾不开 | Your Mac is busy
 state.busy.desc | 它正连着别的手机，或者正在配对。过一会儿再试。 | Another phone is connected or being paired. Try again shortly.
 state.closed.title | 电脑关掉了这次连接 | Your Mac closed the connection
-state.closed.desc | 要再连，在电脑上换一个新的二维码再扫。 | To reconnect, create a new QR code on your Mac and scan it.
+state.closed.desc | 要再连，用配对码，或者在电脑上换一个新的二维码再扫。 | To reconnect, use a code, or create a new QR code on your Mac and scan it.
 state.closedDevice.desc | 这次结束了，随时可以再连。 | This session is over. You can reconnect anytime.
 state.permScreen.title | 电脑没给屏幕录制权限 | Screen Recording is off on your Mac
 state.permScreen.desc | 在电脑的「系统设置 → 隐私与安全性 → 屏幕录制」里打开群游，画面就会出来。 | On the Mac, turn on Shoal in System Settings → Privacy & Security → Screen Recording.
@@ -84,7 +78,6 @@ state.permBoth.title | 电脑还差两项权限 | Your Mac needs two permissions
 state.permBoth.desc | 在电脑的「系统设置 → 隐私与安全性」里，给群游打开屏幕录制和辅助功能。 | On the Mac, open System Settings → Privacy & Security and turn on Screen Recording and Accessibility for Shoal.
 action.retry | 现在就重试 | Retry now
 action.restart | 重新连接 | Reconnect
-action.rescan | 重新扫码 | Scan again
 step.find | 找到电脑 | Find Mac
 step.allow | 电脑上允许 | Allow on Mac
 step.live | 出画面 | See screen
@@ -92,7 +85,6 @@ step.done | 已完成 | Done
 step.now | 正在进行 | In progress
 live.direct | 直连 | Direct
 live.relay | 中转 | Relay
-live.linking | 正在接画面 | Opening screen
 live.keyboard | 键盘 | Keyboard
 live.mode | 模式 | Mode
 live.trackpad | 触控板 | Trackpad
@@ -114,7 +106,7 @@ live.nowTrackpad | 触控板：手指移动鼠标 | Trackpad: your finger moves 
 live.nowTouch | 触屏：点哪儿就是哪儿 | Touch: tap the screen itself
 live.dragging | 拖拽中 | Dragging
 live.permInput | 电脑没给辅助功能权限，现在只能看。在「系统设置 → 隐私与安全性 → 辅助功能」里打开群游。 | View only. On the Mac, turn on Shoal in System Settings → Privacy & Security → Accessibility.
-live.unsaved | 钥匙没能存进手机，下次要重新扫码。 | The key could not be saved on this phone. You will need to scan again next time.
+live.unsaved | 钥匙没能存进手机，下次要重新配对。 | The key could not be saved on this phone. You will need to pair again next time.
 live.screen | 电脑画面 | Mac screen
 live.pad | 触控板 | Trackpad
 live.ms | {n} 毫秒 | {n} ms
@@ -212,7 +204,7 @@ live.frozen | 画面停住了，已暂停操作 | Screen frozen. Controls paused
 live.relayWait | 正在通过中转获取新画面。 | Waiting for a new frame over the relay.
 lock.passcode | 请先在系统设置中设置锁屏密码，再回来解锁。 | Set a passcode in Settings, then come back to unlock Shoal.
 lock.erase | 移除所有电脑并关闭锁 | Remove all Macs and turn off lock
-lock.confirm | 移除后，需要重新扫码才能连接。 | You’ll need to scan a new code to reconnect.
+lock.confirm | 移除后，需要重新配对才能连接。 | You’ll need to pair again to reconnect.
 lock.eraseFailed | 没能移除钥匙，请重试 | Couldn’t remove the keys. Try again.
 lock.title | 群游锁着 | Shoal is locked
 lock.unlock | 解锁 | Unlock
@@ -224,7 +216,7 @@ rows = [[c.strip() for c in line.split(" | ")] for line in T.strip().splitlines(
 app = here.parents[1]
 words = json.loads((app.parent / "product/mobile/words.json").read_text())["ui"]
 words.update(json.loads((app / "words.json").read_text()))
-rows.extend([key, key, words[key]] for key in ("锁屏", "熄屏", "叫醒电脑", "新对话", "打开电脑屏幕"))
+rows.extend([key, key, words[key]] for key in ("锁屏", "点亮并解锁", "叫醒电脑", "新对话", "打开电脑屏幕"))
 seen = set()
 for r in rows:
     assert len(r) == 3 and all(r), r

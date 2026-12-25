@@ -10,17 +10,19 @@ export interface Status {
   /** 走到第几步了：1 正在连，2 等电脑点允许，3 连上了。不在这条路上就没有。 */
   step?: 1 | 2 | 3;
   action?: string;
-  /** 这个口令没用了，只能重新扫：按钮展开怎么扫的三步。 */
-  rescan?: boolean;
-  /** 主屏幕版还没配对：要填配对码。 */
-  pairing?: boolean;
+  /** 这个口令没用了：按钮换成用配对码连。 */
+  pair?: boolean;
 }
 
+/** 断着也不换页的几种：连上过，或者有存着的内容，就停在原来那一页自己接。 */
+const QUIET: ClientSnapshot["phase"][] = ["connecting", "wait", "reconnecting", "away", "busy", "moved"];
+export const staying = (snap: ClientSnapshot): boolean => snap.phase === "live" || !!snap.held && QUIET.includes(snap.phase);
+
 /** 返回空就是不用这一屏，画面已经出来了。 */
-export function statusOf(snap: ClientSnapshot, picture: boolean, standalone: boolean, t: TextPack): Status | null {
+export function statusOf(snap: ClientSnapshot, picture: boolean, t: TextPack, code: string): Status | null {
   const stop = (title: string, desc: string, action?: string): Status => ({ title, desc, busy: false, ...(action ? { action } : {}) });
-  const again = (title: string, desc: string): Status => ({ title, desc, busy: false, action: t.rescanHow, rescan: true });
-  if (standalone && (snap.phase === "no-secret" || snap.phase === "forgotten")) return { title: t.homeTitle, desc: t.homeHint, busy: false, pairing: true };
+  const again = (title: string, desc: string): Status => ({ title, desc, busy: false, action: code, pair: true });
+  if (snap.phase !== "live" && staying(snap)) return null;
   switch (snap.phase) {
     case "live":
       if (!snap.perms.screen) return snap.perms.input ? stop(t.permScreenTitle, t.permScreenDesc) : stop(t.permBothTitle, t.permBothDesc);
@@ -29,11 +31,11 @@ export function statusOf(snap: ClientSnapshot, picture: boolean, standalone: boo
     case "wait": return { title: t.stateWaitTitle, desc: t.stateWaitDesc, busy: true, step: 2 };
     case "reconnecting": return { title: t.stateReconnectingTitle, desc: snap.stuck ? t.stateStuckDesc : t.stateReconnectingDesc, busy: true, action: t.reconnectNow };
     case "away": return { title: t.stateAwayTitle, desc: t.stateAwayDesc, busy: true, action: t.reconnectNow };
-    case "no-secret": return again(t.stateNoSecretTitle, t.stateNoSecretDesc);
+    // 自己有一页，见 screen.ts
+    case "pair": return null;
     case "invalid-qr": return snap.usingDevice ? stop(t.stateInvalidQrTitle, t.stateInvalidQrDesc, t.connectRemembered) : again(t.stateInvalidQrTitle, t.stateInvalidQrDesc);
     case "bad-secret": return again(t.stateBadSecretTitle, t.stateBadSecretDesc);
     case "unsupported": return stop(t.stateUnsupportedTitle, t.stateUnsupportedDesc);
-    case "forgotten": return again(t.stateForgottenTitle, t.stateForgottenDesc);
     case "denied": return again(t.stateDeniedTitle, t.stateDeniedDesc);
     case "used": return again(t.stateUsedTitle, t.stateUsedDesc);
     case "expired": return again(t.stateExpiredTitle, t.stateExpiredDesc);

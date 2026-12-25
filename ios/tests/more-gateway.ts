@@ -1,6 +1,6 @@
-// 两个随机端口模拟地址改变。只在回环上提供假剪贴板、假通知和测试文件。
+// 两个随机端口模拟地址改变。只在回环上提供假剪贴板、假中转站、假通知和测试文件。
 import { createServer } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -40,7 +40,6 @@ export async function moreGateway() {
       });
       const close = () => { if (!closed) { closed = true; files.close(); void desk.close(); } };
       ws.on("close",close);
-      let epoch = 0;
       const send = (m:unknown)=>{ if (!closed && ch) ws.send(ch.seal(0,utf8(JSON.stringify(m)))); };
       ws.on("message",async (input,binary)=>{
         if (closed) return;
@@ -64,40 +63,31 @@ export async function moreGateway() {
           confirmed = true;
           connections++;
           if (original) send({t:"wait"});
-          send({t:"ok",token:"test",mac:"Mac",display:"1",displays:[{id:"1",name:"Mac",w:1440,h:900}],ice:[],near,can:["files","desk","clip","notify","windows","point"],...(original ? {keep}:{})});
+          send({t:"ok",token:"test",mac:"Mac",display:"1",displays:[{id:"1",name:"Mac",w:1440,h:900}],ice:[],near,can:["files","desk","tray","notify","point"],...(original ? {keep}:{})});
         }
         if (m.t === "ping") return send({t:"pong",at:m.at});
+        if (m.t === "eyes" && m.on) return send({t:"look",display:"1",w:1440,h:900,epoch:1,local:true,link:"relay"});
         if (m.t !== "call") return;
         const reply = (data:unknown)=>send({t:"back",n:m.n,ok:true,data});
         const a = m.arg as Record<string, any>;
         switch (m.do) {
-          case "windows.list": return reply({list:[{id:7,app:"Shoal",title:"Weather",display:"1",w:800,h:600}]});
-          case "windows.thumb":
-            if (a.id === 7) return reply({image:"/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAACAAIDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABAb/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCHALkZ/9k="});
-            send({t:"push",p:{t:"view",gone:true}});
-            send({t:"look",display:"1",w:1440,h:900,epoch:++epoch,local:true,link:"relay"});
-            return reply({});
-          case "windows.fit": case "windows.focus": case "windows.back": {
-            const fit = m.do === "windows.fit", back = m.do === "windows.back";
-            const w = back ? 1440 : fit ? a.w : 800, h = back ? 900 : fit ? a.h : 600;
-            const window = back ? undefined : {id:a.id,app:"Shoal",title:"Weather",fitted:fit||undefined};
-            send({t:"push",p:{t:"view",window}});
-            send({t:"look",display:"1",w,h,epoch:++epoch,local:true,link:"relay"});
-            return reply(fit ? {w,h} : {});
-          }
           case "talk.unsay":
             send({t:"push",p:{t:"item-gone",thread:a.talk,id:a.item}});
             return reply({text:"queued",files:["Weather.swift"]});
           case "desk.file": return reply({text:a.want === "diff" ? "+ 7" : "7",cut:a.want === "diff"});
           case "desk.files": return reply({files:[{path:"Weather.swift"}],more:true});
-          case "clip.set": clipboard = a.text; return reply({});
-          case "clip.get": return reply({text:clipboard,files:saved ? [files.add(saved,{name:"copy.bin"})] : []});
+          case "clip.put": clipboard = a.text; return reply({stamp:"s"+clipboard.length});
+          case "clip.now": return reply({stamp:"s"+clipboard.length,ago:1000,text:clipboard});
+          case "tray.add": if (a.path) saved = a.path; return reply({id:"t1"});
+          case "tray.list": return reply({items:saved ? [{id:"t1",kind:"file",name:"copy.bin",size:statSync(saved).size,at:Date.now(),from:{id:keep.id,name:"iPhone",kind:"phone"}}] : []});
+          case "tray.take": return reply(await files.add(saved,{name:"copy.bin"}));
+          case "tray.drop": saved = ""; return reply({});
           case "file.get": return reply(await files.get({ref:a.ref,from:a.from}));
-          case "notify.bark": enabled = true; return reply({});
+          case "notify.app": enabled = true; return reply({});
           case "notify.test": return reply({});
           case "notify.off": enabled = false; return reply({});
           case "notify.set": on = a.on; return reply({});
-          case "notify.state": return reply({key:"",on,...(enabled ? {way:"bark"}:{})});
+          case "notify.state": return reply({key:"",on,...(enabled ? {way:"app"}:{})});
           case "desk.jobs": pages++; break;
         }
         const back = await desk.call(m as CallMsg);

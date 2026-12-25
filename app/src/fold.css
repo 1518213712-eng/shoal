@@ -1,0 +1,17 @@
+/* 折叠：一行标题带箭头，点开往下长。全应用同一种，不用浏览器自带的三角。 */
+.fd-h { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; max-width: 100%; margin-left: -6px; padding: 2px 10px 2px 6px; border-radius: 9px; font-size: 13px; font-weight: 500; color: var(--soft); transition: color .16s, background .16s; }
+.fd-h:hover { color: var(--ink); background: var(--hover); }
+.fd-h .ic { width: 12px; height: 12px; rotate: -90deg; transition: rotate .2s var(--silk); }
+.fd.on > .fd-h .ic { rotate: 0deg; }
+.fd-h > span { min-width: 0; overflow-wrap: anywhere; }
+.fd-b { display: grid; grid-template-rows: 0fr; visibility: hidden; opacity: 0; transition: grid-template-rows .24s var(--silk), opacity .16s, visibility .24s; }
+.fd.on > .fd-b { grid-template-rows: 1fr; visibility: visible; opacity: 1; }
+.fd-b > div { min-width: 0; min-height: 0; overflow: hidden; }
+.fd-b > div::before { content: ""; display: block; height: 6px; }
+.fd.on > .fd-b > div:focus-within { overflow: visible; }
+@media (prefers-reduced-motion: reduce) { .fd-b { transition: opacity .16s; } .fd-h .ic { transition: none; } }
+/* 别人写的网页里自带的折叠，也换成同一个箭头 */
+.reader details > summary { list-style: none; cursor: pointer; }
+.reader details > summary::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 9px 2px 3px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; rotate: -45deg; transition: rotate .2s var(--silk); }
+.reader details[open] > summary::before { rotate: 45deg; }
+@media (prefers-reduced-motion: reduce) { .reader details > summary::before { transition: none; } }

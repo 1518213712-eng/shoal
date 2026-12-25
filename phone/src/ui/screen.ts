@@ -1,12 +1,14 @@
 import { mountScene } from "../look/scene";
 import { isWater } from "../../../shared/waters";
 import { tokens } from "../gen";
-import { icon, language, layer, t as word, close } from "./base";
+import { el, float, icon, language, layer, t as word, close } from "./base";
 import { prefs, settings } from "./settings";
 import { computer } from "./computer";
 import {bind,can,run} from "./api";
+import { macChanged, now, power, powerRow } from "./power";
+import { forget, keep, kept, type Kept } from "./kept";
 import {onPushOpen,type PushRoute} from "../push";
-import {menu as choices,button,toast} from "./base";
+import {menu as choices,button,row,toast} from "./base";
 import { pointer } from "../pointer";
 import { hardware } from "./hardware";
 import { pocket } from "./pocket";
@@ -21,7 +23,7 @@ import { KeyboardController } from "../keyboard";
 import { Pop } from "../pop";
 import { ProgressController } from "../progress";
 import { findMatchingAsk } from "../review";
-import { statusOf, type Status } from "../status";
+import { statusOf, staying, type Status } from "../status";
 import { TEXT, detectPhoneLang, type Lang, type TextPack } from "../text";
 import { calm, paintTheme } from "../theme";
 import { busyFaces, PadWater } from "../water";
@@ -43,11 +45,6 @@ const btnDisconnect = byId<HTMLButtonElement>("btn-disconnect");
 const standalone = matchMedia("(display-mode: standalone)").matches || (navigator as Navigator & { standalone?: boolean }).standalone === true;
 const appleMobile = /iPhone|iPad|iPod/i.test(navigator.userAgent) || (/Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 const btnHome = byId<HTMLButtonElement>("btn-home");
-const btnHomeCopy = byId<HTMLButtonElement>("btn-home-copy");
-const homeForm = byId<HTMLFormElement>("home-form");
-const homeInput = byId<HTMLInputElement>("home-code");
-const homeError = byId("home-error");
-let homeCode = "";
 const displayPicker = byId("display-picker");
 const askPeek = byId<HTMLButtonElement>("ask-peek");
 const permNotice = byId("perm-notice");
@@ -65,7 +62,8 @@ const turnHint = byId("turn-hint");
 const dragPillEl = byId("drag-pill");
 
 const statusSteps = byId("status-steps");
-const rescanSteps = byId("rescan-steps");
+const pairLayer = byId("pair-layer");
+const veil = byId("veil");
 const btnStatusAction = byId<HTMLButtonElement>("btn-status-action");
 
 const bottombar = byId("bottombar");
@@ -90,7 +88,7 @@ function navigate(){
 }
 if(!far)onPushOpen(p=>{route=p;navigate()});
 const initialLang=detectPhoneLang();
-const query = new URLSearchParams(location.search);
+const query = new URLSearchParams(location.search), scanned = location.hash.length > 1;
 const staticDemoLang = query.get("lang")==="en"?"en":"zh";
 for(const [name,value] of Object.entries({title:tokens.title,body:tokens.body,caption:tokens.caption})){
   document.documentElement.style.setProperty("--"+name,value[0]/16+"rem");
@@ -122,9 +120,12 @@ function resetVideo(): number {
 }
 let directReady: (() => void) | undefined;
 let latestSnap: ClientSnapshot;
+/** 上次离开时存着的，头一次画页面用掉。 */
+let last: Kept | undefined;
 let status: Status | null = null;
 
 const arrival = new Arrival(byId("status-layer"), byId<HTMLCanvasElement>("status-water"));
+const pairing = new Arrival(pairLayer, byId<HTMLCanvasElement>("pair-water"));
 const water = new PadWater(padEl, byId<HTMLCanvasElement>("pad-water"));
 
 // 横着画面占满，直接点；竖着下半屏空着，正好当触控板。跟着手机的方向走，不用人选
@@ -176,11 +177,10 @@ function applyStaticLabels(): void {
   byId("btn-home-close").textContent = t.closeSheet;
   byId("home-steps").hidden = !appleMobile;
   byId("home-share").textContent = t.homeShare;
-  byId("home-open").textContent = t.homeOpen;
-  byId("home-note").textContent = appleMobile ? t.homeValidity : t.homeInstall;
-  homeInput.placeholder = t.homePaste;
-  homeInput.setAttribute("aria-label", t.homePaste);
-  byId("btn-home-connect").textContent = t.homeConnect;
+  byId("home-open").textContent = word("打开以后会显示 6 位配对码，在电脑的「连接」里输进去就连上");
+  byId("home-note").textContent = appleMobile ? "" : t.homeInstall;
+  byId("pair-until").textContent = word("5 分钟内有效，到时候会自己换一个");
+  byId("btn-pair").replaceChildren(icon("refresh"), word("换一个码"));
   padHintEl.textContent = t.padHint;
   byId("kb-label").textContent = t.keyboard;
   btnMore.setAttribute("aria-label",t.more);
@@ -196,7 +196,6 @@ function applyStaticLabels(): void {
   dragPillEl.textContent = t.dragActive;
   permNotice.textContent = t.permInputNotice;
   [t.stepLink, t.stepAllow, t.stepLive].forEach((x, i) => { statusSteps.children[i]!.textContent = x; });
-  [t.rescan1, t.rescan2, t.rescan3].forEach((x, i) => { rescanSteps.children[i]!.textContent = x; });
 }
 
 function hasActiveFrame(): boolean {
@@ -230,18 +229,20 @@ function holdFrame(): void {
   }
   armHold();
 }
-/** 等太久了就撤：别让人对着一张不动的旧图操作。在后台时不计时，回来再等。 */
+/** 旧图一直留着，等太久就在上面说一声：别让人以为它是活的。没连上、没在看的时候不计时。 */
+let stalled = false;
 function armHold(): void {
   window.clearTimeout(holdTimer);
-  if (holdCanvas.hidden || document.hidden) return;
+  stalled = false;
+  if (holdCanvas.hidden || document.hidden || page !== -1 || latestSnap?.phase !== "live") return;
   holdTimer = window.setTimeout(() => {
-    dropHold();
-    hasDirectFrame = hasRelayFrame = false;
+    stalled = true;
     render(latestSnap);
   }, HOLD_MAX_MS);
 }
 function dropHold(): void {
   window.clearTimeout(holdTimer);
+  stalled = false;
   holdCanvas.hidden = true;
   if (holdCanvas.width) holdCanvas.width = holdCanvas.height = 0;
 }
@@ -361,32 +362,112 @@ function setScreenSize(w: number, h: number): void {
   stage.setScreenSize(w, h);
 }
 
-/** 刚断的这一小会儿先不换屏：多数断线一两秒就接上了，盖一下又掀开反而晃眼。 */
-const BLINK_MS = 1200;
-let lostAt = -Infinity;
-const blinking = (snap: ClientSnapshot): boolean => snap.phase === "reconnecting" && !holdCanvas.hidden && performance.now() - lostAt < BLINK_MS;
-
 function renderStatus(snap: ClientSnapshot): void {
-  const was = status;
-  status = blinking(snap)||page!==-1&&snap.phase==="live"&&can("desk") ? null : statusOf(snap, (hasActiveFrame() || !holdCanvas.hidden) && !(demoMode && query.has("loading")), standalone || (demoMode && query.has("pair")), t);
-  if(snap.phase==="moved")status={title:word("已在另一台设备上打开"),desc:"",busy:false};
-  else if(snap.away&&snap.phase!=="live")status={title:word(snap.away==="sleep"?"它睡着了":snap.away==="off"?"已关机":"正在重启"),desc:snap.away==="off"?word("关机后网络无法叫醒电脑。"):snap.away==="sleep"&&!far?word("请在同一网络的另一台电脑上叫醒它"):"",action:word(snap.away==="sleep"?"叫醒":"重新连接"),busy:false};
+  const { screen: mac } = snap, told = !!mac && (mac.dark || mac.locked || mac.lost);
+  // 黑着、锁着的时候本来就没有画面，画面页正中自己会说
+  status = page!==-1&&snap.phase==="live"&&can("desk") ? null : statusOf(snap, told || (hasActiveFrame() || !holdCanvas.hidden) && !(demoMode && query.has("loading")), t, word("用配对码连接"));
+  if(status&&snap.away&&snap.phase!=="live")status={title:word(gone(snap.away)),desc:snap.away==="off"?word("关机以后，要有人到电脑前按开机键"):snap.away==="sleep"&&!far?word("请在同一网络的另一台电脑上叫醒它"):"",action:word(snap.away==="sleep"&&far?"叫醒":"重新连接"),busy:false};
   else if(status&&page===-1&&snap.phase==="live"&&can("desk"))status.action=word("返回对话");
   if (!status) return arrival.hide();
-  const { title, desc, busy, step, action, pairing, rescan } = status;
+  const { title, desc, busy, step, action } = status;
   say(byId("status-title"), title);
   say(byId("status-desc"), desc);
   statusSteps.hidden = !step;
   if (step) Array.from(statusSteps.children).forEach((li, i) => { (li as HTMLElement).dataset.state = i + 1 < step ? "done" : i + 1 === step ? "now" : "next"; });
-  if (!rescan || was?.title !== title) rescanSteps.hidden = true;
-  btnStatusAction.hidden = !action || !rescanSteps.hidden;
+  btnStatusAction.hidden = !action;
   if (action) say(btnStatusAction, action);
-  homeForm.hidden = !pairing;
-  if (pairing && !was?.pairing) {
-    homeError.hidden = snap.phase !== "forgotten";
-    homeError.textContent = snap.codeExpired ? t.homeExpired : t.stateForgottenTitle;
-  }
   arrival.show(busy);
+}
+const gone = (how: NonNullable<ClientSnapshot["away"]>) => how === "sleep" ? "它睡着了" : how === "off" ? "已关机" : "正在重启";
+
+/** 没有钥匙时的整页：6 位数字，电脑上输进去就连上。 */
+function renderPair({ phase, pair = {}, forgotten }: ClientSnapshot): void {
+  if (phase !== "pair") {
+    pairing.hide();
+    // 用过的码不留在页面里
+    if (byId("pair-code").dataset.code) { byId("pair-code").dataset.code = ""; byId("pair-code").replaceChildren(); byId("pair-code").removeAttribute("aria-label"); }
+    return;
+  }
+  const { code, matched, why } = pair, box = byId("pair-code");
+  const [title, how] = matched ? ["配对码对上了，正在连接", ""] as const : code ? ["在电脑上输入这个码", "打开电脑上的群游，在「连接」里输入这 6 位数字"] as const
+    : why === "off" ? ["电脑上还没打开连接", "在电脑上打开群游，到「连接」里打开。打开以后，数字会自己出来"] as const
+    : why === "busy" ? ["等着配对的设备太多了", "过几秒会自己再试"] as const
+    : why === "net" ? ["连不上电脑", "看看网络通不通，电脑和群游开着没有。会自己再试"] as const : ["正在取配对码", ""] as const;
+  say(byId("pair-title"), word(title));
+  const lines = [forgotten && !matched && !why && word("电脑不认这台设备了，重新配对一次就好"), how && word(how)].filter(Boolean) as string[], says = byId("pair-how");
+  // 「连接」和「6 位数字」拆成两行就不好认了。每秒都会重画，字没变就别动，省得读屏重念
+  if (says.dataset.says !== lines.join()) {
+    says.dataset.says = lines.join();
+    says.replaceChildren(...lines.map(line => el("span", "", ...line.split(/(「[^」]+」[里]?|\d 位数字)/).map((x, i) => i % 2 ? el("b", "", x) : x))));
+  }
+  const shown = code ?? "";
+  if (box.dataset.code !== shown) {
+    box.dataset.code = shown;
+    box.replaceChildren(...(shown ? [...shown] : Array<string>(6).fill("")).map(x => el("span", "", x)));
+    // 一位一位念，不然会念成十二万多
+    box.setAttribute("aria-label", [...shown].join(" "));
+  }
+  box.setAttribute("aria-hidden", String(!shown));
+  box.dataset.waiting = String(!shown && !why);
+  box.dataset.matched = String(!!matched);
+  byId("pair-until").hidden = !shown || !!matched;
+  byId("btn-pair").hidden = !shown || !!matched;
+  // 电脑那边没打开、连不上时，鱼停下来
+  pairing.show(!why);
+}
+
+const catching = float(el("div", "catching"));
+catching.hidden = true;
+catching.setAttribute("role", "status");
+let lineSig = "";
+/** 顶上那一行：页面不动，只说一声在干什么。 */
+function renderLine(snap: ClientSnapshot): void {
+  const { phase, away, slow, stale } = snap, quiet = snap.held && staying(snap);
+  const wake = () => run(async () => { const { sent } = await far!.wake(); toast(word(sent ? "发出去了，还没回应" : "请检查电脑的网络连接")); client.reconnectNow(); });
+  const line: { text: string; label?: string; act?: () => void } | undefined = !quiet ? undefined
+    : phase === "moved" ? { text: word("已在另一台设备上打开"), label: word("重新连接"), act: () => client.reconnectNow() }
+    : phase !== "live" && away ? { text: word(gone(away)), ...(away === "sleep" && far ? { label: word("叫醒"), act: wake } : {}) }
+    : phase === "wait" ? { text: t.stateWaitTitle }
+    : !slow ? undefined
+    : stale ? { text: word("电脑可能不认这次连接了"), label: word("用配对码连接"), act: () => client.pair() }
+    : { text: word("正在接上"), ...(snap.stuck && far ? { label: word("叫醒"), act: wake } : {}) };
+  const sig = line ? line.text + line.label : "";
+  if (sig === lineSig) return;
+  lineSig = sig;
+  catching.hidden = !line;
+  if (!line) return;
+  const { text, label, act } = line;
+  catching.replaceChildren(el("i", phase === "moved" || away ? "" : "spin"), el("span", "", text), ...(label && act ? [button(label, act, "")] : []));
+}
+
+let veilSig = "";
+/** 画面页正中：熄着、锁着、断了。画面还是最后那一帧，不换页。 */
+function renderVeil(snap: ClientSnapshot): void {
+  const { dark = false, locked = false, lost = false } = snap.screen ?? {}, cut = lost || stalled;
+  const show = snap.phase === "live" && snap.perms.screen && !status && (dark || locked || cut), acts = show && can("unlock") ? now().filter(x => x.name === "点亮" || x.name === "解锁") : [];
+  const text = dark ? "屏幕熄着" : locked ? "已锁屏" : "画面断了，正在接";
+  const sig = show ? [lang, text, ...acts.map(x => x.name + x.busy)].join() : "";
+  if (sig === veilSig) return;
+  veilSig = sig;
+  veil.hidden = !show;
+  if (!show) return;
+  // 黑着又锁着时，先点亮排在前面；想直接解锁也行，解锁会先点亮
+  veil.replaceChildren(row(icon(dark ? "moon" : locked ? "lock" : "refresh"), el("b", "", word(text))), ...(acts.length ? [el("div", "veil-acts", ...acts.reverse().map(x => {
+    const b = button(word(x.name), x.act, "tile", icon(x.icon), word(x.name));
+    b.disabled = x.busy;
+    b.setAttribute("aria-busy", String(x.busy));
+    return b;
+  }))] : []));
+}
+document.addEventListener("mac", () => { renderVeil(latestSnap); powerMenu(latestSnap); });
+/** 「更多」里的那两行。 */
+let powerSig = "";
+function powerMenu(snap: ClientSnapshot): void {
+  const group = byId("menu-power"), sig = snap.phase === "live" && can("power") ? lang : "";
+  if (sig === powerSig) return;
+  powerSig = sig;
+  group.hidden = !sig;
+  group.replaceChildren(...(sig ? [powerRow("menu-power", (name, key, act) => button(word(name), () => { menu.close(); act(); }, "menu-row", icon(key), el("span", "", word(name))))] : []));
 }
 
 function renderLayers(snap:ClientSnapshot) {
@@ -407,20 +488,19 @@ function renderLayers(snap:ClientSnapshot) {
 
 /** 水只在看得见触控板的时候动。 */
 function syncWater(): void {
-  water.show(page===-1 && layer().hidden && !padEl.hidden && !status && !progress.isOpen() && !menu.isOpen() && !home.isOpen());
+  water.show(page===-1 && layer().hidden && !padEl.hidden && !status && !progress.isOpen() && !menu.isOpen() && !home.isOpen() && pairLayer.hidden);
 }
 
 function render(snap: ClientSnapshot): void {
   const was = latestSnap;
   if (snap.phase !== "live" || snap.link === "direct" || was.display !== snap.display || was.quality !== snap.quality) jpeg.reset();
   if (was.phase === "live" && (snap.phase !== "live" || !snap.perms.screen || !snap.perms.input)) stage.interrupt();
-  if (was.phase === "live" && snap.phase === "reconnecting") {
-    lostAt = performance.now();
-    if (!holdCanvas.hidden) flash(t.stateReconnectingTitle);
-    window.setTimeout(() => render(latestSnap), BLINK_MS + 20);
-  }
   latestSnap = snap;
-  if (snap.phase !== "live" && snap.phase !== "reconnecting") dropHold();
+  const up = staying(snap);
+  if (!up) dropHold();
+  if (snap.phase === "live" && was.phase !== "live") armHold();
+  // 电脑不认了、是电脑前的人断开的：存着的也不留
+  if (!demoMode && was !== snap && (snap.forgotten && !was.forgotten || ["closed", "denied", "used", "expired", "bad-secret"].includes(snap.phase) && !snap.usingDevice)) forget();
   const nextLang=prefs.lang==="en"||prefs.lang==="zh"?prefs.lang:look?.lang??(demoMode?staticDemoLang:snap.lang??initialLang);
   if (nextLang !== lang) {
     lang = nextLang;
@@ -430,15 +510,17 @@ function render(snap: ClientSnapshot): void {
   }
   paintTheme(isWater(prefs.water)?prefs.water:look?.water??snap.water,prefs.scheme||(demoMode&&["dark","light"].includes(query.get("theme")??"")?query.get("theme")!:look?(look.night?"dark":"light"):""));
   document.documentElement.dataset.haptics=String(prefs.haptics);
-  if(!demoMode && snap.phase!=="live")close();
- if(snap.phase==="live"&&can("desk")&&!pages){
+  if(!demoMode && !up)close();
+ if(up&&can("desk")&&!pages){
  appRoot.dataset.demo="true";
  for(const id of ["chat","sidebar","shade"])byId(id).hidden=false;
  pages=pocket(client,showSettings,next=>{
- page=next;hardwareInput.release();stage.interrupt();if(kb.isOpen())kb.close();
+ if(page!==next){hardwareInput.release();stage.interrupt();if(kb.isOpen())kb.close();}
+ page=next;armHold();
  if(client instanceof RemoteClient)client.eyes(page===-1);
- asks.reveal();renderStatus(latestSnap);syncWater()
- });
+ asks.reveal();renderStatus(latestSnap);renderVeil(latestSnap);syncWater()
+ },last);
+ last=undefined;
  navigate()
  }else if(snap.phase==="live"&&!can("desk")&&was.phase!=="live")toast(word("请更新电脑上的群游以查看完整对话"));
 
@@ -446,8 +528,7 @@ function render(snap: ClientSnapshot): void {
   appRoot.dataset.live = String(snap.phase === "live");
   if (was.can !== snap.can) hardwareInput.labels();
   if (snap.phase !== "live" || !snap.perms.screen || !snap.perms.input) hardwareInput.release();
-  if (snap.phase !== "live" && appRoot.dataset.layout === "full") pages?.go(0);
-  const live = snap.phase === "live", up = live || blinking(snap), lost = snap.phase === "reconnecting" || snap.phase === "away";
+  const live = snap.phase === "live", lost = !live && up;
   topbar.hidden = !up;
   padEl.hidden = !up || currentMode() !== "trackpad";
   btnHome.hidden = !live || !snap.home || standalone || !!far;
@@ -460,7 +541,7 @@ function render(snap: ClientSnapshot): void {
   // 断一下网面板不关：接上以后还在原来那一段
   if (!live && !lost) progress.close();
 
-  if (live) {
+  if (up) {
     const mac = snap.mac || t.appName, link = [snap.link === "direct" ? t.linkDirect : snap.link === "relay" ? t.linkRelay : "", snap.rttMs === null ? "" : `${snap.rttMs} ms`].filter(Boolean).join(" · ");
     say(byId("mac-name"), mac); say(byId("menu-mac"), mac);
     say(byId("link-meta"), link); say(byId("menu-link"), link);
@@ -488,6 +569,11 @@ function render(snap: ClientSnapshot): void {
   }
   renderDisplays(snap);
   renderStatus(snap);
+  renderPair(snap);
+  renderLine(snap);
+  powerMenu(snap);
+  if (was.screen !== snap.screen) macChanged();
+  renderVeil(snap);
   water.crew(busyFaces(live ? snap.talks : []));
   pages?.refresh();
   syncWater();
@@ -499,12 +585,6 @@ const client: ClientLike = demoMode
       render(snap);
     })
   : new RemoteClient({
-      onHomeCode(code) {
-        if (!home.isOpen() || !appleMobile) return;
-        homeCode = code;
-        btnHomeCopy.disabled = false;
-        btnHomeCopy.textContent = t.homeCopy;
-      },
       onState(snap) {
         render(snap);
       },
@@ -514,10 +594,9 @@ const client: ClientLike = demoMode
         holdFrame(); jpeg.reset();
         hasDirectFrame = false; hasRelayFrame = false; resetVideo();
       },
-      // 快速切出去时只留一帧，页面隐藏后立即释放。
+      // 切出去时只留一帧，回来先看见它
       onRest() {
-        if (document.hidden) dropHold();
-        else holdFrame();
+        holdFrame();
         dropPicture();
       },
       onStream(stream, ready) {
@@ -558,7 +637,6 @@ const menu = new Pop(byId("menu-layer"), byId("mac-menu"), byId("menu-backdrop")
   covered(open);
 });
 const home = new Pop(byId("home-layer"), byId("home-panel"), byId("home-backdrop"), (open) => {
-  if (!open) homeCode = "";
   covered(open);
 });
 const progress = new ProgressController(t, {
@@ -586,6 +664,8 @@ const asks = new AskDeck(byId("ask-bar"), byId("ask-track"), t, {
   onGone: () => flash(t.askGone),
 });
 
+const light = (): void => { const go = now().find(x => x.name === "点亮"); if (go && !go.busy) void power("light"); };
+
 // 手势说明看过几次就不再占地方
 const HINT_KEY = "sp_pad_hint";
 let hintSeen = 0;
@@ -596,6 +676,8 @@ const canControl = (): boolean => (demoMode || !can("point") || !!pointer.epoch)
 const hardwareInput = hardware(client, () => page === -1 && latestSnap.phase === "live" && canControl() && layer().hidden);
 const stage = new StageController(stageEl, padEl, surfaceEl, {
   onInput(msg) {
+    // 和真鼠标一样：黑着时第一下只点亮，不算点
+    if (latestSnap.screen?.dark && can("unlock") && latestSnap.phase === "live") return msg.k === "click" || msg.k === "down" ? light() : undefined;
     if (msg.k !== "up" && (progress.isOpen() || !canControl())) return;
     if(msg.k==="scroll" && prefs.reverse)msg={...msg,dx:-msg.dx,dy:-msg.dy};
     if(msg.k==="move" && prefs.speed!==1)msg={...msg,dx:msg.dx*prefs.speed,dy:msg.dy*prefs.speed};
@@ -624,6 +706,7 @@ const stage = new StageController(stageEl, padEl, surfaceEl, {
 
 const kb = new KeyboardController(imeInput, keybar, appRoot, {
   onInput(msg) {
+    if (latestSnap.screen?.dark && can("unlock")) return light();
     if (canControl()) client.sendInput(msg);
   },
   onVisibilityChange(open) {
@@ -669,49 +752,11 @@ askPeek.addEventListener("click", () => kb.close());
 btnZoom.addEventListener("click", () => stage.resetZoom());
 btnKb.addEventListener("click", () => kb.toggleFromClick());
 
-btnHome.addEventListener("click", () => {
-  if (btnHome.hidden || !(client instanceof RemoteClient)) return;
-  menu.close();
-  home.open();
-  if (appleMobile) {
-    btnHomeCopy.textContent = t.homePreparing;
-    btnHomeCopy.disabled = true;
-    client.requestHome();
-  }
-});
+const addHome = () => { menu.close(); home.open(); };
+btnHome.addEventListener("click", addHome);
+document.addEventListener("add-home", addHome);
 byId("btn-home-close").addEventListener("click", () => home.close());
-btnHomeCopy.addEventListener("click", async () => {
-  const code = homeCode;
-  if (!code) return;
-  try {
-    // Safari 要求写剪贴板发生在点击中，不能在这里等网关回码。
-    await navigator.clipboard.writeText(code);
-    if (code === homeCode) btnHomeCopy.textContent = t.homeCopied;
-  } catch {
-    if (code === homeCode) btnHomeCopy.textContent = t.homeCopyRetry;
-  }
-});
-
-homeInput.addEventListener("input", () => {
-  homeInput.value = homeInput.value.trim();
-  homeError.hidden = true;
-});
-homeForm.addEventListener("submit", (event) => {
-  event.preventDefault();
-  if (homeForm.hidden) return;
-  if (client instanceof DemoClient) {
-    homeInput.value="";
-    client.restart();
-    return;
-  }
-  if (!(client instanceof RemoteClient) || !client.pairHome(homeInput.value)) {
-    homeError.textContent = t.homeInvalid;
-    homeError.hidden = false;
-    return;
-  }
-  homeInput.value = "";
-  homeInput.blur();
-});
+byId("btn-pair").addEventListener("click", () => client.pair());
 
 btnStatusAction.addEventListener("click", () => {
   if(latestSnap.phase==="live"&&pages){pages.hide();return}
@@ -720,11 +765,8 @@ btnStatusAction.addEventListener("click", () => {
  else client.reconnectNow();
  return
  }
- if (status?.rescan) {
-    rescanSteps.hidden = false;
-    btnStatusAction.hidden = true;
-    byId("status-inner").scrollTop = 1e4;
-  } else if (latestSnap.phase === "invalid-qr" || latestSnap.phase === "disconnected" || latestSnap.phase === "closed") client.restart();
+ if (status?.pair) client.pair();
+  else if (latestSnap.phase === "invalid-qr" || latestSnap.phase === "disconnected" || latestSnap.phase === "closed") client.restart();
   else client.reconnectNow();
 });
 
@@ -745,11 +787,43 @@ videoEl.addEventListener("playing", () => {
 videoEl.addEventListener("resize", onVideoReady);
 
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) { stage.interrupt(); jpeg.reset(); dropHold(); kb.close(); }
+  if (document.hidden) { stage.interrupt(); jpeg.reset(); kb.close(); keepAll(); }
   asks.update(latestSnap.asks, latestSnap.phase === "live", t);
   armHold();
   void syncWakeLock();
 });
+
+window.addEventListener("pagehide", keepAll);
+/** 走之前存一份：系统清掉这一页以后，再打开先画出来。 */
+function keepAll(): void {
+  if (demoMode || far || !pages || !staying(latestSnap)) return;
+  const got = pages.keep();
+  if (!got) return;
+  const { can, home, mac, lang, water, displays, display, screenW, screenH, quality, perms, me, usingDevice, screen } = latestSnap;
+  keep({ ...got, page, snap: { can, home, mac, lang, water, displays, display, screenW, screenH, quality, perms, me, usingDevice, screen }, frame: frame() }, usingDevice);
+}
+function frame(): string | undefined {
+  const relay = relayShown(latestSnap.link), from = !holdCanvas.hidden ? holdCanvas : relay ? relayCanvas : videoEl, w = from instanceof HTMLCanvasElement ? from.width : from.videoWidth, h = from instanceof HTMLCanvasElement ? from.height : from.videoHeight;
+  if (!w || !h) return;
+  const small = document.createElement("canvas"), scale = Math.min(1, 1000 / Math.max(w, h));
+  small.width = Math.round(w * scale);
+  small.height = Math.round(h * scale);
+  try { small.getContext("2d")?.drawImage(from, 0, 0, small.width, small.height); return small.toDataURL("image/jpeg", .6); } catch { return; }
+}
+function showFrame(src: string): void {
+  const img = new Image();
+  img.onload = () => {
+    if (hasActiveFrame() || !holdCanvas.hidden) return;
+    holdCanvas.width = img.width;
+    holdCanvas.height = img.height;
+    holdCanvas.getContext("2d")?.drawImage(img, 0, 0);
+    holdCanvas.hidden = false;
+    armHold();
+    render(latestSnap);
+    document.dispatchEvent(new Event("preview"));
+  };
+  img.src = src;
+}
 
 // 转屏时画面区跟着变（横屏底栏挪到右边），电脑画面要重新算放多大
 new ResizeObserver(() => stage.layout()).observe(stageEl);
@@ -770,6 +844,12 @@ export function start(){
   mountScene();
   applyStaticLabels();
   if(client instanceof DemoClient)client.translate(prefs.lang==="en"||prefs.lang==="zh"?prefs.lang:staticDemoLang);
+  // 地址里带着新口令就是要连别的，旧内容不拿出来
+  if (client instanceof RemoteClient && !scanned && client.known) {
+    last = kept(client.snapshot().usingDevice);
+    if (last) client.restore(last.snap);
+    if (last?.frame) showFrame(last.frame);
+  }
   latestSnap=client.snapshot();
   applyMode();
   far?.onLook(next=>{look=next;render(client.snapshot())});

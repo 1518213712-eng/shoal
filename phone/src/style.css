@@ -195,15 +195,7 @@ button { appearance: none; margin: 0; padding: 0; border: 0; border-radius: 0; b
 .big-btn { display: block; width: 100%; min-height: 54px; padding: 0 18px; border-radius: 16px; background: var(--w-accent); color: var(--w-on); font-size: 1.0625rem; font-weight: 600; text-align: center; transition: opacity .16s; }
 .big-btn[data-down]:not(:disabled) { opacity: .72; filter: brightness(.88); transition-duration: 0s; }
 .big-btn:disabled { background: var(--fill); color: var(--faint); }
-.status-inner > .big-btn, #home-form { margin-top: 22px; }
-.rescan-steps { margin-top: 18px; counter-reset: n; }
-.rescan-steps li { display: flex; align-items: baseline; gap: 12px; padding: 11px 0; border-top: 1px solid var(--line); font-size: 1.0rem; counter-increment: n; }
-.rescan-steps li::before { content: counter(n); flex: none; color: var(--w-accent); font-weight: 700; font-variant-numeric: tabular-nums; }
-#home-form { display: grid; gap: 10px; }
-#home-code { width: 100%; min-height: 54px; padding: 0 16px; border: 0; border-radius: 16px; background: var(--w-panel); box-shadow: inset 0 0 0 1px var(--line); color: var(--ink); font: 1.0rem var(--mono); -webkit-user-select: text; user-select: text; }
-#home-code::placeholder { color: var(--faint); font-family: system-ui, sans-serif; }
-#home-code:focus { box-shadow: inset 0 0 0 2px var(--w-accent); }
-#home-error { margin: 0; font-size: 0.875rem; color: var(--ink); }
+.status-inner > .big-btn { margin-top: 22px; }
 
 /* 菜单和「放到主屏幕」 */
 .pop-layer { position: absolute; inset: 0; z-index: 50; }
@@ -214,7 +206,7 @@ button { appearance: none; margin: 0; padding: 0; border: 0; border-radius: 0; b
 .pop-layer[data-open="true"] .pop-panel { opacity: 1; transform: none; transition: opacity .16s, transform .3s var(--ease); }
 .menu { left: calc(10px + var(--left)); top: calc(var(--top) + 48px); width: min(300px, calc(100% - 20px)); max-height: calc(var(--app-h, 100vh) - var(--top) - 60px); transform: translateY(-8px); transform-origin: 40px 0; }
 #app[data-side="false"] .menu-head { display: none; }
-#app[data-side="false"] .menu-group:first-of-type, #display-picker[hidden] + .menu-group { border-top: 0; }
+#mac-menu .menu-group:not(.menu-group:not([hidden]) ~ .menu-group) { border-top: 0; }
 .menu-head { display: flex; align-items: baseline; gap: 10px; padding: 14px 16px 12px; }
 .menu-head b { font-weight: 600; min-width: 0; overflow-wrap: break-word; overflow-wrap: anywhere; }
 .menu-head span { flex: none; margin-left: auto; font-size: 0.8125rem; color: var(--faint); font-variant-numeric: tabular-nums; }
@@ -232,7 +224,7 @@ button { appearance: none; margin: 0; padding: 0; border: 0; border-radius: 0; b
 .text-btn { flex: none; min-width: 48px; min-height: 48px; padding: 0 4px; font-size: 0.9375rem; font-weight: 500; color: var(--w-accent); text-align: right; }
 .text-btn[data-down] { opacity: .5; }
 #home-steps { counter-reset: n; margin-bottom: 12px; }
-#home-steps li:not(:first-child) { padding: 12px 2px; border-bottom: 1px solid var(--line); }
+#home-steps li { padding: 12px 2px; border-bottom: 1px solid var(--line); }
 #home-note { color: var(--soft); font-size: 0.875rem; }
 
 /* 进度面板：位置由 sheet.ts 写在 transform 上 */
@@ -547,13 +539,6 @@ button:active {opacity:.68}
 button:disabled {opacity:.6}
 button.machine:disabled {opacity:1}
 .choice[aria-pressed=true]::after {content:"✓";margin-left:auto;color:var(--w-accent)}
-[data-name=window][aria-pressed=true] {border-radius:18px;background:var(--down)}
-.windows {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 10px;margin-top:14px}
-.windowCard {display:grid;gap:4px;align-content:start}
-.thumb {height:108px;border-radius:15px;display:grid;place-items:center;overflow:hidden;position:relative;background:var(--fill)}
-.thumb img {width:100%;height:108px;object-fit:contain}
-.thumb small {position:absolute;bottom:6px;left:6px;background:var(--w-accent);color:var(--w-on);border-radius:12px;padding:3px 9px}
-[aria-current=true]>.thumb {box-shadow:0 0 0 2px var(--w-accent)}
 .panel-content>img,progress {width:100%;accent-color:var(--w-accent)}
 .clipText {margin-top:20px;width:100%;background:var(--fill);padding:14px;border:0;border-radius:14px;color:var(--ink);font:inherit}
 .panel-content>.primary {margin:12px 0}
@@ -567,8 +552,6 @@ button.machine:disabled {opacity:1}
  #app[data-demo] .attachments {max-height:44px}
  #app[data-demo] .config {min-height:44px}
 }
-.panel-head .fit {width:auto;margin-left:auto;border:none;font-size:.875rem;padding:0 4px}
-.panel-head .fit .toggle {margin-left:2px}
 .panel-content>b+.line {margin-block:12px}
 .panel-content>.line:has(.action)+.line {margin-bottom:6px}
 #pocket-layer {max-height:calc(var(--panel-height,100%) - var(--top) - 20px);bottom:var(--panel-offset,0px)}

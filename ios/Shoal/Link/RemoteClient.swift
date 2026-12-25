@@ -1,9 +1,14 @@
-// 连电脑的全过程：握手、等允许、画面走哪条路、断了怎么接回来。规则和 phone/src/client.ts 一样，
-// 多出来的是手机应用才做得到的：睡过头直接重连、换网络马上探一下、应用被系统收走以后还能接着用。
+// 连电脑的全过程：配对、握手、等允许、画面走哪条路、断了怎么接回来。规则和 phone/src/client.ts 一样，
+// 多出来的是手机应用才做得到的：换网络马上探一下、放到后台也连着等提醒、应用被系统收走以后还能接着用。
 import Foundation
 
 enum Phase: String {
-    case idle, connecting, wait, live, reconnecting, away, forgotten, denied, used, expired, busy, closed, badSecret, moved
+    case idle, pair, connecting, wait, live, reconnecting, away, denied, used, expired, busy, closed, badSecret, moved
+}
+/** 屏幕上那 6 位数字。off 电脑没开门，busy 在等的太多，net 连不上；都会自己再试。 */
+struct PairView: Equatable {
+    enum Why { case off, busy, net }
+    var code: String?, matched = false, why: Why?
 }
 
 struct Snapshot {
@@ -13,6 +18,16 @@ struct Snapshot {
     var phase: Phase = .idle
     var origin = ""
     var usingDevice = false
+    var pair = PairView()
+    /** 电脑刚说不认这台手机了，正在重新配对。 */
+    var forgotten = false
+    /** 连上过，或者是记住的电脑：断了不换页，在后面自己接。 */
+    var held = false
+    /** 超过三秒还没接上，该说一声了。 */
+    var slow = false
+    /** 好几次一听就挂断，电脑多半不认这次的口令了。 */
+    var stale = false
+    var macScreen = MacScreen()
     /** 连着好几次没连上：光说「正在重连」不够。 */
     var localDenied = false
     var stuck = false
@@ -47,6 +62,12 @@ struct Snapshot {
         var track: (AnyObject?) -> Void = { _ in }
         var jpeg: ([UInt8], @escaping () -> Void) -> Void = { $1() }
         var cursor: (Double, Double) -> Void = { _, _ in }
+        /** 在后台等到的一条提醒。 */
+        var note: (DeskCall) -> Void = { _ in }
+        /** 电脑的剪贴板换了一份。 */
+        var clip: (Clip) -> Void = { _ in }
+        /** 接上了，人正看着：该对的东西对一遍。 */
+        var ready: () -> Void = {}
     }
     /** 这一次拿什么去连。 */
     private struct Target { let origin: String; var psk: [UInt8]; var device: DeviceKey?; var token: String? }
@@ -56,11 +77,17 @@ struct Snapshot {
     static let pingEvery = 3000.0
     /** 电脑等人点「允许」最多 60 秒，这期间什么都不回，不能当断线。 */
     static let allowWait = 65_000.0
-    /** 后台待了这么久，电脑多半已经把旧连接收了（它 15 秒问一次、两次没人应就断）：不探了，直接重连。 */
-    static let staleAfter = 20_000.0
+    /** 断线多久才说「正在接上」。多数一两秒就好，说早了反而晃眼。 */
+    static let slowAfter = 3000.0
+    /** 切走这么久以后，配对那条连接多半已经死了，码不能再信。 */
+    static let pairAway = 30_000.0
+    /** 在后台等提醒时断了，隔多久再接。 */
+    static let ladder = [2000.0, 5000, 15_000, 60_000]
+    /** 在后台多久看一眼连接还在不在。电脑那头每分钟也会问一次。 */
+    static let watchEvery = 120_000.0
     static let rejectsAfterLive = 4, stuckAfter = 5
 
-    let transfer = Transfer(), wake = Wake()
+    let shelf: Shelf, wake = Wake()
     var hooks = Hooks()
     private(set) var snap = Snapshot()
     private let vault: Vault, clock: Clock
@@ -85,15 +112,40 @@ struct Snapshot {
     private var backoff = firstRetry
     private(set) var sleeping = false
     private var sleptAt = 0.0
+    /** 开着「有事弹提醒」：每次接上都告诉电脑，提醒往这儿送。 */
+    var notifying = false { didSet { if notifying, !oldValue { enlist() } } }
+    /** 放到后台也连着。 */
+    private var tell = false, rung = 0
+    private var slowTimer: Ticket?, watchTimer: Ticket?
+    /** 正在用配对码连的地址；以前记住过的那台是 replacing，配好了把旧的换掉。 */
+    private var pairing: String?, replacing: Mac?
+    /** 钥匙是刚配出来的，电脑还没回 ok：这时断了只能重新配。 */
+    private var fresh = false
+    /** 局域网里的地址说不认这台手机。换了别人的电脑也会这么说，别处都连不上才信。 */
+    private var refused: String?
     private var sentAnswers = Set<String>()
     private var watching: String?
 
     init(vault: Vault, clock: Clock, dial: @escaping (String) -> Wire, makePeer: @escaping ([IceServer]) -> Peer?) {
         desk = DeskLink(clock:clock, cache:vault.cache)
+        shelf = Shelf(desk)
         pointer = PointerSession(clock)
         self.vault = vault; self.clock = clock; self.dial = dial; self.makePeer = makePeer
         desk.send = { [weak self] data in self?.write(Array(data)) ?? false }
         desk.changed = { [weak self] in self?.refreshDesk() }
+        desk.side = { [weak self] in self?.aside($0) }
+    }
+    private func aside(_ p: SidePush) {
+        switch p.t {
+        case .mac: set { $0.macScreen = MacScreen(dark: p.dark == true, locked: p.locked == true, lost: p.picture == "lost") }
+        case .tray: if let item = p.item { shelf.arrived(item) }
+        case .trayGone: if let id = p.id { shelf.gone(id) }
+        case .clip: if let clip = p.clip { hooks.clip(clip) }
+        case .note:
+            if let id = p.id, let title = p.title { hooks.note(DeskCall(id: id, kind: p.kind ?? "", title: title, body: p.body ?? "", talk: p.talk)) }
+            // 在后台重新接上的没打开桌面：有事了才问一次，小组件上的数跟着对上
+            if sleeping, !desk.opened { desk.open(language) }
+        }
     }
 
     private func refreshDesk() {
@@ -114,16 +166,6 @@ struct Snapshot {
             }
         }
     }
-    func lockCache() {
-        desk.clear(locked:true)
-        set { $0.talks = []; $0.detail = nil }
-    }
-    func unlockCache() {
-        guard let target else { return }
-        desk.restore(target.origin,target.psk)
-        refreshDesk()
-        if connected && snap.phase == .live { desk.start(snap.can,language:language) }
-    }
 
     // MARK: 从哪儿开始
 
@@ -132,27 +174,33 @@ struct Snapshot {
         let secret = B64.encode(link.secret), old = vault.session
         let token = old?.origin == link.origin && old?.secret == secret ? old?.token : nil
         vault.session = Session(origin: link.origin, secret: secret, token: token, at: Date())
-        begin(Target(origin: link.origin, psk: link.secret, device: nil, token: token))
+        begin(Target(origin: link.origin, psk: link.secret, device: nil, token: token), held: false)
     }
     func connect(_ mac: Mac) {
         guard vault.mac(mac.origin)?.device == mac.device, let psk = mac.device.secret else { return }
-        begin(Target(origin: mac.origin, psk: psk, device: mac.device, token: nil))
+        begin(Target(origin: mac.origin, psk: psk, device: mac.device, token: nil), held: true)
     }
-    /** 上次扫码连着时应用被系统收走了。电脑只等十分钟。 */
+    /** 上次连着时应用被系统收走，或者被人划掉了：接着上次那台。 */
     func resume(now: Date = Date()) -> Bool {
-        guard let s = vault.session, s.token != nil, let psk = B64.decode(s.secret), psk.count == 16 else { return false }
-        guard now.timeIntervalSince(s.at) < Session.lasts else { vault.session = nil; return false }
-        begin(Target(origin: s.origin, psk: psk, device: nil, token: s.token))
+        if let s = vault.session, s.token != nil, let psk = s.psk {
+            if now.timeIntervalSince(s.at) < Session.lasts {
+                begin(Target(origin: s.origin, psk: psk, device: nil, token: s.token), held: true, mac: s.mac, can: s.can)
+                return true
+            }
+            vault.session = nil
+        }
+        guard let mac = vault.last.flatMap(vault.mac), mac.device.secret != nil else { return false }
+        connect(mac)
         return true
     }
     /** 结束以后再来一次：有记住的钥匙就用它。 */
     func restart() {
-        if let mac = vault.mac(snap.origin) { connect(mac) } else if var t = target { t.token = nil; begin(t) }
+        if let mac = vault.mac(snap.origin) { connect(mac) } else if !snap.origin.isEmpty { pair(snap.origin) }
     }
-    private func begin(_ t: Target) {
-        transfer.reset(); desk.owner = UUID()
-        clearTimers(); closePeer(); closeWire()
-        looking = true
+    private func begin(_ t: Target, held: Bool, mac: String? = nil, can: [String]? = nil) {
+        if snap.origin != t.origin { shelf.reset(); desk.owner = UUID() }
+        clearTimers(); closePeer(); closeWire(); settled()
+        pairing = nil; replacing = nil; fresh = false; refused = nil
         target = t
         stopped = false; sleeping = false
         handshaked = false; everHandshaked = false
@@ -160,17 +208,114 @@ struct Snapshot {
         backoff = Self.firstRetry
         watching = nil
         sentAnswers = []
-        let quality = preferredQuality
-        snap = Snapshot(origin: t.origin, usingDevice: t.device != nil, water: vault.mac(t.origin)?.water, mac: vault.mac(t.origin)?.name ?? "", quality: quality)
+        let saved = vault.mac(t.origin), kept = Set((can ?? saved?.capabilities ?? []).compactMap(Capability.init(rawValue:)))
+        snap = Snapshot(can: held ? kept : [], phase: held ? .reconnecting : .connecting, origin: t.origin, usingDevice: t.device != nil, held: held,
+                        water: saved?.water, mac: mac ?? saved?.name ?? "", quality: preferredQuality)
         desk.restore(t.origin,t.psk)
-        if desk.recent.desk != nil { refreshDesk() }
+        if desk.recent.desk != nil { refreshDesk() } else { hooks.state(snap) }
+        if held { doubt() }
         open()
     }
 
     func reconnectNow() {
-        guard !stopped, target != nil else { return }
+        if pairing != nil { return askCode() }
+        guard target != nil, !stopped || snap.phase == .moved else { return }
+        stopped = false
+        if [.moved, .live].contains(snap.phase) { set { $0.phase = .reconnecting; $0.link = nil; $0.rtt = nil } }
+        if snap.held { doubt() }
         backoff = Self.firstRetry
         open()
+    }
+
+    // MARK: 配对码
+
+    /** 手里没有能用的钥匙：在这个地址上要一个配对码。人在电脑上输对了，就接着往下握手。 */
+    func pair(_ origin: String, forgotten: Bool = false, replacing old: Mac? = nil) {
+        if snap.origin != origin, old == nil { shelf.reset(); desk.owner = UUID() }
+        clearTimers(); closePeer(); closeWire(); settled()
+        desk.clear()
+        target = nil; vault.session = nil
+        stopped = false; everHandshaked = false
+        rejects = 0; misses = 0
+        backoff = Self.firstRetry
+        watching = nil
+        replacing = old
+        refused = nil
+        hooks.track(nil)
+        // 重试时留着上一次的原因，免得每几秒闪一下
+        let why = pairing == origin ? snap.pair.why : nil, saved = old ?? vault.mac(origin)
+        pairing = origin
+        snap = Snapshot(phase: .pair, origin: origin, pair: PairView(why: why), forgotten: forgotten, water: saved?.water, mac: saved?.name ?? "", quality: preferredQuality)
+        hooks.state(snap)
+        askCode()
+    }
+    /** 换一个码。 */
+    func askCode() {
+        guard let origin = pairing else { return }
+        clearTimers(); closePeer(); closeWire()
+        handshaked = false; fresh = false; channel = nil; stopped = false
+        set { $0.phase = .pair; $0.pair = PairView(why: $0.pair.why) }
+        guard !sleeping else { return }
+        let wire = dial(origin), mine = PairCode.Half()
+        var key: [UInt8]?
+        self.wire = wire
+        address = origin
+        deadline = clock.after(10_000) { [weak self, weak wire] in
+            guard let self, let wire, self.wire === wire else { return }
+            self.codeAgain(.net)
+        }
+        wire.onOpen = { [weak wire] in wire?.send(String(decoding: encode(["pair": 1, "c": PairCode.commit(mine)]), as: UTF8.self)) }
+        let said = { [weak self, weak wire] (data: Data) in
+            guard let self, let wire, self.wire === wire else { return }
+            guard let m = try? JSONDecoder().decode(PairCode.Down.self, from: data), m.pair == 1 else { return self.codeAgain(.net) }
+            if let no = m.no { return self.codeAgain(no == .off ? .off : no == .busy ? .busy : nil) }
+            if m.ok == true {
+                guard let key else { return self.codeAgain(.net) }
+                self.deadline?.cancel(); self.retryTimer?.cancel()
+                self.fresh = true
+                self.set { $0.pair.matched = true }
+                let t = Target(origin: origin, psk: key, device: nil, token: nil)
+                self.target = t
+                self.arm(wire, 10_000)
+                return self.shake(wire, t)
+            }
+            guard key == nil, let theirs = m.half, let made = PairCode.settle(.phone, mine, e: theirs.e, n: theirs.n) else { return self.codeAgain(.net) }
+            key = made.key
+            wire.send(String(decoding: encode(["pair": 1, "e": B64.encode(mine.e.publicKey), "n": B64.encode(mine.n)]), as: UTF8.self))
+            self.backoff = Self.firstRetry
+            self.deadline?.cancel()
+            self.set { $0.pair = PairView(code: made.code) }
+            self.retryTimer = self.clock.after(PairCode.lasts) { [weak self] in self?.askCode() }
+        }
+        wire.onText = { said(Data($0.utf8)) }
+        wire.onData = { said(Data($0)) }
+        wire.onClose = { [weak self, weak wire] in
+            guard let self, let wire, self.wire === wire else { return }
+            self.codeAgain(key == nil ? .net : nil)
+        }
+        wire.open()
+    }
+    /** 这个码作废了，或者没取到：过一会儿自己再来。电脑一分钟只收十次，不能连着要。 */
+    private func codeAgain(_ why: PairView.Why?) {
+        clearTimers(); closeWire()
+        set { $0.pair = PairView(why: why) }
+        let wait = why == .off || why == .busy ? 6000 : max(1000, backoff)
+        backoff = min(Self.maxRetry, backoff * 2)
+        retryTimer = clock.after(wait) { [weak self] in self?.askCode() }
+    }
+
+    // MARK: 说不说「正在接上」
+
+    private func doubt() {
+        guard slowTimer == nil, !snap.slow, !sleeping else { return }
+        slowTimer = clock.after(Self.slowAfter) { [weak self] in
+            self?.slowTimer = nil
+            self?.set { $0.slow = true }
+        }
+    }
+    private func settled() {
+        slowTimer?.cancel(); slowTimer = nil
+        if snap.slow || snap.stale { set { $0.slow = false; $0.stale = false } }
     }
     @discardableResult func forget(_ origin: String) -> Bool {
         if target?.origin == origin || snap.origin == origin { disconnect() }
@@ -179,11 +324,13 @@ struct Snapshot {
 
     /** 只是这次不看了。记住的钥匙留着。 */
     func disconnect() {
-        transfer.reset(); desk.owner = UUID()
+        shelf.reset(); desk.owner = UUID()
         stopped = true
+        pairing = nil; replacing = nil; fresh = false; refused = nil
         send(.bye)
-        clearTimers(); closePeer(); closeWire()
+        clearTimers(); closePeer(); closeWire(); settled()
         vault.session = nil
+        vault.last = nil
         desk.clear()
         target = nil; watching = nil; sentAnswers = []; ice = []
         hooks.track(nil)
@@ -260,13 +407,23 @@ struct Snapshot {
         send(.answer(id: id, ok: ok, picks: picks))
         set { s in s.asks.removeAll { $0.id == id } }
     }
-    private var looking = true
+    /** 人在不在看画面。没在看就不让电脑点亮屏幕。 */
+    private var looking = false
+    private var tuned = false
+    private var watched: Bool { looking || !snap.can.contains(.desk) }
     func eyes(_ on: Bool) {
-        guard snap.can.contains(.desk), snap.phase == .live else { return }
         looking = on
+        guard snap.can.contains(.desk), snap.phase == .live, !sleeping else { return }
         if on { lastPicture = clock.now; armRelay() }
         else { relayTimer?.cancel() }
+        if on { tune() }
         send(.eyes(on))
+    }
+    /** 画质是这部手机上选的，电脑新开一次采集不知道。从对话页起步的，等真看画面时再说。 */
+    private func tune() {
+        guard !tuned else { return }
+        tuned = true
+        if snap.quality != .sharp { send(.look(display: nil, quality: snap.quality)) }
     }
 
     func watch(_ talk: String?) {
@@ -282,38 +439,77 @@ struct Snapshot {
     // MARK: 后台、前台、换网络
 
     /** 看不见了：让电脑先别截屏，连接和口令留着。 */
-    func background() {
+    func background(tell: Bool = false) {
         guard !sleeping else { return }
         sleeping = true
+        self.tell = tell; rung = 0
         sleptAt = clock.now
+        settled()
+        // 人多半是去电脑前输码了：这条连接留着
+        if pairing != nil && !fresh { return }
         clearTimers()
         if var s = vault.session, !stopped { s.at = Date(); vault.session = s }
         if connected, snap.phase == .live {
             set { $0.asks = [] }
-            send(.rest)
+            send(.rest(tell: tell))
             closePeer()
             hooks.rest()
-        } else if !handshaked { closeWire() }
+            if tell { keepWatch() }
+        } else if !handshaked, !fresh {
+            closeWire()
+            if vigilant { scheduleRetry() }
+        }
+    }
+    /** 在后台也自己接回去。 */
+    private var vigilant: Bool { sleeping && tell && target?.device != nil && !stopped }
+    /** 后台那条连接断了没人告诉我们：隔一阵问一声。 */
+    private func keepWatch() {
+        watchTimer?.cancel()
+        watchTimer = clock.after(Self.watchEvery) { [weak self] in self?.checkWatch() }
+    }
+    private func checkWatch() {
+        guard vigilant, connected, let wire else { return }
+        wire.probe { [weak self, weak wire] alive in
+            guard let self, let wire, self.wire === wire, self.vigilant else { return }
+            if alive { self.keepWatch() } else { self.lost(retryAt: nil) }
+        }
+    }
+    private func enlist() {
+        guard notifying, target?.device != nil, desk.can.contains(.notify) else { return }
+        desk.request(Methods.app, Empty()) { _ in }
     }
     func foreground() {
         guard sleeping else { return }
         sleeping = false
+        watchTimer?.cancel()
+        if pairing != nil && !fresh {
+            guard let wire, wire.isOpen else { return askCode() }
+            // 电脑上可能刚输对，那句 ok 正在路上，等一下再换
+            if clock.now - sleptAt > Self.pairAway {
+                clock.after(800) { [weak self, weak wire] in
+                    guard let self, let wire, self.wire === wire, self.pairing != nil, !self.fresh else { return }
+                    self.askCode()
+                }.keep()
+            }
+            return
+        }
+        // 在别处打开过，现在人回到这一台了
+        if snap.phase == .moved, target != nil { return reconnectNow() }
         guard !stopped, target != nil else { return }
+        if snap.held { doubt() }
         guard connected, let wire else {
-            // 正看着的时候断的：画面垫着，按「断了在重连」走，不退回连接页
-            if snap.phase == .live { hooks.swap(); return lost(retryAt: 0) }
+            hooks.swap()
             return reconnectNow()
         }
         switch snap.phase {
         case .live:
-            // 睡过头了，那头多半已经断了：不花时间探，直接接
-            if clock.now - sleptAt > Self.staleAfter { hooks.swap(); return lost(retryAt: 0) }
+            // 套接字还活着就直接用；死了，这一句等不到回音，悄悄重连
             resetCapture()
-            if desk.can.isEmpty && !snap.can.isEmpty { desk.start(snap.can,language:language) }
             startPing()
-            armRelay()
             send(.look(display: nil, quality: snap.quality))
-            if !looking { eyes(false) }
+            if watched { armRelay() } else { eyes(false) }
+            desk.start(snap.can,language:language)
+            hooks.ready()
             arm(wire, quick)
         case .wait: probeWait(wire)
         default: send(.ping(wall)); arm(wire, quick)
@@ -321,7 +517,14 @@ struct Snapshot {
     }
     /** 换了网络（Wi‑Fi 切蜂窝、出了电梯）。旧连接看着还开着，其实多半不通了，马上问一声。 */
     func networkChanged() {
-        guard !sleeping, !stopped, target != nil else { return }
+        if vigilant {
+            if connected { return checkWatch() }
+            if wire == nil { rung = 0; scheduleRetry() }
+            return
+        }
+        guard !sleeping else { return }
+        if pairing != nil && !fresh { if wire == nil { askCode() }; return }
+        guard !stopped, target != nil else { return }
         guard connected, let wire else {
             // 正在握手的不打断；正在等着重试的马上试
             if self.wire == nil, snap.phase == .reconnecting || snap.phase == .away || snap.phase == .connecting { reconnectNow() }
@@ -360,7 +563,7 @@ struct Snapshot {
     }
 
     private func nextAddress() {
-        guard !stopped, !sleeping, let mac = vault.mac(snap.origin), mac.device == target?.device else { return }
+        guard !stopped, !sleeping || vigilant, let mac = vault.mac(snap.origin), mac.device == target?.device else { return }
         if !searched, let id = mac.near {
             searched = true
             if snap.phase == .idle { set { $0.phase = .connecting } }
@@ -374,28 +577,37 @@ struct Snapshot {
             }
         } else if mac.origin.hasPrefix("https://"), address != mac.origin {
             open(mac.origin)
+        } else if let refused, !mac.origin.hasPrefix("https://") {
+            // 能连上的地址都说不认：直接给配对码。钥匙先留着，配好了再换掉
+            pair(refused, forgotten: true, replacing: mac)
         } else { scheduleRetry() }
     }
 
     private func open(_ endpoint: String) {
-        guard !stopped, !sleeping, let t = target else { return }
+        guard !stopped, !sleeping || vigilant, let t = target else { return }
         if let device = t.device, !snap.unsaved, vault.mac(t.origin)?.device != device { return disconnect() }
         clearTimers(); closeWire(); closePeer()
         handshaked = false; channel = nil
         relayAsked = false; jpegSeq = 0
-        if snap.phase != .reconnecting, snap.phase != .away { set { $0.phase = .connecting; $0.link = nil; $0.rtt = nil } }
+        if ![.reconnecting, .away, .busy].contains(snap.phase) { set { $0.phase = .connecting; $0.link = nil; $0.rtt = nil } }
 
         address = endpoint
-        let wire = dial(endpoint), mine = Ephemeral()
+        let wire = dial(endpoint)
         self.wire = wire
-        var sentHello = false
         arm(wire, t.device != nil && endpoint.hasPrefix("http://") ? 3200 : 10_000)
-        wire.onOpen = { [weak self, weak wire] in
+        shake(wire, t)
+        wire.open()
+    }
+    /** 平常的握手。刚配好对的走同一条已经开着的连接，别的等它打开。 */
+    private func shake(_ wire: Wire, _ t: Target) {
+        let mine = Ephemeral()
+        var sentHello = false
+        let greet = { [weak self, weak wire] in
             guard let self, let wire, self.wire === wire else { return }
             var body: JSON = ["name": "iPhone","kind":"app"]
             if t.device == nil, let token = t.token { body["token"] = token }
             // 这台电脑以前记住过这部手机：报上旧的设备号，再用旧钥匙证明真是自己的，电脑好把旧那条换掉
-            let old = t.device == nil ? self.vault.mac(t.origin)?.device : nil
+            let old = t.device == nil ? (self.replacing ?? self.vault.mac(t.origin))?.device : nil
             if let old { body["was"] = old.id }
             var frame = Self.json(Hello.seal(t.psk, .phone, mine, json: encode(body)))
             if let d = t.device { frame["d"] = d.id }
@@ -403,6 +615,7 @@ struct Snapshot {
             sentHello = true
             wire.send(String(decoding: encode(frame), as: UTF8.self))
         }
+        wire.onOpen = greet
         wire.onText = { [weak self, weak wire] text in
             guard let self, let wire, self.wire === wire, !self.handshaked else { return }
             self.helloBack(t, mine, Array(text.utf8))
@@ -421,7 +634,7 @@ struct Snapshot {
             self.closeWire()
             self.dropped(t, sentHello)
         }
-        wire.open()
+        if wire.isOpen { greet() }
     }
     private static func json(_ h: Hello) -> JSON { ["v": h.v, "e": h.e, "n": h.n, "b": h.b] }
 
@@ -430,73 +643,93 @@ struct Snapshot {
         clearTimers(); closePeer()
         hooks.track(nil)
         if stopped { return }
-        if snap.away != nil { return finish(.away) }
+        // 电脑还没认下就断了，这把钥匙只有这条连接认
+        if fresh { return pairAgain() }
+        if snap.away != nil, !snap.held { return finish(.away) }
         // 切到后台那一下断的不算没连上，回来会重连
-        if sleeping { return }
+        if sleeping, !vigilant { return }
+        if snap.held { doubt() }
         if !handshaked { misses += 1 }
         if t.device == nil, sentHello, !handshaked {
             // 刚发完 Hello 就被踢断：口令解不开。连上过的多给几次，免得换网络时误判
             rejects += 1
-            if rejects >= (everHandshaked ? Self.rejectsAfterLive : 2) { return badSecret() }
+            // 分不清是网络还是口令：页面不动，接着试，旁边给一条重新配对的路
+            if snap.held { if rejects >= Self.rejectsAfterLive, !snap.stale { set { $0.stale = true } } }
+            else if rejects >= (everHandshaked ? Self.rejectsAfterLive : 2) { return badSecret() }
         }
         // 记住的手机连不上，不判钥匙失效：电脑可能只是关着
-        set { $0.phase = t.device != nil && !self.handshaked ? .away : .reconnecting; $0.link = nil; $0.rtt = nil }
+        set { $0.phase = t.device != nil && !self.handshaked && !$0.held ? .away : .reconnecting; $0.link = nil; $0.rtt = nil }
         if t.device != nil && !handshaked { nextAddress() } else { scheduleRetry() }
     }
 
     private func helloBack(_ t: Target, _ mine: Ephemeral, _ bytes: [UInt8]) {
         struct Refused: Decodable { let no: String }
         let data = Data(bytes)
-        if address == t.origin, address.hasPrefix("https://"), t.device != nil, (try? JSONDecoder().decode(Refused.self, from: data))?.no == "forgotten" { return forgotten(t) }
+        if t.device != nil, (try? JSONDecoder().decode(Refused.self, from: data))?.no == "forgotten" {
+            if address == t.origin, address.hasPrefix("https://") { return forgotten(t) }
+            refused = address
+        }
         guard let hello = try? JSONDecoder().decode(Hello.self, from: data), let opened = hello.open(t.psk, .mac),
               let channel = Channel(.phone, psk: t.psk, mine: mine, theirs: opened.key) else {
-            if t.device == nil { return badSecret() }
+            if fresh { return pairAgain() }
+            if t.device == nil {
+                guard snap.held else { return badSecret() }
+                set { $0.stale = true }
+                return lost(retryAt: nil)
+            }
             misses += 1
             closeWire()
-            set { $0.phase = .away; $0.link = nil; $0.rtt = nil }
+            set { $0.phase = $0.held ? .reconnecting : .away; $0.link = nil; $0.rtt = nil }
             return nextAddress()
         }
         self.channel = channel
         handshaked = true; everHandshaked = true
         rejects = 0; misses = 0
         backoff = Self.firstRetry
+        refused = nil
         // 电脑收到第一帧密文才算我们真有钥匙
         struct Flags: Decodable { var can: [String]? }
         let can = try? JSONDecoder().decode(Flags.self,from:Data(opened.json))
         if can?.can?.contains("point") == true { _ = write(encode(["t":"ping","at":wall,"point":true])) }
         else { send(.ping(wall)) }
+        // 记住的手机不用等人点允许。抢在电脑回话前说清楚看不看画面，它就不会先把屏幕点亮
+        if t.device != nil, snap.can.contains(.desk) {
+            if sleeping { send(.rest(tell: tell)) } else if !looking { send(.eyes(false)) }
+        }
     }
 
     private func forgotten(_ t: Target) {
+        // 先收起来再删，不然收的时候又把内容写回去了
+        desk.clear()
         vault.forget(t.origin, only: t.device)
-        target = nil
-        finish(.forgotten)
-        set { $0.usingDevice = false }
+        pair(t.origin, forgotten: true)
+    }
+    private func pairAgain() {
+        guard let origin = pairing else { return finish(.badSecret) }
+        pair(origin, forgotten: snap.forgotten, replacing: replacing)
     }
     private func badSecret() { finish(.badSecret) }
     private func finish(_ phase: Phase) {
         stopped = true
-        clearTimers(); closePeer(); closeWire()
-        if phase == .moved || (target?.device == nil && target != nil) { vault.session = nil }
-        if phase == .forgotten { desk.clear(); vault.cache?.erase() }
-        watching = nil
+        clearTimers(); closePeer(); closeWire(); settled()
         hooks.track(nil)
-        set { $0.phase = phase; $0.link = nil; $0.rtt = nil; $0.asks = []; $0.talks = []; $0.detail = nil }
+        // 只是换到别处看了：钥匙和内容都留着，人回到这一台就接回来
+        if phase == .moved, snap.held { return set { $0.phase = phase; $0.link = nil; $0.rtt = nil; $0.asks = [] } }
+        if target?.device == nil && target != nil { vault.session = nil }
+        vault.last = nil
+        watching = nil
+        set { $0.phase = phase; $0.held = false; $0.link = nil; $0.rtt = nil; $0.asks = []; $0.talks = []; $0.detail = nil }
     }
 
     // MARK: 电脑说的话
 
-    // 窗口可能在另一台显示器。只有当前会话已知的屏幕才能切换。
-    private func acceptsFrame(_ id: String) -> Bool {
-        snap.display == id || (desk.window != nil && snap.displays.contains { $0.id == id })
-    }
     private func receive(_ bytes: [UInt8]) {
         guard let msg = MacMsg.parse(bytes) else { desk.receive(Data(bytes)); return }
         if snap.can.contains(.point) {
             switch msg {
             case let .look(display,w,h,_):
                 struct Meta: Decodable { let epoch: Int; var local: Bool? }
-                guard !sleeping, acceptsFrame(display), let meta = try? JSONDecoder().decode(Meta.self,from:Data(bytes)),
+                guard !sleeping, snap.display == display, let meta = try? JSONDecoder().decode(Meta.self,from:Data(bytes)),
                       meta.epoch > 0, meta.epoch >= pointer.epoch else { return }
                 pointer.begin(meta.epoch,local:meta.local == true,display:Display(id: display, name: "", w: w, h: h))
             case .cursor:
@@ -511,6 +744,7 @@ struct Snapshot {
     private func handle(_ m: MacMsg) {
         switch m {
         case .wait:
+            fresh = false; pairing = nil
             set { $0.phase = .wait; $0.stuck = false }
             if let wire { arm(wire, Self.allowWait) }
         case let .ok(ok): accepted(ok)
@@ -521,18 +755,23 @@ struct Snapshot {
                 resetCapture()
                 if !sleeping { armRelay() }
             }
-            let full = desk.window == nil
-            set { $0.displays = list; $0.display = display; if full, let d { $0.screen = CGSize(width: d.w, height: d.h) } }
+            set { $0.displays = list; $0.display = display; if let d { $0.screen = CGSize(width: d.w, height: d.h) } }
         case let .no(why):
+            if fresh { return pairAgain() }
             if why == .busy {
                 clearTimers(); closePeer(); closeWire()
-                return set { $0.phase = .busy; $0.link = nil; $0.rtt = nil }
+                set { $0.phase = .busy; $0.link = nil; $0.rtt = nil }
+                if snap.held { doubt() }
+                // 有人正用着那台电脑：在后台就慢慢等，不去抢
+                rung = Self.ladder.count
+                backoff = max(3000, backoff)
+                return scheduleRetry()
             }
             finish(Phase(rawValue: why.rawValue) ?? .closed)
         case let .offer(sdp): if !sleeping, !snap.frozen { offered(sdp) }
         case let .ice(c): peer?.add(c)
         case let .look(display, w, h, link):
-            guard !sleeping, acceptsFrame(display) else { return }
+            guard !sleeping, snap.display == display else { return }
             if link == .direct {
                 guard !snap.frozen, signalled else { return }
                 relayTimer?.cancel(); relayAsked = false; jpegSeq = 0
@@ -562,20 +801,24 @@ struct Snapshot {
             return nextAddress()
         }
         sentAnswers = []
+        fresh = false; pairing = nil
+        settled()
         let origin = target?.origin ?? snap.origin, water = Water.known(ok.water)
         var unsaved = false
         if target?.device == nil {
             target?.token = ok.token
-            if let psk = target?.psk { vault.session = Session(origin: origin, secret: B64.encode(psk), token: ok.token, at: Date()) }
+            if let psk = target?.psk { vault.session = Session(origin: origin, secret: B64.encode(psk), token: ok.token, at: Date(), mac: ok.mac, can: ok.can) }
         }
         if let keep = ok.keep, let key = keep.secret {
-            let old = vault.mac(origin)
+            let old = replacing ?? vault.mac(origin)
+            if let old, old.origin != origin { vault.forget(old.origin, only: old.device) }
             unsaved = !vault.remember(Mac(origin: origin, name: ok.mac, device: keep, water: water ?? old?.water, added: old?.added ?? Date(), seen: Date()))
             // 立刻换成记住的钥匙：记住的手机一断开，电脑就把那张二维码作废了，再拿它重连永远接不上
             target?.device = keep
             target?.psk = key
             target?.token = nil
             vault.session = nil
+            desk.rekey(origin, key)
         } else if target?.device != nil {
             vault.update(origin) { $0.seen = Date(); $0.name = ok.mac; if let water { $0.water = water } }
         }
@@ -588,14 +831,17 @@ struct Snapshot {
                 $0.capabilities = ok.can
             }
         }
+        replacing = nil
+        if target?.device != nil, !unsaved { vault.last = origin }
         pointer.begin()
         ice = ok.ice
-        relayAsked = false; jpegSeq = 0
+        relayAsked = false; jpegSeq = 0; tuned = false
         let active = ok.displays.first { $0.id == ok.display } ?? ok.displays.first
         set {
             $0.can = capabilities; $0.lang = ok.lang; $0.away = nil
             $0.quality = capabilities.contains(.point) ? .auto : self.preferredQuality
-            $0.phase = .live; $0.stuck = false; $0.frozen = false; $0.unsaved = unsaved
+            $0.phase = .live; $0.held = true; $0.forgotten = false; $0.pair = PairView()
+            $0.stuck = false; $0.frozen = false; $0.unsaved = unsaved
             // 断线前那几条不算数了，等电脑重新给
             $0.asks = []
             if let water { $0.water = water }
@@ -603,22 +849,31 @@ struct Snapshot {
             $0.mac = ok.mac; $0.displays = ok.displays; $0.display = ok.display; $0.link = nil
             if let active { $0.screen = CGSize(width: active.w, height: active.h) }
         }
-        if sleeping { return send(.rest) }
-        if let target, ok.keep != nil { desk.restore(origin,target.psk) }
+        if sleeping {
+            send(.rest(tell: tell))
+            rung = 0
+            desk.arm(capabilities)
+            enlist()
+            if tell { keepWatch() }
+            return
+        }
         desk.start(capabilities,language:language)
+        enlist()
         if let device = target?.device, capabilities.contains(.power) {
             desk.request(Methods.power,Empty()) { [weak self] reply in
                 if let state = try? reply.get() {
                     self?.vault.update(origin) { if $0.device == device { $0.nets = state.nets.map(\.mac) } }
+                    if let dark = state.dark { self?.set { $0.macScreen.dark = dark; $0.macScreen.locked = state.locked == true } }
                 }
             }
         }
         startPing()
-        armRelay()
-        // 画质是这部手机上选的，电脑新开一次采集不知道
-        if snap.quality != .sharp { send(.look(display: nil, quality: snap.quality)) }
+        if watched {
+            armRelay()
+            tune()
+        } else { eyes(false) }
         if let watching { send(.watch(watching)) }
-        if !looking { eyes(false) }
+        hooks.ready()
     }
 
     private func picture(_ jpeg: [UInt8], from wire: Wire) {
@@ -695,7 +950,7 @@ struct Snapshot {
         }
     }
     private func askRelay() {
-        guard snap.phase == .live, !sleeping, !relayAsked else { return }
+        guard snap.phase == .live, !sleeping, !relayAsked, watched else { return }
         relayAsked = true
         lastPicture = clock.now
         relayTimer?.cancel()
@@ -715,7 +970,7 @@ struct Snapshot {
         pingTimer?.cancel()
         guard connected, !sleeping else { return }
         if clock.now - lastMessage > 3 * Self.pingEvery { return lost(retryAt: 0) }
-        if looking, snap.screenAllowed, snap.link == .relay || relayAsked, clock.now - lastPicture > 6600 {
+        if watched, snap.screenAllowed, !snap.macScreen.dark, !snap.macScreen.lost, snap.link == .relay || relayAsked, clock.now - lastPicture > 6600 {
             // 静止桌面也会定期补一帧。连接在、图没有，只重开采集
             lastPicture = clock.now
             resetCapture()
@@ -735,15 +990,24 @@ struct Snapshot {
     }
     /** 我们这边判定断了。retryAt 是 0 就马上重连。 */
     private func lost(retryAt: Double?) {
-        guard !stopped, !sleeping else { return }
-        if snap.away != nil { return finish(.away) }
+        guard !stopped, !sleeping || vigilant else { return }
+        if fresh { return pairAgain() }
+        if snap.away != nil, !snap.held { return finish(.away) }
+        if snap.held { doubt() }
         let was = handshaked
         clearTimers(); closePeer(); closeWire()
         hooks.track(nil)
-        set { $0.phase = self.target?.device != nil && !was ? .away : .reconnecting; $0.link = nil; $0.rtt = nil }
+        set { $0.phase = self.target?.device != nil && !was && !$0.held ? .away : .reconnecting; $0.link = nil; $0.rtt = nil }
         if target?.device != nil && !was { nextAddress() } else { scheduleRetry(retryAt) }
     }
     private func scheduleRetry(_ at: Double? = nil) {
+        if vigilant {
+            // 省电：越连不上，隔得越久
+            retryTimer?.cancel()
+            retryTimer = clock.after(Self.ladder[min(rung, Self.ladder.count - 1)]) { [weak self] in self?.open() }
+            rung += 1
+            return
+        }
         guard !stopped, !sleeping else { return }
         if misses >= Self.stuckAfter, !snap.stuck { set { $0.stuck = true } }
         let delay = at ?? backoff
@@ -777,11 +1041,12 @@ struct Snapshot {
         old?.close()
     }
     private func clearTimers() {
-        for t in [relayTimer, pingTimer, retryTimer, deadline] { t?.cancel() }
-        relayTimer = nil; pingTimer = nil; retryTimer = nil; deadline = nil
+        for t in [relayTimer, pingTimer, retryTimer, deadline, watchTimer] { t?.cancel() }
+        relayTimer = nil; pingTimer = nil; retryTimer = nil; deadline = nil; watchTimer = nil
     }
     private func set(_ change: (inout Snapshot) -> Void) {
         change(&snap)
         hooks.state(snap)
     }
 }
+private extension Ticket { func keep() {} }

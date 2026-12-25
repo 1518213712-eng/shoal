@@ -4,16 +4,22 @@ import { createHash, randomBytes, type KeyObject } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import type { DeskPush } from "../../../product/desk";
 import type { NotifyCalls, Reminder } from "../../../product/extras";
-import { barkBody, webBody, type Bark, type Notice } from "./message";
+import { message, webBody, type Notice } from "./message";
 import { InvalidTarget, post, resolveTarget, target, type Packet } from "./network";
+import { t } from "../../../product/i18n";
+import { Refusal } from "../carry/files";
 import { writePrivate } from "./private";
 import { due, kinds, shouldSend, type Situation } from "./rules";
 import { encryptWeb, publicKey, signingKey, vapid, webKeys } from "./web";
 
-export type { Notice, Situation, Bark };
+export type { Notice, Situation };
 
-type Channel = ({ way: "web" } & NotifyCalls["notify.web"][0]) | ({ way: "bark" } & Bark);
+type Note = Extract<DeskPush, { t: "note" }>;
+type Web = { way: "web" } & NotifyCalls["notify.web"][0];
+/** app：App 在后台也连着，由它在手机上弹，不经过别家的服务器。 */
+type Channel = Web | { way: "app" };
 interface Device { lang?: Lang; on: Reminder[]; channel?: Channel }
 interface Options {
   dir: string;
@@ -22,27 +28,37 @@ interface Options {
   /** 只给出已记住的设备号，不需要设备钥匙。 */
   devices: () => readonly string[];
   current: (event: Notice) => Situation;
+  /** 给在后台连着的那台 App。真写出去才是 true。 */
+  note: (device: string, note: Note) => Promise<boolean>;
   now?: () => number;
+  /** 试一条隔多久发。 */
+  delay?: number;
 }
 const defaults = (): Device => ({ on: ["ask", "done", "cut"] });
+/** 旧版登记过别家推送应用的，连同它的密钥一起丢掉，人选过的种类留着。 */
+function deviceOf(v: unknown): Device {
+  const d = v as Partial<Device> | null, on = Array.isArray(d?.on) ? kinds.filter(k => d.on!.includes(k)) : defaults().on;
+  const ch = d?.channel;
+  let kept: Channel | undefined;
+  if (ch?.way === "app") kept = { way: "app" };
+  if (ch?.way === "web") try { kept = channel(ch); } catch { /* 坏了的订阅，等网页自己再登记 */ }
+  return { on, ...(d?.lang === "zh" || d?.lang === "en" ? { lang: d.lang } : {}), ...(kept ? { channel: kept } : {}) };
+}
+/** 坏了就当没登记过：手机下次连上会自己再登记，后台不能因为它起不来。 */
+function read(text: string): { devices: [string, unknown][]; seen: [string, number][] } {
+  try {
+    const { devices, seen } = JSON.parse(text);
+    const pairs = (v: unknown) => Array.isArray(v) ? v.filter(x => Array.isArray(x) && typeof x[0] === "string") : [];
+    return { devices: pairs(devices), seen: pairs(seen).filter(x => Number.isSafeInteger(x[1])) };
+  } catch { return { devices: [], seen: [] }; }
+}
+const TEST = 10_000;
 const validId = (s: string) => typeof s === "string" && /^[\w.:-]{1,160}$/.test(s);
 
-function channel(method: "notify.web" | "notify.bark", input: unknown): Channel {
-  if (method === "notify.web") {
-    const { endpoint, p256dh, auth } = input as NotifyCalls["notify.web"][0];
-    if (typeof p256dh !== "string" || typeof auth !== "string" || p256dh.length !== 87 || auth.length !== 22) throw new InvalidTarget();
-    webKeys({ p256dh, auth });
-    return { way: "web", endpoint, p256dh, auth };
-  }
-  const { server, key, encryptionKey } = input as Bark;
-  if (typeof key !== "string" || !/^[\w-]{1,256}$/.test(key) ||
-      (server !== undefined && typeof server !== "string") ||
-      (encryptionKey !== undefined && (typeof encryptionKey !== "string" || !/^[\x20-\x7e]{16}$/.test(encryptionKey)))) throw new InvalidTarget();
-  return { way: "bark", server, key, encryptionKey };
-}
-
-function endpoint(ch: Channel) {
-  return ch.way === "web" ? target(ch.endpoint, "web") : target(ch.server ?? "https://api.day.app", "bark");
+function channel({ endpoint, p256dh, auth }: NotifyCalls["notify.web"][0]): Web {
+  if (typeof p256dh !== "string" || typeof auth !== "string" || p256dh.length !== 87 || auth.length !== 22) throw new InvalidTarget();
+  webKeys({ p256dh, auth });
+  return { way: "web", endpoint, p256dh, auth };
 }
 
 function retryDelay(after: string | undefined, now: number, attempt: number) {
@@ -62,6 +78,9 @@ export class Notify {
   private readonly jobs = new Map<AbortController, string>();
   private readonly revisions = new Map<string, symbol>();
   private readonly tokens = new Map<string, { value: string; at: number }>();
+  /** App 没连着时攒下的，等它在后台连上再给。只在内存里：重启以后，还等着点头的会重新报一次。 */
+  private readonly held = new Map<string, { note: Note; expires: number; event?: Notice; sending?: true }[]>();
+  private readonly tests = new Map<string, NodeJS.Timeout>();
   private key?: KeyObject;
   private closed = false;
 
@@ -70,16 +89,15 @@ export class Notify {
     this.file = join(options.dir, "notify.json");
     if (!["mailto:", "https:"].includes(new URL(options.subject).protocol)) throw Error("invalid VAPID contact");
     if (!existsSync(this.file)) return;
-    const raw: { devices: [string, Device][]; seen: [string, number][] } = JSON.parse(readFileSync(this.file, "utf8"));
+    const old = readFileSync(this.file, "utf8"), raw = read(old);
     const ids = new Set(options.devices());
-    for (const [id, device] of raw.devices) if (ids.has(id)) this.saved.set(id, device);
+    for (const [id, device] of raw.devices) if (ids.has(id)) this.saved.set(id, deviceOf(device));
     for (const [hash, expires] of raw.seen) if (expires > this.now()) this.seen.set(hash, expires);
-    if (this.saved.size !== raw.devices.length || this.seen.size !== raw.seen.length) this.save();
+    if (this.text() !== old) this.save();
   }
 
-  private save() {
-    writePrivate(this.file, JSON.stringify({ devices: [...this.saved], seen: [...this.seen] }));
-  }
+  private text() { return JSON.stringify({ devices: [...this.saved], seen: [...this.seen] }); }
+  private save() { writePrivate(this.file, this.text()); }
 
   private signing() {
     return this.key ??= signingKey(join(this.options.dir, "notify.pem"));
@@ -93,6 +111,9 @@ export class Notify {
     if (!preferencesOnly) {
       this.revisions.delete(id);
       for (const [job, owner] of this.jobs) if (owner === id) job.abort();
+      this.held.delete(id);
+      clearTimeout(this.tests.get(id));
+      this.tests.delete(id);
     }
     const old = this.saved.get(id);
     if (value) this.saved.set(id, value);
@@ -137,13 +158,16 @@ export class Notify {
       case "notify.off":
         this.replace(id, { on: device.on, lang: device.lang });
         break;
-      case "notify.web":
-      case "notify.bark": {
+      case "notify.app":
+        // App 每次连上都会登记一遍，登记过的不动它攒着的提醒。
+        if (device.channel?.way !== "app") this.replace(id, { ...device, channel: { way: "app" } });
+        break;
+      case "notify.web": {
         const rev = Symbol();
         this.revisions.set(id, rev);
         try {
-          const ch = channel(method, input);
-          await resolveTarget(endpoint(ch), AbortSignal.timeout(8000));
+          const ch = channel(input as NotifyCalls["notify.web"][0]);
+          await resolveTarget(target(ch.endpoint), AbortSignal.timeout(8000));
           if (!this.allowed(id) || this.revisions.get(id) !== rev) throw new InvalidTarget();
           const current = this.saved.get(id);
           // 手机重连会同步订阅。相同的订阅不应打断正在重试的提醒。
@@ -154,9 +178,16 @@ export class Notify {
         finally { if (this.revisions.get(id) === rev) this.revisions.delete(id); }
         break;
       }
-      case "notify.test":
-        if (!device.channel || !await this.deliver(id, device.channel)) throw Error("notification failed");
+      case "notify.test": {
+        if (!device.channel) throw new Refusal(t("请先打开提醒"));
+        clearTimeout(this.tests.get(id));
+        this.tests.set(id, setTimeout(() => {
+          this.tests.delete(id);
+          const ch = this.saved.get(id)?.channel;
+          if (ch) void this.deliver(id, ch);
+        }, this.options.delay ?? TEST).unref());
         break;
+      }
       default: throw Error("unknown notification method");
     }
     return {};
@@ -190,8 +221,49 @@ export class Notify {
     }
   }
 
-  private packet(ch: Channel, url: URL, expires: number, topic: string, event?: Notice): Packet {
-    if (ch.way === "bark") return { headers: { "Content-Type": "application/json" }, body: barkBody(ch, topic, event) };
+  /** 设备来了、切到后台、回到前台、走了，都来说一声。 */
+  peer(who: { device?: string; state: "front" | "back" | "gone" }) {
+    const id = who.device;
+    if (this.closed || !id || !this.held.has(id)) return;
+    if (who.state === "back") void this.flush(id);
+    // 人正看着，攒着的那几件他已经看见了。试的那条不算，等他锁上手机。
+    if (who.state === "front") this.keep(id, this.held.get(id)!.filter(x => !x.event));
+  }
+  private keep(id: string, list: NonNullable<ReturnType<typeof this.held.get>>) {
+    if (list.length) this.held.set(id, list); else this.held.delete(id);
+  }
+
+  private async flush(id: string) {
+    for (const x of [...this.held.get(id) ?? []]) {
+      const still = () => this.held.get(id)?.includes(x) ?? false;
+      if (!still() || x.sending) continue;
+      const on = this.saved.get(id)?.on ?? [];
+      const live = this.allowed(id) && this.now() < x.expires && (!x.event || shouldSend(x.event, id, on, this.now(), this.options.current(x.event)));
+      let sent = false;
+      if (live) {
+        x.sending = true;
+        sent = await this.options.note(id, x.note).catch(() => false);
+        delete x.sending;
+      }
+      // 又断了：剩下的和这一条都等下回。
+      if (live && !sent) return;
+      if (still()) this.keep(id, this.held.get(id)!.filter(y => y !== x));
+    }
+  }
+
+  /** App 那条路：先攒着再试着给，给不出去的就留在那儿。 */
+  private post(id: string, event?: Notice) {
+    if (event && !shouldSend(event, id, this.saved.get(id)?.on ?? [], this.now(), this.options.current(event))) return;
+    const { title, body } = language.run(this.saved.get(id)?.lang, () => message(event));
+    // 编号只用来让手机认出同一件，不带出内部的编号。
+    const key = event ? createHash("sha256").update(JSON.stringify([event.kind, event.talk, event.id])).digest("base64url").slice(0, 22) : randomBytes(12).toString("base64url");
+    const note: Note = { t: "note", id: key, kind: event?.kind ?? "test", title, body, ...(event?.talk ? { talk: event.talk } : {}) };
+    const list = this.held.get(id) ?? [];
+    this.keep(id, [...list, { note, event, expires: event?.expires ?? this.now() + 60_000 }].filter(x => this.now() < x.expires).slice(-50));
+    void this.flush(id);
+  }
+
+  private packet(ch: Web, url: URL, expires: number, topic: string, event?: Notice): Packet {
     const now = this.now();
     let token = this.tokens.get(url.origin);
     if (!token || now < token.at || now - token.at >= 3600000) {
@@ -208,6 +280,7 @@ export class Notify {
   }
 
   private async deliver(id: string, ch: Channel, event?: Notice) {
+    if (ch.way === "app") { this.post(id, event); return true; }
     if (this.jobs.size >= 32) return false;
     const job = new AbortController();
     this.jobs.set(job, id);
@@ -218,22 +291,22 @@ export class Notify {
         (!event || shouldSend(event, id, device.on, this.now(), this.options.current(event)));
     };
     try {
-      const url = endpoint(ch);
+      const url = target(ch.endpoint);
       // 超时时服务端可能已接收。每轮投递用同一个随机编号合并重试，不公开事件编号。
       const topic = randomBytes(16).toString("base64url");
       for (let attempt = 0; attempt <= 3 && eligible(); attempt++) {
         let after: string | undefined;
         try {
           const signal = AbortSignal.any([job.signal, AbortSignal.timeout(8000)]);
-          const response = await post(url, ch.way, signal, () => {
+          const response = await post(url, signal, () => {
             if (!eligible()) throw new InvalidTarget();
             return language.run(this.saved.get(id)?.lang, () => this.packet(ch, url, expires, topic, event));
           });
-          const status = ch.way === "bark" && response.status >= 200 && response.status < 300
-            ? response.code ?? 502 : response.status;
+          const { status } = response;
           if (status >= 200 && status < 300) return true;
-          if ((status === 410 || (status === 404 && ch.way === "web")) && this.saved.get(id)?.channel === ch) {
-            this.replace(id, { on: this.saved.get(id)!.on });
+          if ((status === 410 || status === 404) && this.saved.get(id)?.channel === ch) {
+            const { on, lang } = this.saved.get(id)!;
+            this.replace(id, { on, lang });
             return false;
           }
           if (status !== 408 && status !== 429 && status < 500) return false;
@@ -254,6 +327,9 @@ export class Notify {
     this.closed = true;
     for (const timer of this.waiting.values()) clearTimeout(timer);
     this.waiting.clear();
+    for (const timer of this.tests.values()) clearTimeout(timer);
+    this.tests.clear();
+    this.held.clear();
     for (const job of this.jobs.keys()) job.abort();
   }
 }

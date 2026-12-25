@@ -2,17 +2,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it } from "vitest";
 import type { Talk } from "../../../product/contract";
 import { Carry } from "../carry/index";
-import { invoke } from "../carry/clip";
 import { Refusal } from "../carry/files";
 import { DeskFiles } from "./desk-files";
-
-vi.mock("../carry/clip", async importOriginal => ({
-  ...await importOriginal<typeof import("../carry/clip")>(),
-  invoke: vi.fn(async () => ({})),
-}));
 
 const talk = { id: "t1", jobs: [], ses: [] } as unknown as Talk;
 let root: string, home: string, outside: string, files: DeskFiles, carry: Carry;
@@ -29,8 +23,6 @@ beforeEach(() => {
   fs.writeFileSync(path.join(root, "readme.txt"), "hello from project\n");
   files = new DeskFiles(home);
   carry = new Carry({
-    board: { bin: "", general: true },
-    uploaded: () => false,
     conversation: () => ({
       root, talk,
       thread: () => [{ t: "me", at: 1, id: "m", text: "see ../outside.txt and `/etc/passwd` and readme.txt" }],
@@ -139,7 +131,26 @@ it("file.pick 给对话提到的项目文件返回引用", async () => {
   expect(result.ref).toBeTruthy();
 });
 
-it("clip.set 在调用助手前拒绝未上传的外部路径", async () => {
-  await expect(carry.calls["clip.set"]({ path: outside })).rejects.toThrow(Refusal);
-  expect(invoke).not.toHaveBeenCalled();
+it("交给中转站的只认这次连接刚传完的：别处的路径、用过的、别的连接的、被动过的都不认", () => {
+  const other = new DeskFiles(home);
+  const mine = put(0, "x", 1, true, "照片.jpg").path!;
+  expect(files.take(outside)).toBeUndefined();
+  expect(files.take(path.join(home, "private.txt"))).toBeUndefined();
+  expect(other.take(mine)).toBeUndefined();
+  expect(files.take(mine)).toEqual({ name: "照片.jpg" });
+  expect(files.take(mine)).toBeUndefined();
+  const sent = put(0, "x", 1, true, "a", "v").path!;
+  files.attachment(root, sent);
+  expect(files.take(sent)).toBeUndefined();
+  const touched = put(0, "x", 1, true, "b", "w").path!;
+  fs.writeFileSync(touched, "换过");
+  expect(files.take(touched)).toBeUndefined();
+  other.close();
+});
+
+it("传完却没用上的，断开就删；发进对话的留着", () => {
+  const idle = put(0, "x", 1, true, "a", "v").path!, sent = put(0, "x", 1, true, "b", "w").path!;
+  files.attachment(root, sent);
+  files.close();
+  expect([fs.existsSync(idle), fs.existsSync(sent)]).toEqual([false, true]);
 });

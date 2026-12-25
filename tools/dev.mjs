@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { spawn } from "node:child_process"; import path from "node:path"; import { fileURLToPath } from "node:url"; import { createRequire } from "node:module";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."), run = (cmd, args, env) => spawn(cmd, args, { cwd: root, stdio: "inherit", env: { ...process.env, ...env } });
 // 上次编译中断也可能留下空的 dist。
-for (const n of ["own", "input", "web", "power", "windows", "clip"]) {
+for (const n of ["own", "input", "web", "power", "clip"]) {
   if (existsSync(path.join(root, "native", n, "dist", `sp-${n}`))) continue;
   await new Promise((ok, no) => run("bash", [`native/${n}/build.sh`])
     .on("error", no).on("exit", c => c === 0 ? ok() : no(new Error(`sp-${n} 编译没过`))));

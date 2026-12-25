@@ -1,4 +1,4 @@
-// 局域网 http 没有 WebCrypto，按 FIPS 180-4 的 SHA-256 校验文件。文件上限 200 MB。
+// WebCrypto 只能一次收下整个文件，1 GB 会把手机撑爆，局域网 http 里还没有它。按 FIPS 180-4 自己算，来一块算一块。
 const k = new Uint32Array([
   0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
   0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
@@ -10,17 +10,42 @@ const k = new Uint32Array([
   0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2,
 ]);
 const rotate = (x: number, n: number) => x >>> n | x << (32 - n);
-export async function localDigest(data: ArrayBuffer) {
-  const state = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
-  const w = new Uint32Array(64), n = data.byteLength, end = n - n % 64;
-  const body = new DataView(data), tail = new DataView(new ArrayBuffer(n % 64 < 56 ? 64 : 128));
-  new Uint8Array(tail.buffer).set(new Uint8Array(data, end));
-  tail.setUint8(n % 64, 128);
-  tail.setUint32(tail.byteLength - 4, n * 8);
-  for (let offset = 0; offset < end + tail.byteLength; offset += 64) {
-    if (offset && offset % 1048576 === 0) await new Promise(resolve => setTimeout(resolve, 0));
-    const chunk = offset < end ? body : tail, start = offset < end ? offset : offset - end;
-    for (let i = 0; i < 16; i++) w[i] = chunk.getUint32(start + i * 4);
+export class Sha256 {
+  /** 已经算进去多少字节。 */
+  size = 0;
+  private state = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
+  private words = new Uint32Array(64);
+  private rest = new Uint8Array(64);
+  update(data: Uint8Array) {
+    const held = this.size % 64;
+    this.size += data.length;
+    let from = 0;
+    if (held) {
+      from = Math.min(64 - held, data.length);
+      this.rest.set(data.subarray(0, from), held);
+      if (held + from < 64) return this;
+      this.block(new DataView(this.rest.buffer), 0);
+    }
+    const view = new DataView(data.buffer, data.byteOffset, data.length);
+    for (; from + 64 <= data.length; from += 64) this.block(view, from);
+    this.rest.set(data.subarray(from));
+    return this;
+  }
+  hex() {
+    const size = this.size, held = size % 64, tail = new Uint8Array(held < 56 ? 64 : 128), view = new DataView(tail.buffer), state = this.state.slice();
+    tail.set(this.rest.subarray(0, held));
+    tail[held] = 128;
+    // 位数超过 32 位能写下的，分两半写
+    view.setUint32(tail.length - 8, Math.floor(size / 0x20000000));
+    view.setUint32(tail.length - 4, size * 8);
+    for (let i = 0; i < tail.length; i += 64) this.block(view, i);
+    const out = Array.from(this.state, x => x.toString(16).padStart(8, "0")).join("");
+    this.state = state;
+    return out;
+  }
+  private block(data: DataView, start: number) {
+    const w = this.words, state = this.state;
+    for (let i = 0; i < 16; i++) w[i] = data.getUint32(start + i * 4);
     for (let i = 16; i < 64; i++) {
       const x = w[i - 15], y = w[i - 2];
       w[i] = w[i - 16] + (rotate(x, 7) ^ rotate(x, 18) ^ x >>> 3) + w[i - 7] + (rotate(y, 17) ^ rotate(y, 19) ^ y >>> 10);
@@ -34,10 +59,4 @@ export async function localDigest(data: ArrayBuffer) {
     state[0] += a; state[1] += b; state[2] += c; state[3] += d;
     state[4] += e; state[5] += f; state[6] += g; state[7] += h;
   }
-  return Array.from(state, x => x.toString(16).padStart(8, "0")).join("");
-}
-
-export async function digest(data: ArrayBuffer) {
-  if (!crypto.subtle) return localDigest(data);
-  return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", data)), b => b.toString(16).padStart(2, "0")).join("");
 }

@@ -5,7 +5,7 @@ import { isDemoMode } from "../demo";
 import { buzz } from "../feel";
 import { button, el, group, icon, panel, row, small, t, type Word } from "./base";
 const storage = "shoal.pocket." + (isDemoMode() ? "demo" : "phone");
-export const prefs = { font:"", lang: "", water: "", scheme: "", speed: 1, reverse: false, haptics: true,fit:false };
+export const prefs = { font:"", lang: "", water: "", scheme: "", speed: 1, reverse: false, haptics: true };
 try {
   const saved = window.shoalFar ? {} : JSON.parse(localStorage.getItem(storage) ?? "{}");
   for (const key of Object.keys(prefs) as (keyof typeof prefs)[])

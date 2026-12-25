@@ -1,9 +1,13 @@
-import type { CarryCalls, NotifyCalls, NightCalls, WindowCalls } from "../../../product/extras";
-import { Carry, type CarryOptions } from "../carry";
+import type { NotifyCalls } from "../../../product/extras";
+import type { Clip, TrayCalls, TrayFrom } from "../../../product/tray";
+import { Carry } from "../carry";
+import type { ClipAuto, Given } from "../carry/auto";
 import { Refusal } from "../carry/files";
-import { WindowError, problem } from "../windows/helper";
+import type { Tray, TrayGuest } from "../tray";
 import { PowerError } from "../power/actions";
 import { language } from "../language";
+import { IMAGE_MAX } from "../carry/link";
+import fs from "node:fs";
 import path from "node:path";
 import { CODEX_EFFORTS, LEADS, unread, workerEffort, type AppState, type Calls, type Item, type Lang, type Member, type Push, type Step, type Talk } from "../../../product/contract";
 import { FRAME_MAX, OPEN, PAGE, type BackMsg, type CallMsg, type Desk, type DeskCalls, type DeskItem, type DeskPush, type DeskTalk, type JobCount, type OpenCall, type PushMsg } from "../../../product/desk";
@@ -13,8 +17,7 @@ import { cleanTerminalText } from "../../../product/prose";
 import { DeskFiles, type Uploads } from "./desk-files";
 
 type State = Pick<AppState, "members" | "projects" | "talks" | "asks" | "settings">;
-type PowerCalls = DeskCalls & NightCalls;
-type Power = Extract<keyof PowerCalls, "wake" | `power.${string}`>;
+type Power = Extract<keyof DeskCalls, "wake" | `power.${string}`>;
 type Handler<A, B> = (a: A) => B | Promise<B>;
 export interface DeskOptions {
   state(): State;
@@ -31,11 +34,12 @@ export interface DeskOptions {
   now(): number;
   log(line: string): void;
   push(msg: PushMsg): void;
-  board?: CarryOptions["board"];
-  windows?: { [K in keyof WindowCalls]: Handler<WindowCalls[K][0], WindowCalls[K][1]> };
+  /** from 每次现问：这台设备的名字和编号连上以后才定。 */
+  tray?: { tray: Pick<Tray, "remote" | "full" | "thumb" | "drop">; from(): TrayFrom };
+  clip?: Pick<ClipAuto, "current" | "put">;
   notify?: <K extends keyof NotifyCalls>(op: K, arg: NotifyCalls[K][0]) => Promise<NotifyCalls[K][1]>;
   opened?(lang?: Lang): void;
-  power?: { [K in Power]?: Handler<PowerCalls[K][0], PowerCalls[K][1]> };
+  power?: { [K in Power]?: Handler<DeskCalls[K][0], DeskCalls[K][1]> };
 }
 
 function check(ok: unknown): asserts ok {
@@ -48,6 +52,7 @@ function shape(a: object, keys = "") {
 }
 const string = (x: unknown, max: number) => typeof x === "string" && x.length > 0 && x.length <= max && !/[\x00-\x1f]/.test(x) && !!x.trim();
 const id = (x: unknown) => string(x, 128);
+const prose = (x: unknown): x is string => typeof x === "string" && x.length > 0 && x.length <= FRAME_MAX && !/\0|\p{Cs}/u.test(x);
 const flag = (x: unknown) => x === undefined || typeof x === "boolean";
 const bytes = (x: unknown) => Buffer.byteLength(JSON.stringify(x));
 const available = (s: State, k: Talk) => k.gone !== "deleted" && s.projects.some(p => !p.quiet && p.id === k.project);
@@ -234,10 +239,9 @@ function page(items: Item[], kept: Set<string>, before?: string) {
 const kept = (s: State, k: Talk) => new Set(s.projects.find(p => p.id === k.project)?.memo.map(m => m.id));
 const rate = Symbol();
 export const methods: ReadonlySet<string> = new Set<string>([...OPEN, "desk.open", "desk.close", "desk.thread", "desk.file", "desk.jobs", "desk.files", "desk.put", "desk.put.at", "desk.put.drop",
-  "power.state", "power.do", "power.awake", "power.plan", "power.night", "wake",
-  "windows.list", "windows.thumb", "windows.focus", "windows.fit", "windows.back",
-  "notify.state", "notify.web", "notify.bark", "notify.set", "notify.test", "notify.off",
-  "clip.get", "clip.set", "file.pick", "file.get"] satisfies CallMsg["do"][]);
+  "power.state", "power.do", "power.unlock", "power.awake", "wake",
+  "notify.state", "notify.web", "notify.app", "notify.set", "notify.test", "notify.off",
+  "tray.list", "tray.add", "tray.text", "tray.thumb", "tray.take", "tray.drop", "clip.now", "clip.put", "file.pick", "file.get"] satisfies CallMsg["do"][]);
 const unsupported = Symbol();
 const modes = ["plan", "ask", "edits", "bypass"];
 
@@ -246,6 +250,8 @@ export class DeskSession {
   private readonly carry: Carry;
   private chunks = new Map<string, Promise<unknown>>();
   private inFlight = 0;
+  /** 取过一次中转站的清单，之后有变化才推。 */
+  private traying = false;
   lang?: Lang;
   opened = false;
   private last = 0;
@@ -264,7 +270,6 @@ export class DeskSession {
   constructor(private readonly o: DeskOptions) {
     this.files = new DeskFiles(o.home, o.uploads, o.owner);
     this.carry = new Carry({
-      board: o.board ?? { bin: "", general: true }, uploaded: file => this.files.use(file),
       conversation: key => {
         const s = o.state(), k = talk(s, key);
         return { root: this.root(s, k.project), talk: k, thread: id => o.thread(id), pasted: path.join(o.home, "pasted") };
@@ -301,7 +306,8 @@ export class DeskSession {
     let back: BackMsg;
     try {
       this.times = this.times.filter(x => start - x < 1000);
-      const chunk = name === "desk.put" || name === "file.get";
+      // 一屏照片会同时要几十张小图。每件只解一次，排着队解，不用再按次数拦。
+      const chunk = name === "desk.put" || name === "file.get" || name === "tray.thumb";
       const limited = !chunk && this.times.length >= 20;
       if (!chunk && !limited) this.times.push(start);
       check(!this.closed && n > this.last);
@@ -314,8 +320,7 @@ export class DeskSession {
       back = { t: "back", n, ok: true, data };
       check(!this.closed && bytes(back) <= FRAME_MAX);
     } catch (e) {
-      const error = e instanceof WindowError ? problem(e.code) :
-        e instanceof Refusal || e instanceof PowerError ? e.message : e === unsupported ? t("这台电脑还不支持") : e === rate ? t("操作太快，请稍后再试") : t("操作失败，请重试");
+      const error = e instanceof Refusal || e instanceof PowerError ? e.message : e === unsupported ? t("这台电脑还不支持") : e === rate ? t("操作太快，请稍后再试") : t("操作失败，请重试");
       back = { t: "back", n, ok: false, error };
     }
     this.o.log(`${name} ${this.o.now() - start}ms ${back.ok ? "ok" : "fail"}`);
@@ -333,7 +338,7 @@ export class DeskSession {
     const { do: op, arg: a } = m;
     const o = this.o;
     switch (op) {
-      case "desk.close": shape(a); this.stop(); return {};
+      case "desk.close": shape(a); this.stop(); this.traying = false; return {};
       case "desk.open": {
         shape(a, "lang");
         check(a.lang === undefined || a.lang === "zh" || a.lang === "en");
@@ -343,17 +348,36 @@ export class DeskSession {
         this.local(() => o.opened?.(this.lang));
         return desk;
       }
-      case "windows.list": case "windows.thumb": case "windows.focus": case "windows.fit": case "windows.back":
-        if (!o.windows) throw unsupported;
-        return this.window(op, a);
-      case "notify.state": case "notify.test": case "notify.off": case "notify.set": case "notify.web": case "notify.bark":
+      case "notify.state": case "notify.test": case "notify.off": case "notify.set": case "notify.web": case "notify.app":
         if (!o.notify) throw unsupported;
-        shape(a, op === "notify.set" ? "on" : op === "notify.bark" ? "key server encryptionKey" : op === "notify.web" ? "endpoint p256dh auth" : "");
+        shape(a, op === "notify.set" ? "on" : op === "notify.web" ? "endpoint p256dh auth" : "");
         return o.notify(op, a);
-      case "clip.get": case "clip.set": case "file.pick": case "file.get":
-        if ((op === "clip.get" || op === "clip.set") && !o.board) throw unsupported;
-        return this.transfer(op, a);
-      case "power.night": shape(a, "on"); check(flag(a.on)); break;
+      case "file.pick": return this.carry.calls[op](a);
+      case "file.get": return this.carry.calls[op](a);
+      case "tray.list": case "tray.add": case "tray.text": case "tray.thumb": case "tray.take": case "tray.drop":
+        return this.tray(m);
+      case "clip.now": {
+        shape(a);
+        if (!o.clip) throw unsupported;
+        return this.clip(await o.clip.current());
+      }
+      case "clip.put": {
+        if (!o.clip) throw unsupported;
+        if (Object.hasOwn(a, "text")) {
+          shape(a, "text");
+          check("text" in a && prose(a.text));
+          return o.clip.put({ text: a.text });
+        }
+        shape(a, "path");
+        check("path" in a && string(a.path, 4096));
+        // 写进剪贴板的是解出来的图，传上来的那份用完就删。
+        const file = a.path;
+        if (!this.files.take(file)) throw new Refusal(t("请先用这台设备重新上传文件"));
+        try {
+          if (fs.statSync(file).size > IMAGE_MAX) throw new Refusal(t("图片超过 20 MB，请放进中转站"));
+          return await o.clip.put({ image: file });
+        } finally { fs.rmSync(file, { force: true }); }
+      }
       case "desk.thread": {
         shape(a, "id before");
         check(id(a.id) && (a.before === undefined || id(a.before)));
@@ -399,12 +423,10 @@ export class DeskSession {
         return result;
       }
       case "power.state": shape(a); break;
-      case "power.do": shape(a, "do"); check(["lock", "dark", "sleep", "restart", "off"].includes(a.do)); break;
+      case "power.do": shape(a, "do"); check(["light", "lock", "dark", "off"].includes(a.do)); break;
+      // 密码不核对内容，只挡明显不是密码的。这个参数哪儿都不许记。
+      case "power.unlock": shape(a, "pass"); check(typeof a.pass === "string" && a.pass.length > 0 && a.pass.length <= 256 && !/[\p{Cc}\p{Cs}]/u.test(a.pass)); break;
       case "power.awake": shape(a, "on"); check(typeof a.on === "boolean"); break;
-      case "power.plan":
-        shape(a, "do at");
-        check(["wake", "on"].includes(a.do) && (a.at === null || Number.isSafeInteger(a.at) && a.at > o.now() && a.at <= 8640000000000000));
-        break;
       case "wake":
         shape(a, "macs");
         check(Array.isArray(a.macs) && a.macs.length && a.macs.length <= 16 &&
@@ -416,15 +438,44 @@ export class DeskSession {
     return this.control(op, a);
   }
 
-  private transfer<K extends keyof CarryCalls>(op: K, a: CarryCalls[K][0]) {
-    return this.carry.calls[op](a);
+  private tray({ do: op, arg: a }: Extract<CallMsg, { do: keyof TrayCalls }>): unknown {
+    if (!this.o.tray) throw unsupported;
+    const { tray, from } = this.o.tray;
+    if (op === "tray.list") {
+      shape(a);
+      this.traying = true;
+      this.listen();
+      return tray.remote.list();
+    }
+    const guest = (): TrayGuest => ({ from: from(), uploaded: file => this.files.take(file), give: (file, options) => this.carry.give(file, options) });
+    if (op === "tray.add") {
+      if (Object.hasOwn(a, "text")) {
+        shape(a, "text");
+        check("text" in a && prose(a.text));
+        return tray.remote.add({ text: a.text }, guest());
+      }
+      shape(a, "path");
+      check("path" in a && string(a.path, 4096));
+      return tray.remote.add({ path: a.path }, guest());
+    }
+    shape(a, "id");
+    check(id(a.id));
+    switch (op) {
+      case "tray.text": return tray.full(a.id);
+      case "tray.thumb": return tray.thumb(a.id);
+      case "tray.take": return tray.remote.take(a.id, guest());
+      case "tray.drop": return tray.drop(a.id);
+    }
   }
 
-  private window<K extends keyof WindowCalls>(op: K, a: WindowCalls[K][0]) {
-    return this.o.windows![op](a);
+  /** 图片换成这次连接里的 ref，设备用 file.get 取。推的和问的都走这里。 */
+  clip({ image, ...rest }: Given): Clip {
+    return image ? { ...rest, image: this.carry.give(image.file, { name: "clipboard.png" }) } : rest;
   }
+  /** 没推出去的那份，ref 收回来。 */
+  unclip(c: Clip) { if (c.image) this.carry.drop(c.image.ref); }
 
-  private control<K extends Power>(op: K, a: PowerCalls[K][0]) {
+  private control<K extends Power>(op: K, a: DeskCalls[K][0]) {
     const handler = this.o.power?.[op];
     if (!handler) throw unsupported;
     return handler(a);
@@ -623,6 +674,13 @@ export class DeskSession {
 
   private changed(p: Push) {
     if (this.closed || !this.unsubscribe) return;
+    if (p.t === "tray" || p.t === "tray-gone") {
+      if (!this.traying) return;
+      if (p.t === "tray-gone") return this.emit(p);
+      // 它在这台电脑上的位置不给出去。
+      const { path: _, ...item } = p.item;
+      return this.emit({ t: "tray", item });
+    }
     if (this.base.size && !this.refresh && p.t !== "oops") {
       this.refresh = setTimeout(() => this.update(), 250);
     }
@@ -703,10 +761,10 @@ export class DeskSession {
     this.pending.clear();
   }
 
-  close() {
+  close(gone = false) {
     this.closed = true;
     this.stop();
-    this.files.close();
+    this.files.close(gone);
     return this.carry.close();
   }
 }

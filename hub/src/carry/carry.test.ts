@@ -1,21 +1,20 @@
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Item } from "../../../product/contract";
 import { FRAME_MAX } from "../../../product/desk";
 import { hire, plainEnv } from "../own";
-import { Carry, TEXT_MAX } from "./index";
+import { Carry } from "./index";
 import { CHUNK, MAX, TTL, Refusal } from "./files";
-import { failure, invoke } from "./clip";
 import type { Conversation } from "./project";
 
-let dir: string, root: string, file: string, board: { bin: string; privateName: string };
+let dir: string, root: string, file: string;
 let context: Conversation, items: Item[], carry: Carry, api: Carry["calls"];
 const instances: Carry[] = [];
-function session(uploaded = (_: string) => false) {
-  const c = new Carry({ board, uploaded, conversation: id => id === "one" ? context : undefined });
+function session() {
+  const c = new Carry({ conversation: id => id === "one" ? context : undefined });
   instances.push(c);
   return c;
 }
@@ -31,7 +30,6 @@ beforeEach(() => {
   fs.mkdirSync(root);
   file = path.join(root, "x.bin");
   fs.writeFileSync(file, "");
-  board = { bin: path.resolve("native/clip/dist/sp-clip"), privateName: randomUUID() };
   items = [say("见 [这里](x.bin)")];
   context = { root, talk: { id: "one", jobs: [], ses: [] }, thread: () => items };
   carry = session();
@@ -44,7 +42,7 @@ afterEach(async () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-it.each([0, CHUNK, MAX])("完整传输 %i 字节，每帧含信封和摘要", async size => {
+it.each([0, CHUNK, 30 * CHUNK + 1])("完整传输 %i 字节，每帧含信封和摘要", async size => {
   sized(size);
   const parcel = await pick();
   expect(parcel).toEqual({ ref: expect.stringMatching(/^[A-Za-z0-9_-]{32}$/), name: "x.bin", size });
@@ -68,7 +66,7 @@ it.each([0, CHUNK, MAX])("完整传输 %i 字节，每帧含信封和摘要", as
 
 it("超过上限一字节", async () => {
   sized(MAX + 1);
-  await expect(pick()).rejects.toThrow("200 MB");
+  await expect(pick()).rejects.toThrow("1 GB");
 });
 
 it("任意偏移、重复读取、续传和末尾空块都校验整份文件", async () => {
@@ -189,77 +187,19 @@ it("拒绝凭据和隐藏目录", async () => {
   }
 });
 
-it("只准本次上传，拒绝混合字段、超长文字、额外参数及伪造路径", async () => {
-  await expect(api["clip.set"]({ path: file })).rejects.toThrow("重新上传");
-  await expect(api["clip.set"]({ path: file, text: "t" })).rejects.toThrow(Refusal);
-  await expect(api["clip.set"]({ text: "猫".repeat(TEXT_MAX / 2) })).rejects.toThrow("128 KB");
-  await expect(api["clip.get"]({ output: file })).rejects.toThrow(Refusal);
-  await expect(session(() => { throw new Error(file); }).calls["clip.set"]({ path: file })).rejects.toThrow(/^无法使用电脑剪贴板/);
-  fs.symlinkSync(file, file + "link");
-  await expect(session(() => true).calls["clip.set"]({ path: file + "link" })).rejects.toThrow(Refusal);
-  expect(failure("denied").message).toContain("系统设置");
+it("越界、多一个字段的参数一律拒绝", async () => {
+  await expect(api["file.pick"]({ talk: "one", path: "x.bin", more: 1 } as never)).rejects.toThrow(Refusal);
+  await expect(api["file.get"]({ ref: "x" } as never)).rejects.toThrow(Refusal);
 });
 
-// 原生测试须显式启用，避免未构建助手的常规测试环境接触任何剪贴板。
-const native = it.runIf(process.env.SP_CLIP_TEST === "1" && process.platform === "darwin");
-const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
-async function privateTest(test: () => Promise<void>) {
-  try { await test(); } finally { await invoke(board, { op: "release" }); }
-}
-
-native("私有剪贴板状态、文字逐字节、转义超帧、断开清理", () => privateTest(async () => {
-  expect(await carry.status()).toBe("alwaysAllow");
-  const text = "中🌊e\u0301\n\r\t\0ab";
-  await api["clip.set"]({ text });
-  expect((await api["clip.get"]({})).text === text).toBe(true);
-  const long = "\u0001".repeat(TEXT_MAX);
-  await api["clip.set"]({ text: long });
-  const spy = vi.spyOn(fs, "mkdtempSync");
-  const result = await api["clip.get"]({});
-  const temp = spy.mock.results[0].value as string;
-  expect(result.files?.[0].size).toBe(TEXT_MAX);
-  const part = await get(result.files![0].ref);
-  expect(Buffer.from(part.data, "base64").equals(Buffer.from(long))).toBe(true);
-  await carry.close();
-  expect(fs.existsSync(temp)).toBe(false);
-}));
-
-native("私有剪贴板 PNG 逐字节，图片上传同时带文件 URL", () => privateTest(async () => {
-  const src = path.join(root, "image.png");
-  fs.writeFileSync(src, png);
-  const fd = fs.openSync(src, "r");
-  try { await invoke(board, { op: "image" }, undefined, fd); } finally { fs.closeSync(fd); }
-  const result = await api["clip.get"]({});
-  expect(result.image?.name).toBe("clipboard.png");
-  expect(Buffer.from((await get(result.image!.ref)).data, "base64").equals(png)).toBe(true);
-  await session(p => p === src).calls["clip.set"]({ path: src });
-  const again = await api["clip.get"]({});
-  expect(Buffer.from((await get(again.files![0].ref)).data, "base64").equals(png)).toBe(true);
-}));
-
-native("私有剪贴板多个文件逐字节，拒绝文件夹", () => privateTest(async () => {
-  const files = [file, path.join(dir, "二 #.bin")];
-  const input = [randomBytes(47), randomBytes(49)];
-  files.forEach((file, i) => fs.writeFileSync(file, input[i]));
-  await session(p => p === file).calls["clip.set"]({ path: file });
-  expect((await api["clip.get"]({})).files?.length).toBe(1);
-  await invoke(board, { op: "files", files });
-  const result = await api["clip.get"]({});
-  expect(result.files?.length).toBe(2);
-  for (const [i, parcel] of result.files!.entries()) {
-    expect(parcel.name === path.basename(files[i])).toBe(true);
-    expect(Buffer.from((await get(parcel.ref)).data, "base64").equals(input[i])).toBe(true);
-  }
-  await invoke(board, { op: "files", files: [file, root] });
-  await expect(api["clip.get"]({})).rejects.toThrow("文件夹");
-}));
-
-native("私有剪贴板第二项的保密和临时标记阻止整批返回", () => privateTest(async () => {
-  for (const type of ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType", "com.agilebits.onepassword"]) {
-    await invoke(board, { op: "marker", type });
-    await expect(api["clip.get"]({})).rejects.toThrow("保密或临时");
-  }
-}));
+it("一直在取就不作废，停下来五分钟才作废", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  sized(CHUNK * 4);
+  const { ref } = await pick();
+  for (let i = 0; i < 4; i++) { vi.advanceTimersByTime(TTL - 1000); await get(ref, i * CHUNK); }
+  vi.advanceTimersByTime(TTL);
+  await expect(get(ref)).rejects.toThrow("失效");
+});
 
 it("只认本项目子任务已完成的编辑，失败及外部目录均拒绝", async () => {
   items = [];
@@ -292,53 +232,6 @@ it("拒绝项目内的目录链接、项目根链接及凭据目录作为根", a
 it("单次连接限制未过期的句柄数", async () => {
   for (let i = 0; i < 64; ++i) await pick();
   await expect(pick()).rejects.toThrow("太多");
-});
-
-native("私有名称无效直接拒绝，重复读取和断开会取消助手", () => privateTest(async () => {
-  await expect(invoke({ ...board, privateName: "" }, { op: "status" })).rejects.toThrow(Refusal);
-  const temp = vi.spyOn(fs, "mkdtempSync");
-  const pending = api["clip.get"]({});
-  const rejected = expect(pending).rejects.toThrow(Refusal);
-  await expect(api["clip.get"]({})).rejects.toThrow("正在使用");
-  await carry.close();
-  await rejected;
-  expect(fs.existsSync(temp.mock.results[0].value as string)).toBe(false);
-}));
-
-native("私有剪贴板 GIF 转 PNG，拒绝无效图片", () => privateTest(async () => {
-  for (const valid of [true, false]) {
-    fs.writeFileSync(file, valid ? Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64") : Buffer.alloc(9));
-    const fd = fs.openSync(file, "r");
-    try {
-      const write = invoke(board, { op: "image" }, undefined, fd);
-      if (valid) await write;
-      else await expect(write).rejects.toThrow(Refusal);
-    } finally { fs.closeSync(fd); }
-  }
-  const res = await api["clip.get"]({});
-  const part = await get(res.image!.ref);
-  expect(Buffer.from(part.data, "base64").subarray(0, 8).equals(png.subarray(0, 8))).toBe(true);
-}));
-
-native("私有剪贴板文件数量、部分失败时释放已经打开的句柄", () => privateTest(async () => {
-  await invoke(board, { op: "files", files: Array(65).fill(file) });
-  await expect(api["clip.get"]({})).rejects.toThrow("64");
-  await invoke(board, { op: "files", files: [file, root] });
-  const opened = vi.spyOn(fs, "openSync");
-  await expect(api["clip.get"]({})).rejects.toThrow("文件夹");
-  const fd = opened.mock.results[0].value as number;
-  expect(() => fs.fstatSync(fd)).toThrow(/EBADF/);
-}));
-
-it("日志只含操作、字节数和结果", async () => {
-  const log = vi.fn();
-  const c = new Carry({ board, uploaded: () => false, conversation: () => context, log });
-  instances.push(c);
-  sized(13);
-  const { ref } = await c.calls["file.pick"]({ talk: "one", path: file });
-  await c.calls["file.get"]({ ref, from: 2 });
-  await expect(c.calls["clip.set"]({ path: file })).rejects.toThrow(Refusal);
-  expect(log.mock.calls).toEqual([["file.pick", 13, true], ["file.get", 11, true], ["clip.set", undefined, false]]);
 });
 
 it("自己发的附件能取，名字像凭据也能；别的对话的、换写法的、链接、硬链接、目录、越界的都不能", async () => {

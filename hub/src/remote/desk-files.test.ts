@@ -70,9 +70,9 @@ it("截短 UTF-8 文本保留完整字符和标记，拒绝二进制", async () 
   await expect(read("binary")).rejects.toThrow("这种文件手机上看不了，可以存到手机");
 });
 
-it("乱序、重复块、大小或名字改变、错误结束标记、非法编码、超过 200 MB 都不能写", () => {
+it("乱序、重复块、大小或名字改变、错误结束标记、非法编码、超过 1 GB 都不能写", () => {
   expect(() => files.put(last)).toThrow();
-  for (const a of [{ size: 200 * 1024 ** 2 + 1 }, { size: -1 }, { from: 0.5 }, { data: "YQ@=" }, { data: "" }, { last: true as const }]) {
+  for (const a of [{ size: 1024 ** 3 + 1 }, { size: -1 }, { from: 0.5 }, { data: "YQ@=" }, { data: "" }, { last: true as const }]) {
     expect(() => files.put({ ...first, ...a })).toThrow();
   }
   files.put(first);
@@ -93,14 +93,15 @@ it("乱序、重复块、大小或名字改变、错误结束标记、非法编�
   expect(() => files.attachment(root, file)).toThrow();
 });
 
-it("最多四份并行，断开仅清理本连接未完成的文件", () => {
+it("最多四份并行，断开只清理本连接没传完和没用上的", () => {
   const other = new DeskFiles(home);
   other.put(first);
-  for (const id of ["a", "b", "c", "d"]) files.put({ ...first, id, size: 200 * 1024 ** 2 });
+  for (const id of ["a", "b", "c", "d"]) files.put({ ...first, id, size: 1024 ** 3 });
   expect(() => files.put(first)).toThrow();
   files.close();
   expect(fs.readdirSync(path.join(home, "pasted"))).toHaveLength(1);
   const file = other.put(last).path!;
+  other.attachment(root, file);
   other.close();
   expect(fs.existsSync(file)).toBe(true);
   expect(() => files.put(first)).toThrow();
@@ -150,13 +151,13 @@ it("剪贴板只能用本连接传完且未改动的文件", () => {
   expect(files.isUpload(file)).toBe(false);
 });
 
-it("同一配对续传，过期、放弃和重启只收掉未完成的块", () => {
+it("同一配对续传，过期、放弃和重启都收得干净", () => {
   let now = 0;
   const uploads = new Uploads(home, () => now);
   const a = new DeskFiles(home, uploads, "p:first");
   a.put(first);
   a.close();
-  now += 599999;
+  now += 899999;
   const outsider = new DeskFiles(home, uploads, "p:other");
   expect(outsider.at(first.id)).toBe(0);
   outsider.drop(first.id);
@@ -170,16 +171,49 @@ it("同一配对续传，过期、放弃和重启只收掉未完成的块", () =
   expect(b.at(first.id)).toBe(0);
   b.put(first);
   b.close();
-  now += 600000;
+  now += 900000;
   const c = new DeskFiles(home, uploads, "p:first");
   expect(c.at(first.id)).toBe(0);
   const folder = path.join(home, "pasted");
+  // 同一个编号又传了一份，前一份算收下了，不删
   expect(fs.readdirSync(folder)).toEqual([path.basename(final.path!)]);
   c.put(first);
   c.close();
   expect(fs.readdirSync(folder)).toHaveLength(2);
   new Uploads(home).close();
   expect(fs.readdirSync(folder)).toEqual([path.basename(final.path!)]);
+  uploads.close();
+});
+
+it("传好没发的附件，断线后同一台设备 15 分钟内还能发，别的设备拿不到", () => {
+  let now = 0;
+  const uploads = new Uploads(home, () => now), folder = path.join(home, "pasted"), all = () => fs.readdirSync(folder).length;
+  const send = (owner: string) => { const f = new DeskFiles(home, uploads, owner); f.put(first); return { f, file: f.put(last).path! }; };
+  let { f, file } = send("d:one");
+  f.close();
+  now += 899999;
+  const other = new DeskFiles(home, uploads, "d:two");
+  expect(other.isUpload(file)).toBe(false);
+  expect(() => other.attachment(root, file)).toThrow();
+  other.close();
+  const back = new DeskFiles(home, uploads, "d:one");
+  expect(back.attachment(root, file)).toBe(file);
+  // 发出去的归对话管，之后怎么断都不删
+  back.close(true);
+  expect(all()).toBe(1);
+  ({ f, file } = send("d:one"));
+  f.close(true);
+  expect(all()).toBe(1); // 电脑前的人点了断开
+  ({ f, file } = send("d:one"));
+  f.close();
+  expect(all()).toBe(2);
+  uploads.drop("d:one"); // 不在线的时候被移除
+  expect(all()).toBe(1);
+  ({ f, file } = send("d:one"));
+  f.close();
+  now += 900000;
+  expect(new DeskFiles(home, uploads, "d:one").isUpload(file)).toBe(false);
+  expect(all()).toBe(1); // 过了 15 分钟
   uploads.close();
 });
 

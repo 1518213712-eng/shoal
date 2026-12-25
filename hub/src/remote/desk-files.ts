@@ -8,7 +8,7 @@ import { hire, plainEnv } from "../own";
 import { t } from "../../../product/i18n";
 import { checkedPath, permitted } from "../carry/project";
 import { FRAME_MAX } from "../../../product/desk";
-import { MAX as uploadMax, Refusal } from "../carry/files";
+import { large, MAX as uploadMax, Refusal, room } from "../carry/files";
 
 const MAX = 25 * 1024 * 1024;
 const secret = /(?:^|[-_. ])(?:credentials?|secrets?|passwords?|tokens?|id_(?:rsa|ed25519|ecdsa|dsa)|private[-_]?key|api[-_]?key|service[-_]?account|auth|oauth|channels|keychain|kubeconfig|passwd|netrc|npmrc|ssh|cookies?|env)(?:$|[-_. ])|\.(?:pem|key|p12|pfx|jks|keystore|keychain-db|kdbx|ppk)(?:$|[._-])/i;
@@ -137,9 +137,23 @@ function discard(p: Part) {
   finally { fs.closeSync(p.fd); }
 }
 
-// 只保留未完成的块。下载引用、已完成附件的授权仍随连接结束。
+const HOLD = 15 * 60000;
+interface Held {
+  parts: Map<string, Part>;
+  /** 传完了的：文件和落盘时的样子、还没发出去的上传编号、砍过名字的原名。 */
+  saved: Map<string, fs.Stats>; fresh: Map<string, string>; names: Map<string, string>;
+}
+const scrap = (h: Held) => {
+  h.parts.forEach(discard);
+  for (const file of h.fresh.values()) try {
+    const st = h.saved.get(file);
+    if (st && same(st, regular(file))) fs.unlinkSync(file);
+  } catch { /* 已经不在了 */ }
+};
+
+// 断线以后替同一台设备留一阵：传到一半的块接着传，传完还没发的附件照样能发。别的设备认的是另一把钥匙，拿不到。
 export class Uploads {
-  private waiting = new Map<string, { parts: Map<string, Part>; timer: NodeJS.Timeout; until: number }>();
+  private waiting = new Map<string, { held: Held; timer: NodeJS.Timeout; until: number }>();
   constructor(home: string, private now = Date.now) {
     const dir = path.join(home, "pasted");
     if (!fs.existsSync(dir) || !fs.lstatSync(dir).isDirectory()) return;
@@ -147,32 +161,45 @@ export class Uploads {
       if (/^\.upload-[a-f0-9-]{36}\.part$/.test(name)) fs.rmSync(path.join(dir, name), { force: true });
     }
   }
-  take(owner: string) {
+  take(owner: string): Held | undefined {
     const saved = this.waiting.get(owner);
     if (!saved) return;
     clearTimeout(saved.timer);
     this.waiting.delete(owner);
-    if (saved.until > this.now()) return saved.parts;
-    saved.parts.forEach(discard);
+    if (saved.until > this.now()) return saved.held;
+    scrap(saved.held);
   }
-  keep(owner: string, parts: Map<string, Part>) {
-    if (!parts.size) return;
-    const timer = setTimeout(() => this.drop(owner), 600000).unref();
-    this.waiting.set(owner, { parts, timer, until: this.now() + 600000 });
+  keep(owner: string, held: Held) {
+    if (!held.parts.size && !held.fresh.size) return;
+    const timer = setTimeout(() => this.drop(owner), HOLD).unref();
+    this.waiting.set(owner, { held, timer, until: this.now() + HOLD });
   }
-  private drop(owner: string) { this.take(owner)?.forEach(discard); }
-  close() { for (const owner of this.waiting.keys()) this.drop(owner); }
+  /** 电脑前的人断开、移除了它：不等到时候，立刻删。 */
+  drop(owner: string) {
+    const saved = this.waiting.get(owner);
+    if (!saved) return;
+    clearTimeout(saved.timer);
+    this.waiting.delete(owner);
+    scrap(saved.held);
+  }
+  close() { for (const owner of [...this.waiting.keys()]) this.drop(owner); }
 }
 
 export class DeskFiles {
   private parts: Map<string, Part>;
-  private saved = new Map<string, fs.Stats>();
+  private saved: Map<string, fs.Stats>;
   /** 刚收完、还没人用的：上传编号对应落盘的文件。客户端核对校验值不符时要能删掉。 */
-  private fresh = new Map<string, string>();
+  private fresh: Map<string, string>;
+  /** 落盘的名字砍过，这里留着原名。 */
+  private names: Map<string, string>;
   private closed = false;
   private converting = false;
   constructor(private readonly home: string, private uploads?: Uploads, private owner?: string) {
-    this.parts = (owner ? uploads?.take(owner) : undefined) ?? new Map();
+    const held = owner ? uploads?.take(owner) : undefined;
+    this.parts = held?.parts ?? new Map();
+    this.saved = held?.saved ?? new Map();
+    this.fresh = held?.fresh ?? new Map();
+    this.names = held?.names ?? new Map();
   }
 
   at(id: string) { return this.parts.get(id)?.from ?? 0; }
@@ -183,7 +210,15 @@ export class DeskFiles {
     this.fresh.delete(id);
     if (this.isUpload(file)) { this.saved.delete(file); fs.unlinkSync(file); }
   }
-  /** 发进对话、放进剪贴板时用。用过的就不再随「不传了」删掉。 */
+  /** 挪进中转站、写进剪贴板时用：只认这次连接刚传完、还没发进对话的那份，交出去就不再归这里管。回它原来的名字。 */
+  take(name: string): { name: string } | undefined {
+    if (![...this.fresh.values()].includes(name) || !this.use(name)) return;
+    this.saved.delete(name);
+    const named = this.names.get(name) ?? path.basename(name);
+    this.names.delete(name);
+    return { name: named };
+  }
+  /** 发进对话时用。用过的就不再随「不传了」删掉。 */
   use(name: string) {
     if (!this.isUpload(name)) return false;
     for (const [id, file] of this.fresh) if (file === name) this.fresh.delete(id);
@@ -286,7 +321,8 @@ export class DeskFiles {
   }
 
   put(a: Put): DeskCalls["desk.put"][1] {
-    check(!this.closed && Number.isSafeInteger(a.size) && a.size >= 0 && a.size <= uploadMax);
+    check(!this.closed && Number.isSafeInteger(a.size) && a.size >= 0);
+    if (a.size > uploadMax) throw large();
     check(Number.isSafeInteger(a.from) && a.from >= 0 && typeof a.data === "string" && a.data.length <= 256 * 1024);
     const bytes = Buffer.from(a.data, "base64"), next = a.from + bytes.length;
     check(bytes.toString("base64") === a.data && (bytes.length || a.size === 0) && next <= a.size);
@@ -297,6 +333,7 @@ export class DeskFiles {
       const dir = path.join(this.home, "pasted");
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       check(fs.lstatSync(dir).isDirectory());
+      room(dir, a.size);
       const clean = path.basename(a.name.replaceAll("\\", "/")).replace(/[^\p{L}\p{N}_. -]/gu, "_").replace(/^[. -]+/, "");
       const name = Array.from(clean).slice(-48).join("") || "file";
       const root = fs.realpathSync.native(dir), uuid = randomUUID();
@@ -317,6 +354,7 @@ export class DeskFiles {
       p.file = p.dest;
       this.saved.set(p.dest, fs.fstatSync(p.fd));
       this.fresh.set(a.id, p.dest);
+      this.names.set(p.dest, p.name);
       fs.closeSync(p.fd);
       this.parts.delete(a.id);
       return { path: p.dest, sum: p.digest.digest("hex") };
@@ -326,13 +364,13 @@ export class DeskFiles {
     }
   }
 
-  close() {
+  /** gone：电脑前的人让它走的，什么都不留。 */
+  close(gone = false) {
     if (this.closed) return;
+    const held = { parts: this.parts, saved: this.saved, fresh: this.fresh, names: this.names };
+    if (this.uploads && this.owner && !gone) this.uploads.keep(this.owner, held);
+    else scrap(held);
+    this.parts = new Map(); this.saved = new Map(); this.fresh = new Map(); this.names = new Map();
     this.closed = true;
-    if (this.uploads && this.owner) this.uploads.keep(this.owner, this.parts);
-    else this.parts.forEach(discard);
-    this.parts = new Map();
-    this.fresh.clear();
-    this.saved.clear();
   }
 }

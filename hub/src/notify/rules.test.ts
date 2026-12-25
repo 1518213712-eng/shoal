@@ -1,6 +1,7 @@
 import { tmpdir } from "node:os";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { createECDH, randomBytes } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Notify, type Notice, type Situation } from "./index";
 import { post } from "./network";
@@ -9,20 +10,25 @@ import { kinds, shouldSend } from "./rules";
 vi.mock("./network", async importOriginal => ({
   ...await importOriginal<typeof import("./network")>(),
   resolveTarget: vi.fn(),
-  post: vi.fn(async (_url, _way, _signal, prepare) => { prepare(); return { status: 200, code: 200 }; }),
+  post: vi.fn(async (_url, _signal, prepare) => { prepare(); return { status: 200 }; }),
 }));
 
+const sub = (host: string) => ({
+  endpoint: "https://" + host + "/x", auth: randomBytes(16).toString("base64url"),
+  p256dh: createECDH("prime256v1").generateKeys().toString("base64url"),
+});
+const phoneA = sub("a.push.apple.com"), phoneB = sub("b.push.apple.com");
 const base = 1_000_000;
 const notice: Notice = { kind: "ask", id: "a", talk: "t", at: base, expires: base + 50000 };
 let now: number, current: Situation, dir: string, hub: Notify;
-const options = () => ({ dir, now: () => now, devices: () => ["a", "b"], current: () => current, subject: "mailto:a@example.org" });
+const options = () => ({ dir, now: () => now, devices: () => ["a", "b"], current: () => current, subject: "mailto:a@example.org", note: async () => false });
 beforeEach(async () => {
   vi.useFakeTimers();
   now = base;
   current = { foreground: [], active: true };
   dir = mkdtempSync(join(tmpdir(), "rules-"));
   hub = new Notify(options());
-  await hub.call("a", "notify.bark", { key: "phone_a" });
+  await hub.call("a", "notify.web", phoneA);
 });
 afterEach(() => {
   hub.close();
@@ -33,21 +39,21 @@ afterEach(() => {
 
 it("defaults and independence of selections", async () => {
   expect((await hub.call("a", "notify.state", {})).on).toEqual(["ask", "done", "cut"]);
-  await hub.call("b", "notify.bark", { key: "phone_b", server: "https://b.example.org" });
+  await hub.call("b", "notify.web", phoneB);
   await hub.call("b", "notify.set", { on: ["quota", "battery"] });
   current = { ...current, working: true, lowBattery: true, plugged: false };
   for (const kind of kinds) hub.emit({ ...notice, kind, at: base - 20000 });
   expect(vi.mocked(post).mock.calls.map(([url]) => url.hostname)).toEqual([
-    "api.day.app", "api.day.app", "api.day.app", "b.example.org", "b.example.org",
+    "a.push.apple.com", "a.push.apple.com", "a.push.apple.com", "b.push.apple.com", "b.push.apple.com",
   ]);
 });
 
 it("only suppresses the connected foreground phone", async () => {
-  await hub.call("b", "notify.bark", { key: "phone_b", server: "https://b.example.org" });
+  await hub.call("b", "notify.web", phoneB);
   current.foreground = ["a"];
   hub.emit({ ...notice, kind: "done" });
   expect(post).toHaveBeenCalledTimes(1);
-  expect(vi.mocked(post).mock.calls[0][0].hostname).toBe("b.example.org");
+  expect(vi.mocked(post).mock.calls[0][0].hostname).toBe("b.push.apple.com");
 });
 
 it.each([
@@ -109,7 +115,7 @@ it("rechecks disabled reminders, off and removal while waiting", async () => {
     now += 20000;
     vi.advanceTimersByTime(20000);
     expect(post).not.toHaveBeenCalled();
-    await hub.call("a", "notify.bark", { key: "phone_a" });
+    await hub.call("a", "notify.web", phoneA);
     await hub.call("a", "notify.set", { on: ["ask"] });
   }
 });

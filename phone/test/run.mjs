@@ -27,7 +27,7 @@ const CSP_HEADER =
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const phoneDist = path.join(rootDir, "phone", "dist");
 const captureDir = path.join(rootDir, "shell", "capture");
-const shotsDir = path.resolve(process.env.OUT || path.join(rootDir, "dist", "pocket", "three", "run"));
+const shotsDir = path.resolve(process.env.OUT || path.join(os.tmpdir(), "shoal-phone-run"));
 
 async function createFakeGateway() {
   const psk = newSecret();
@@ -43,9 +43,7 @@ async function createFakeGateway() {
     keep,
     deviceKey,
     home: false,
-    homeRequests: [],
-    homeId: b64(randomBytes(8)),
-    homeKey: new Uint8Array(randomBytes(32)),
+    pairs: 0,
     phoneConnections: 0,
     approved: false,
     blockRtc: false,
@@ -202,7 +200,6 @@ async function createFakeGateway() {
 
       // 手机端加密连接 /p
       state.phoneConnections++;
-      let claiming = false;
       let channel = null;
       let confirmed = false;
       let connVia = "qr";
@@ -215,16 +212,17 @@ async function createFakeGateway() {
             return;
           }
           const parsed = JSON.parse(data.toString());
+          // 配对码走 link.mjs 那台假电脑，这里只回一句没开门
+          if (parsed.pair === 1) { state.pairs++; ws.send(JSON.stringify({ pair: 1, no: "off" })); return; }
           const hasDevice = typeof parsed?.d === "string" && parsed.d.length > 0;
           if (hasDevice) {
-            claiming = state.homeKey && parsed.d === state.homeId;
-            if (state.forgetDevice || (!claiming && parsed.d !== state.keep.id)) {
+            if (state.forgetDevice || parsed.d !== state.keep.id) {
               state.forgottenReplyCount++;
               ws.send(JSON.stringify({ no: "forgotten" }));
               ws.close();
               return;
             }
-            const devicePsk = claiming ? state.homeKey : state.deviceKey;
+            const devicePsk = state.deviceKey;
             const opened = openHello(devicePsk, "phone", parsed);
             if (!opened) {
               ws.close();
@@ -268,12 +266,7 @@ async function createFakeGateway() {
           state.phoneWs = ws;
           state.phoneChannel = channel;
           if (connVia === "device") {
-            if (claiming) {
-              state.homeKey = null;
-              state.deviceKey = new Uint8Array(randomBytes(32));
-              state.keep = { id: state.homeId, key: b64(state.deviceKey) };
-            }
-            startSessionForPhone(claiming);
+            startSessionForPhone(false);
           } else if (state.approved && helloBody?.token === state.token) {
             state.phoneReconnectWithToken++;
             startSessionForPhone(state.giveKeep);
@@ -312,9 +305,6 @@ async function createFakeGateway() {
               ice: [],
             });
             break;
-          case "home":
-            state.homeRequests.push(msg);
-            break;
           case "answer":
             state.answers.push({ id: msg.id, ok: msg.ok, ...(msg.picks ? { picks: msg.picks } : {}) });
             break;
@@ -341,11 +331,6 @@ async function createFakeGateway() {
     approve() {
       state.approved = true;
       startSessionForPhone(false);
-    },
-    sendHome() {
-      const code = state.homeId + "." + b64(state.homeKey);
-      sendPhoneJson({ t: "home", code });
-      return code;
     },
     pushAsks(list) {
       sendPhoneJson({ t: "asks", list });
@@ -552,15 +537,13 @@ async function main() {
     await dispatchTouch(cdp, phoneSid, "touchStart", [{ id: 1, x: 195, y: 550 }]);
     await sleep(40);
     await dispatchTouch(cdp, phoneSid, "touchEnd", []);
-    await waitFor("单击事件", () =>
-      gw.state.inputs.some((x) => x.e.k === "click" && x.e.b === "left" && x.e.n === 1),
-    );
-
-    // 4b 连点第二下 → 双击 (n=2)
-    await sleep(80);
+    // 4b 紧接着第二下 → 双击 (n=2)。中间不等第一下的回音：机器忙的时候等完就不算连着了
     await dispatchTouch(cdp, phoneSid, "touchStart", [{ id: 1, x: 195, y: 550 }]);
     await sleep(40);
     await dispatchTouch(cdp, phoneSid, "touchEnd", []);
+    await waitFor("单击事件", () =>
+      gw.state.inputs.some((x) => x.e.k === "click" && x.e.b === "left" && x.e.n === 1),
+    );
     await waitFor("双击事件", () =>
       gw.state.inputs.some((x) => x.e.k === "click" && x.e.b === "left" && x.e.n === 2),
     );
@@ -949,14 +932,9 @@ async function main() {
     gw.state.giveKeep = true;
     await evalIn(cdp, phoneSid, `document.getElementById("btn-progress").click()`);
     await sleep(450);
+    await evalIn(cdp, phoneSid, `window.covered = 0; new MutationObserver(() => { if (!document.getElementById("status-layer").hidden) window.covered++; }).observe(document.getElementById("status-layer"), { attributes: true }); 0`);
     gw.dropPhone();
-    await waitFor("进入重连提示状态", () =>
-      evalIn(
-        cdp,
-        phoneSid,
-        `[document.getElementById("turn-hint"), document.getElementById("status-title")].some((el) => el.textContent === "断了，正在重连")`,
-      ),
-    );
+    await waitFor("在后面自己重连", () => evalIn(cdp, phoneSid, `document.getElementById("app").dataset.phase === "reconnecting"`), 5000, 20);
     await saveShot(cdp, phoneSid, "07-reconnecting.png");
     await waitFor("自动携带 token 重连并恢复直连画面", async () => {
       if (gw.state.phoneReconnectWithToken <= prevTokenReconnect) return false;
@@ -970,6 +948,7 @@ async function main() {
         })()`,
       );
     });
+    assert.equal(await evalIn(cdp, phoneSid, `window.covered`), 0, "断了再接上，页面不换");
     const savedDeviceAfterOk = await evalIn(cdp, phoneSid, `localStorage.getItem("sp_remote_device")`);
     assert.ok(savedDeviceAfterOk, "收到带 keep 的 ok 后应写入 localStorage");
     assert.deepEqual(JSON.parse(savedDeviceAfterOk), gw.state.keep, "存进 localStorage 的设备信息应与 keep 一致");
@@ -1161,17 +1140,9 @@ async function main() {
     gw.state.rejectBeforeHandshake = true;
     gw.state.handshakeRejectCount = 0;
     gw.dropPhone();
-    await waitFor("握手前连续被断开仍保持 away 状态", async () => {
+    await waitFor("握手前连续被断开：页面不换，顶上说一声正在接上", async () => {
       if (gw.state.handshakeRejectCount < 2) return false;
-      return await evalIn(
-        cdp,
-        phoneSid,
-        `(() => {
-          const title = document.getElementById("status-title")?.textContent || "";
-          const desc = document.getElementById("status-desc")?.textContent || "";
-          return title === "无法连接电脑" && desc.includes("允许记住的手机随时连接") && desc.includes("自动重试");
-        })()`,
-      );
+      return await evalIn(cdp, phoneSid, `document.getElementById("status-layer").hidden && !!document.querySelector(".catching:not([hidden])")?.textContent.includes("正在接上")`);
     });
     const devStillSaved = await evalIn(cdp, phoneSid, `localStorage.getItem("sp_remote_device")`);
     assert.ok(devStillSaved, "away 状态不能删除 localStorage 里的设备");
@@ -1188,44 +1159,24 @@ async function main() {
         })()`,
       ),
     );
-    console.log("PASS 11/15 设备连不上时进入 away（不误判口令失效），恢复后自动重试出画面");
+    console.log("PASS 11/15 设备连不上时页面不换、顶上说一声，恢复后自己接上出画面");
 
-    // 12. 电脑对带 d 的 Hello 回明文 {"no":"forgotten"}：删 localStorage、进 forgotten、不再重连
-    gw.state.forgetDevice = true;
-    gw.state.forgottenReplyCount = 0;
-    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${gw.port}/` }, phoneSid);
-    await waitFor("进入 forgotten 状态页", () =>
-      evalIn(
-        cdp,
-        phoneSid,
-        `(() => {
-          const title = document.getElementById("status-title")?.textContent || "";
-          const desc = document.getElementById("status-desc")?.textContent || "";
-          return title === "电脑不认这部手机了" && desc.includes("重新扫一次码");
-        })()`,
-      ),
-    );
-    const forgottenState = await evalIn(
-      cdp,
-      phoneSid,
-      `({
-        dev: localStorage.getItem("sp_remote_device"),
-        btnText: document.getElementById("btn-status-action").textContent,
-      })`,
-    );
-    assert.equal(forgottenState.dev, null, "收到 forgotten 后必须删除 localStorage 里的设备");
-    assert.equal(forgottenState.btnText, "看怎么重新扫码", "forgotten 状态不提供重连，只说怎么重新扫");
-    await evalIn(cdp, phoneSid, `document.getElementById("btn-status-action").click()`);
-    assert.ok(await evalIn(cdp, phoneSid, `!document.getElementById("rescan-steps").hidden && document.getElementById("btn-status-action").hidden`));
-    assert.equal(gw.state.forgottenReplyCount, 1);
-    await saveShot(cdp, phoneSid, "11-forgotten.png");
-    await sleep(1500);
-    assert.equal(gw.state.forgottenReplyCount, 1, "forgotten 状态不应再自动重连");
-    console.log("PASS 12/15 收到 forgotten 后删除设备、显示提示文案且停止自动重连");
-
-    // 用假的剪贴板，测试不改电脑上的剪贴板。
+    // 12. 电脑对带 d 的 Hello 回明文 {"no":"forgotten"}：删掉记住的钥匙，换成配对码那一页，不再拿旧钥匙去试
     const page = (expression) => evalIn(cdp, phoneSid, expression);
     const visit = () => cdp.send("Page.navigate", { url: `http://127.0.0.1:${gw.port}/` }, phoneSid);
+    gw.state.forgetDevice = true;
+    gw.state.forgottenReplyCount = 0;
+    await visit();
+    await waitFor("换成配对码那一页", () => page(`!document.getElementById("pair-layer").hidden && document.getElementById("pair-title").textContent === "电脑上还没打开连接"`));
+    assert.equal(await page(`localStorage.getItem("sp_remote_device")`), null, "收到 forgotten 后必须删除 localStorage 里的设备");
+    assert.equal(gw.state.forgottenReplyCount, 1);
+    assert.ok(gw.state.pairs >= 1);
+    await saveShot(cdp, phoneSid, "11-forgotten.png");
+    await sleep(1500);
+    assert.equal(gw.state.forgottenReplyCount, 1, "不应再拿旧钥匙去试");
+    console.log("PASS 12/15 收到 forgotten 后删掉钥匙，换成配对码");
+
+    // 13. 「放到主屏幕」只教怎么加，不碰剪贴板，也不跟电脑要码
     const portrait = { width: 393, height: 659, deviceScaleFactor: 1, mobile: true };
     await cdp.send("Emulation.setDeviceMetricsOverride", portrait, phoneSid);
     await cdp.send("Emulation.setUserAgentOverride", { userAgent: "Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Mobile Safari/604.1" }, phoneSid);
@@ -1238,53 +1189,22 @@ async function main() {
     await visit();
     await waitFor("固定地址显示放到主屏幕", () => page(`!document.querySelector("#btn-home").hidden && document.querySelector("#btn-home").textContent === "放到主屏幕" && document.querySelector("#status-layer").hidden`));
     await page(`document.querySelector("#btn-home").click()`);
-    await waitFor("密文请求配对码", () => gw.state.homeRequests.length);
-    assert.deepEqual(gw.state.homeRequests, [{ t: "home" }]);
-    assert.ok(await page(`document.querySelector("#btn-home-copy").disabled && document.querySelector("#btn-home-copy").textContent === "正在准备"`));
-    const code = gw.sendHome();
-    await waitFor("收到码后可以复制", () => page(`!document.querySelector("#btn-home-copy").disabled && document.querySelector("#btn-home-copy").textContent === "复制配对码"`));
+    await waitFor("教怎么加", () => page(`!document.querySelector("#home-layer").hidden && !document.querySelector("#home-steps").hidden && document.querySelector("#home-panel").innerText.includes("6 位配对码")`));
     await saveShot(cdp, phoneSid, "12-home-panel.png");
-    await page(`document.querySelector("#btn-home-copy").click()`);
-    await waitFor("复制配对码", () => page(`document.querySelector("#btn-home-copy").textContent === "已复制"`));
-    assert.ok(await page("window.copied") === code);
-    assert.ok(await page(`location.pathname === "/" && !location.search && !location.hash && !document.body.textContent.includes(window.copied)`));
-    console.log("PASS 13/15 固定地址下显示放到主屏幕，收到密文配对码后才能复制");
+    assert.equal(await page("window.copied"), undefined);
+    console.log("PASS 13/15 放到主屏幕只教怎么加，并说打开后会显示配对码");
 
-    // 主屏幕版有独立存储，先清掉 Safari 的配对。
+    // 14. 主屏幕版有独立存储：没有钥匙，打开就是配对码那一页
     await page("localStorage.clear(); sessionStorage.clear()");
     await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
       source: `Object.defineProperty(navigator, "standalone", {value: true});`,
     }, phoneSid);
+    const asked = gw.state.pairs;
     await visit();
-    await waitFor("从 Safari 带配对过来", () => page(`!document.querySelector("#home-form").hidden && document.querySelector("#status-title").textContent === "从 Safari 带配对过来"`));
+    await waitFor("主屏幕打开就是配对码", () => page(`!document.querySelector("#pair-layer").hidden && document.querySelector("#pair-title").textContent === "电脑上还没打开连接"`));
+    assert.ok(gw.state.pairs > asked);
     await saveShot(cdp, phoneSid, "13-home-pair.png");
-    const paste = (value) => page(`(() => {
-      const input = document.querySelector("#home-code");
-      input.value = ${JSON.stringify("  " + value + "  ")};
-      input.dispatchEvent(new Event("input"));
-      const trimmed = input.value === input.value.trim();
-      document.querySelector("#btn-home-connect").click();
-      return trimmed;
-    })()`);
-    const before = gw.state.phoneConnections;
-    for (const invalid of ["bad", "abcdefgh.short", code + ".extra"]) {
-      assert.ok(await paste(invalid));
-      assert.ok(await page(`!document.querySelector("#home-error").hidden && document.querySelector("#home-error").textContent === "配对码不对，回 Safari 重新复制"`));
-    }
-    assert.equal(gw.state.phoneConnections, before);
-    gw.state.forgetDevice = true;
-    assert.ok(await paste(code));
-    await waitFor("旧码作废，回到输入页", () => page(`!document.querySelector("#home-form").hidden && document.querySelector("#home-error").textContent === "配对码过期或用过了，回 Safari 重新复制"`));
-    gw.state.forgetDevice = false;
-    assert.ok(await paste(code));
-    await waitFor("主屏幕用配对码握手后保存新钥匙", async () =>
-      gw.state.deviceHellos.at(-1)?.d === gw.state.homeId &&
-      await page(`JSON.parse(localStorage.getItem("sp_remote_device"))?.key`) === gw.state.keep.key &&
-      await page(`!document.querySelector("#topbar").hidden && document.querySelector("#btn-home").hidden && !location.hash && !location.search`));
-    const helloCount = gw.state.deviceHellos.length;
-    gw.dropPhone();
-    await waitFor("主屏幕自动重连用新钥匙", () => gw.state.deviceHellos.length > helloCount && gw.state.deviceHellos.at(-1).d === gw.state.homeId);
-    console.log("PASS 14/15 主屏幕校验配对码、过期重填、用 d 握手并用新钥匙重连");
+    console.log("PASS 14/15 主屏幕打开没有钥匙，直接是配对码那一页");
 
     // 15. 没有 WebSocket 的旧浏览器应明确说明兼容性问题和下一步，不进入无休止重连。
     const unsupportedTarget = await cdp.send("Target.createTarget", { url: "about:blank" });

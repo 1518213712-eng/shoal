@@ -3,7 +3,7 @@ import { by, button, menu, close, option, holdMenu, toast, el, face, group, icon
 import { composer, type Draft } from "./composer";
 import { jobs, allJobs, file, changes } from "./job";
 import { steps, type Steps } from "./steps";
-import { call, can, present, run, problem } from "./api";
+import { call, can, offline, present, run, problem } from "./api";
 import { activeSteps, blocks, clean, countOf, faceOf, moment, nameOf, pausedAt, shown, since, stand, tally, whyText } from "./facts";
 import { broken, piece } from "./pieces";
 import { seeker } from "./seek";
@@ -24,6 +24,9 @@ export interface Conversation {
   };
   expanded: Set<string>;
   options?: Partial<DeskTalk>;
+  /** 上次问到的改过的文件和全部的活：没接上时先照着画，页面长短才和离开前一样。 */
+  files?: DeskCalls["desk.files"][1];
+  jobs?: DeskTalk["jobs"];
 }
 export function chat(s: DeskTalk, c: Conversation, go: (page: number) => void, select: (id: string) => void, target: string|undefined, actions:(s:DeskTalk)=>void, fresh:()=>void) {
   const root = by("chat"), scroll = el("section", "messages"), latest = tool("到最新", "down", bottom), title = el("h1", "", s.title), note = small(s.now ?? ""), preview = el("canvas");
@@ -198,7 +201,8 @@ export function chat(s: DeskTalk, c: Conversation, go: (page: number) => void, s
       n.append(small(t("已截短，请到电脑上查看全文")));
     return n;
   }
-  let files: DeskCalls["desk.files"][1] | undefined, refreshTimer = 0, inventory = 0;
+  if (offline() && c.jobs) { s.jobs = c.jobs; s.more = 0; }
+  let files = c.files, refreshTimer = 0, inventory = 0;
   async function details() {
     const version = ++inventory;
     const [all, edited] = await Promise.all([
@@ -207,13 +211,13 @@ export function chat(s: DeskTalk, c: Conversation, go: (page: number) => void, s
     ]);
     if (disposed || version !== inventory) return;
     if (all) {
-      s.jobs = all;
+      s.jobs = c.jobs = all;
       subhead();
       s.more = 0;
       for (const i of c.items) if (i.t === "team") list.refresh(i.id);
     }
     if (edited?.files) {
-      files = edited;
+      files = c.files = edited;
       const list = edited.files.map(f=>f.path);
       for (const n of scroll.querySelectorAll<HTMLElement>("[data-item]")) replies.get(n)?.files(list);
     }
@@ -260,24 +264,35 @@ export function chat(s: DeskTalk, c: Conversation, go: (page: number) => void, s
       tail.append(el("div","empty",el("h2","heading",t("下一步想做什么？"))));
     }
   }
-  async function load(before = false, reset = false) {
-    if (disposed || !s.id || before && loading)
+  /** again 是断线接回来：内容没变就一个像素都不动。 */
+  async function load(before = false, reset = false, again = false) {
+    if (disposed || !s.id || before && loading || offline())
       return;
     const version = ++seq;
     loading = true;
     older.disabled = true;
     try {
       if (!before) void details();
-      const page = await call("desk.thread", { id: s.id, before: before ? c.items[0]?.id : undefined });
+      let page = await call("desk.thread", { id: s.id, before: before ? c.items[0]?.id : undefined });
+      // 断着的时候错过了不止一页：往回补到接得上，正读着的那条才不会没了
+      for (let i = 0; again && i < 8 && page.more && c.items.length && !page.items.some(x => c.items.some(y => y.id === x.id)); i++) {
+        const older = await call("desk.thread", { id: s.id, before: page.items[0]?.id });
+        page = { items: [...older.items, ...page.items], more: older.more };
+      }
       if (disposed || version !== seq)
         return;
       const anchor = before || !stick ? list.anchor() ?? c.anchor : c.anchor;
       c.anchor = undefined;
       const overlap = reset ? -1 : c.items.findIndex(x => x.id === page.items[0]?.id);
+      const was = c.items;
       c.items = before ? [...page.items, ...c.items] : [...c.items.slice(0, Math.max(0, overlap)), ...page.items];
       if (before || overlap <= 0)
         c.more = page.more;
       older.hidden = !c.more;
+      if (again && JSON.stringify(was) === JSON.stringify(c.items)) {
+        c.items = was;
+        return;
+      }
       list.refresh();
       busy = active();
       footer();
@@ -290,6 +305,8 @@ export function chat(s: DeskTalk, c: Conversation, go: (page: number) => void, s
         });
       else if (anchor)
         list.restore(anchor);
+      else if (again)
+        bottom();
       else if (!before) {
         if (c.items.length < 10 && (scroll.scrollHeight - scroll.clientHeight < 180 || c.items[0]?.t==="me" && c.items.some(i=>i.t==="team"))) {
           scroll.scrollTop = 0;
@@ -301,7 +318,7 @@ export function chat(s: DeskTalk, c: Conversation, go: (page: number) => void, s
       }
     }
     catch (e) {
-      if (!disposed && version === seq) {
+      if (!disposed && version === seq && !offline()) {
         seek.stop();
         problem(e);
         if (!c.items.length)
@@ -411,11 +428,17 @@ export function chat(s: DeskTalk, c: Conversation, go: (page: number) => void, s
     footer();
     if (c.anchor)
       list.restore(c.anchor);
+    // 还没接上，不会马上有新内容来定位置
+    else if (offline())
+      bottom();
   }
   if (s.id)
     void load();
   document.addEventListener("draft", dock.restore);
-  return { push, reload: () => load(), /** 电脑上的项目、AI 有变化。 */ refresh() { dock.update(); subhead(); footer(); }, dispose() {
+  return { push, reload: () => load(), /** 断了又接上。 */ resync(talk: DeskTalk) {
+      push({ t: "talk", talk });
+      void load(false, false, true);
+    }, /** 记下眼下读到哪。 */ mark() { c.anchor = stick ? undefined : list.anchor(); }, /** 电脑上的项目、AI 有变化。 */ refresh() { dock.update(); subhead(); footer(); }, dispose() {
       disposed = true;
       seek.stop();
       clearInterval(timer); window.removeEventListener("resize",pulse);

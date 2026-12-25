@@ -29,7 +29,6 @@ async function start(opts: { near?: boolean; devices?: Record<string, Uint8Array
     connect: (_peer: Peer, info, dev) => spy.connects.push({ info, dev }),
     device: id => opts.devices?.[id],
     previous: id => opts.devices?.[id],
-    home: () => false,
     allowed: () => opts.allowed ?? true,
     receive: msg => spy.received.push(msg),
     disconnect: () => {},

@@ -5,4 +5,5 @@ dist/
 .DS_Store
 shots/
 !site/media/shots/
+!site/src/live/shots/
 backup-*.tgz

@@ -158,29 +158,3 @@ private struct MockQR: View {
         }.padding(16).background(.white, in: .rect(cornerRadius: 14)).padding(-16).accessibilityHidden(true)
     }
 }
-
-struct Paste: View {
-    let m: AppModel
-    @State private var text = ""
-    @FocusState private var typing: Bool
-    @Environment(\.dynamicTypeSize) private var size
-    @Environment(\.look) private var look
-    var body: some View {
-        PageBody(title: L("paste.title"), done: { m.panel = nil }) {
-                    Text(L("paste.desc")).font(.body).foregroundStyle(look.soft)
-                    let input = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 10))
-                    input {
-                        TextField("", text: $text, prompt: Text("https://"), axis: .vertical).lineLimit(1...4).font(.system(.body, design: .monospaced))
-                            .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().focused($typing).submitLabel(.go)
-                            .accessibilityLabel(L("paste.title")).accessibilityIdentifier("url")
-                        // 系统自己的粘贴按钮：不弹「允许粘贴吗」
-                        PasteButton(payloadType: String.self) { s in Task { @MainActor in text = s.first ?? text; m.linkError = nil } }.labelStyle(.titleOnly).buttonStyle(DeskPress()).tint(look.accent)
-                    }.padding(.leading, 16).padding(8).background(look.fill, in: .rect(cornerRadius: 22))
-                    if let e = m.linkError { Text(e).font(.footnote.weight(.medium)).foregroundStyle(look.ink).accessibilityIdentifier("linkerror") }
-                    WideButton(title: L("paste.connect")) { m.take(text) }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityIdentifier("connect")
-        }
-        .onChange(of: text) { if text.contains("\n") { text = text.replacingOccurrences(of: "\n", with: ""); m.take(text) } }
-        .onAppear { if m.demo == nil { typing = true } }
-
-    }
-}

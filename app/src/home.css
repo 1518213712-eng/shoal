@@ -16,7 +16,7 @@
 @keyframes dot-off { to { transform: scaleY(0); opacity: 0; } }
 
 .home .spend, .home .lineage, .home .outsideList { padding: 20px 10px 0; border-top: 1px solid var(--line); container-type: inline-size; } /* 版面跟着这一块自己的宽度变：左右两栏一收一放，窗口宽度说明不了它有多宽 */
-.shead { display: flex; align-items: center; gap: 12px; min-height: 30px; }
+.shead { display: flex; align-items: center; gap: 12px; min-height: 30px; } .shead :is(h3, .pk) { flex: none; white-space: nowrap; }
 .shead small { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .shead .pk { margin-right: -10px; }
 
@@ -64,6 +64,8 @@
 .accts .qt.low small { color: var(--amber); }
 .accts .qt.wide { grid-column: 2 / 4; }
 .accts .rs { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 英文的「back tomorrow 21:35」一行放不下，折成两行，时间不能被省略掉 */
+.accts .rs:lang(en) { white-space: normal; line-height: 1.2; text-wrap: balance; }
 /* 没有额度数据的几家：安静的一行（放不下就折到下一行，名字不截断），鼠标放上去看全名 */
 .accts-rest { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; min-width: 0; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .accts-rest small { font-size: 12px; color: var(--faint); }
@@ -165,6 +167,8 @@
   .pie { width: 92px; height: 92px; } .pie p b { font-size: 15.5px; }
   .parts li { grid-template-columns: minmax(0, 1fr) 46px 30px; column-gap: 8px; }
   .accts li { grid-template-columns: minmax(70px, 104px) 118px minmax(0, 1fr); column-gap: 10px; }
+  /* 英文的「Only 3% left」「back in 2 h 59 min」更长，刻度条让一点 */
+  .accts li:lang(en) { grid-template-columns: minmax(70px, 98px) 116px minmax(0, 1fr); column-gap: 8px; } .accts .qt:lang(en) s { width: 35px; }
   .hop .hb p.who, .task { grid-template-columns: 96px 168px minmax(0, 1fr) auto; column-gap: 12px; }
 }
 @container (max-width: 660px) {
@@ -172,7 +176,7 @@
   .ledger::before { display: none; }
   .ledger .col + .col { border-top: 1px solid var(--line); }
   .mixed { gap: 26px; }
-  .accts li { grid-template-columns: minmax(92px, 150px) 128px minmax(0, 1fr); column-gap: 14px; }
+  .accts li, .accts li:lang(en) { grid-template-columns: minmax(92px, 150px) 128px minmax(0, 1fr); column-gap: 14px; }
 }
 @container (max-width: 420px) {
   .mixed { gap: 16px; }
@@ -180,6 +184,7 @@
   .accts .qt.wide { grid-column: 2; }
   /* 每行都留出恢复时间那一行的位置，没有的空着，行距才齐 */
   .accts li { grid-template-rows: 24px 18px; }
+  .accts li:lang(en) { grid-template-rows: 24px minmax(18px, auto); }
   .accts .rs { grid-column: 2; align-self: start; }
 }
 @container (max-width: 640px) {
@@ -215,7 +220,6 @@
 .outsideList li b { display: block; font-size: 14px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .outsideList li > small { max-width: 45%; text-align: right; }
 .routing { margin-top: 12px; color: var(--soft); font-size: 12px; line-height: 1.65; overflow-wrap: anywhere; }
-.routing summary { cursor: pointer; color: var(--ink); font-size: 13px; }
 .routing p { margin-top: 5px; }
 .routing li { margin-top: 3px; }
 

@@ -16,17 +16,26 @@ struct PairLink: Equatable {
     static func parse(_ raw: String) -> Result<PairLink, Failure> {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let parts = s.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
-        var origin = String(parts[0])
-        if origin.hasSuffix("/") { origin.removeLast() }
-        guard origin.utf8.allSatisfy({ $0 < 128 }) else { return .failure(.notShoal) }
-        origin = origin.lowercased()
-        if origin.hasPrefix("http://"), !local(String(origin.dropFirst(7).prefix { $0 != ":" })) { return .failure(.notLocal) }
-        if origin.hasPrefix("https://"), origin.hasSuffix(":443") { origin.removeLast(4) }
-        guard socket(origin) != nil else { return .failure(.notShoal) }
+        let origin: String
+        switch address(String(parts[0])) {
+        case let .success(found): origin = found
+        case let .failure(why): return .failure(why)
+        }
         guard parts.count == 2, !parts[1].isEmpty else { return .failure(.noSecret) }
         let hash = String(parts[1])
         guard hash.utf8.count == 22, let secret = B64.decode(hash), secret.count == 16, B64.encode(secret) == hash else { return .failure(.badSecret) }
         return .success(PairLink(origin: origin, secret: secret))
+    }
+
+    /** 只有地址，没有口令。手打的多半不带协议：私网的四段数字走明文，别的都走加密。 */
+    static func address(_ raw: String, typed: Bool = false) -> Result<String, Failure> {
+        var origin = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if typed, !origin.contains("://") { origin = (local(String(origin.prefix { $0 != ":" && $0 != "/" })) ? "http://" : "https://") + origin }
+        if origin.hasSuffix("/") { origin.removeLast() }
+        guard origin.utf8.allSatisfy({ $0 < 128 }) else { return .failure(.notShoal) }
+        if origin.hasPrefix("http://"), !local(String(origin.dropFirst(7).prefix { $0 != ":" })) { return .failure(.notLocal) }
+        if origin.hasPrefix("https://"), origin.hasSuffix(":443") { origin.removeLast(4) }
+        return socket(origin) == nil ? .failure(.notShoal) : .success(origin)
     }
 
     /** 明文只许去私网的 IPv4，和电脑那头出码的范围一样。 */

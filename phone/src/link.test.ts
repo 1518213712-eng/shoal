@@ -8,7 +8,7 @@ import type { MobileReview } from "../../product/phone";
 import { Remote } from "../../hub/src/remote/remote";
 import { RemoteClient } from "./client";
 
-let opened: RemoteClient | undefined;
+let opened: RemoteClient[] = [];
 let dir: string, remote: Remote, hidden: boolean, sockets: WebSocket[], local: ReturnType<typeof storage>, session: ReturnType<typeof storage>;
 let page: Record<string, ((e?: unknown) => void)[]>;
 const fire = (name: string) => { for (const fn of page[name] ?? []) fn(); };
@@ -35,7 +35,7 @@ esac
   hidden = false; sockets = []; page = {}; local = storage(); session = storage();
 });
 afterEach(async () => {
-  opened?.disconnect(); opened = undefined;
+  for (const c of opened.splice(0)) c.disconnect();
   remote.shutdown();
   for (const ws of sockets) ws.terminate();
   await new Promise((r) => setTimeout(r, 20));
@@ -58,7 +58,7 @@ function open(origin: string, hash: string) {
   });
   const phases: string[] = [];
   const client = new RemoteClient({ onState: (s) => { if (phases.at(-1) !== s.phase) phases.push(s.phase); }, onStream() {}, onJpeg() {} });
-  opened = client;
+  opened.push(client);
   client.start();
   return { client, phases };
 }
@@ -95,17 +95,19 @@ it("等电脑点允许时切出去再回来，不会自己断开重来", async (
   await phase(p, "live");
 });
 
-it("电脑那头已经不认这次的口令：重连几次就说清楚，不无限转圈", async () => {
+it("电脑那头已经不认这次的口令：重连几次就给出路，页面一直不换", async () => {
   await remote.start("tunnel");
   const url = new URL(remote.state().url!), p = open(url.origin, url.hash);
   await phase(p, "wait");
   remote.decide(true);
   await phase(p, "live");
-  // 同一个地址换了一张新码：旧口令解不开
-  const ws = sockets.at(-1)!;
-  (remote as unknown as { gate: { offer(): string } }).gate.offer();
+  // 同一个地址换了一张新码，给这台留着的那把也收了：旧口令解不开
+  const ws = sockets.at(-1)!, { gate } = remote as unknown as { gate: { offer(): string; release(): void } };
+  gate.offer(); gate.release();
   ws.terminate();
-  await phase(p, "bad-secret", 9000);
+  await vi.waitFor(() => expect(p.client.snapshot().stale).toBe(true), { timeout: 9000, interval: 10 });
+  expect(p.client.snapshot().held).toBe(true);
+  expect(p.phases.filter((x) => !["connecting", "wait", "live", "reconnecting"].includes(x))).toEqual([]);
 }, 12000);
 
 it("手机上的回答电脑没收：把还等着的那条重新发给手机，不能就此消失", async () => {
@@ -138,9 +140,11 @@ it("同一台手机第二页接管后，第一页停止重连", async () => {
   await phase(first, "wait");
   remote.decide(true, true);
   await phase(first, "live");
+  // 打开过对话的才会收到 moved；这里没接真的对话，占个位
+  Object.assign(remote, { desk: new Proxy({}, { get: (_, k) => k === "opened" || (() => {}) }) });
   const second = open(url.origin, "");
   await phase(second, "live");
-  await phase(first, "closed");
+  await phase(first, "moved");
   expect(sockets).toHaveLength(2);
 });
 
@@ -156,6 +160,23 @@ it("旧页迟到的 forgotten 不删除另一个标签保存的新钥匙", async
   local.setItem("sp_remote_device", JSON.stringify({ ...JSON.parse(old), id: "unknownDevice" }));
   const next = open(url.origin, "");
   local.setItem("sp_remote_device", newer);
-  await phase(next, "forgotten");
+  await phase(next, "pair");
+  expect(next.client.snapshot().forgotten).toBe(true);
   expect(local.getItem("sp_remote_device") === newer).toBe(true);
+});
+
+it("没有钥匙：手机上出 6 位码，电脑上输对了，同一条连接直接进去；下次不用再配", async () => {
+  const url = await fixed(), p = open(url.origin, "");
+  await phase(p, "pair");
+  const code = await vi.waitFor(() => { const c = p.client.snapshot().pair?.code; expect(c).toMatch(/^\d{6}$/); return c!; });
+    const wrong = String((Number(code) + 1) % 1_000_000).padStart(6, "0");
+  expect(await remote.pair(wrong)).toEqual({ no: "none" });
+  expect(p.client.snapshot().phase).toBe("pair");
+  expect(await remote.pair(code)).toEqual({ name: expect.any(String) });
+  await phase(p, "live");
+  expect(sockets).toHaveLength(1);
+  expect(local.getItem("sp_remote_device")).not.toBeNull();
+  const again = open(url.origin, "");
+  await phase(again, "live");
+  expect(again.phases).not.toContain("pair");
 });

@@ -8,6 +8,7 @@ import { redrawQuota } from "../quota";
 import { redrawSettings } from "../settings";
 import { redrawMemo } from "../memo";
 import { redrawPair } from "../pair";
+import { redrawTray } from "../tray";
 import { redrawSkills } from "../skills";
 import { say } from "../data";
 import { drawSide } from "./sidebar";
@@ -28,6 +29,7 @@ export const redrawPage = () => {
   if (S.page === "settings") redrawSettings();
   if (S.page === "memo") redrawMemo();
   if (S.page === "pair") redrawPair();
+  if (S.page === "tray") redrawTray();
   if (S.page === "skills") redrawSkills();
   if (S.page === "table") layout();
 };

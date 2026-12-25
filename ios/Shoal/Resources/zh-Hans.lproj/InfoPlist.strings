@@ -2,5 +2,5 @@ CFBundleDisplayName = "群游";
 CFBundleName = "群游";
 NSCameraUsageDescription = "用相机扫电脑上的二维码来连接，不拍照也不录像。";
 NSLocalNetworkUsageDescription = "手机和电脑在同一个 Wi‑Fi 时，群游经本地网络直接连你的电脑。";
-NSFaceIDUsageDescription = "打开群游前先认一下你，别人拿到手机也动不了你的电脑。";
-NSPhotoLibraryAddUsageDescription = "把你从电脑上选的图片存到照片。";
+NSFaceIDUsageDescription = "认一下是你，别人拿到手机也动不了你的电脑；你选择记住的 Mac 登录密码，也要认过才取得出来。";
+NSPhotoLibraryAddUsageDescription = "把你从电脑上选的图片和视频存到照片。";

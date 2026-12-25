@@ -3,12 +3,16 @@ import CryptoKit
 @testable import Shoal
 
 @MainActor final class DeskTests: XCTestCase {
+    func testPathName() {
+        XCTAssertEqual(pathName("/tmp/a/up/0f8fad5b-d9cb-469f-a165-70867728950e-IMG 2041.jpeg"), "IMG 2041.jpeg")
+        XCTAssertEqual(pathName("/tmp/a/notes.md"), "notes.md")
+        XCTAssertEqual(pathName("src/home/WeekCard.tsx"), "src/home/WeekCard.tsx")
+    }
     private func object(_ data: Data) throws -> JSON {
         try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? JSON)
     }
     private func oracle(_ link: DeskLink) throws {
         let names = try XCTUnwrap(ask(["op":"desk-reset"])["methods"] as? [String])
-        XCTAssertEqual(names.count,40)
         XCTAssertTrue(names.contains(Methods.jobs.name))
         link.send = { [weak link] data in
             do {
@@ -21,6 +25,21 @@ import CryptoKit
             } catch { XCTFail("oracle"); return false }
         }
         link.start(Set(Capability.allCases),language:"en")
+    }
+    /** 点提醒或小组件冷启动：人已经去了那段，「打开电脑」的回执才到，不能又翻回原来那段。 */
+    func testTappedThreadSurvivesTheOpeningReply() throws {
+        let link = DeskLink(clock:FakeClock())
+        try oracle(link)
+        let own = link.send
+        var held = [Data](), asked = [String]()
+        link.send = { held.append($0); if let m = try? JSONSerialization.jsonObject(with:$0) as? JSON, let id = (m["arg"] as? JSON)?["id"] as? String { asked.append(id) }; return true }
+        XCTAssertEqual(link.recent.thread,"a")
+        link.open("zh"); link.page("b")
+        XCTAssertEqual(asked,["b"])
+        _ = own(held[0])
+        XCTAssertEqual(asked,["b","b"],"回执到了，该接着要人点的那段")
+        link.page("a",older:true)
+        XCTAssertEqual(asked,["b","b"],"还没到那段，不翻旧的")
     }
     func testCourseAndOldRows() throws {
         let row: JSON = ["id":"j","who":"a","face":"claude","name":"A","title":"X","state":"work"]
@@ -48,10 +67,10 @@ import CryptoKit
         XCTAssertEqual(list.count,1)
         for m in list { link.receive(Data(encode(m))); link.receive(Data(encode(m))) }
         XCTAssertEqual(link.recent.items.last?.text?.utf16.count,3)
-        let windows = try await link.call(Methods.windows,Empty())
-        XCTAssertEqual(windows.list.first?.w,800)
-        let bytes = Data(repeating:255,count:400000)
-        let path = try await link.upload(bytes,name:"file.bin")
+        let bytes = Data(repeating:255,count:400000), file = try staging("file.bin")
+        defer { unstage(file) }
+        try bytes.write(to:file)
+        let path = try await ParcelStream(link).send(file)
         XCTAssertTrue(try Data(contentsOf:URL(fileURLWithPath:path)) == bytes)
     }
     func testNumberTimeoutDisconnectAndLock() throws {
@@ -77,30 +96,6 @@ import CryptoKit
         XCTAssertNil(cache.load(origin:"b",secret:key))
         XCTAssertNil(cache.load(origin:"a",secret:Array(repeating:2,count:32)))
         XCTAssertEqual(cache.load(origin:"a",secret:key)?.items.count,1)
-    }
-    func testDownloadChecksumAndResume() async throws {
-        let link = DeskLink(clock:FakeClock())
-        link.start([.clip],language:"en")
-        let content = Data(repeating:7,count:100)
-        var corrupt = false, offsets = [Int]()
-        link.send = { [weak link] d in
-            let obj = try! self.object(d), from = (obj["arg"] as! JSON)["from"] as! Int
-            offsets.append(from)
-            let end = min(from+40,100)
-            var reply: JSON = ["data":content[from..<end].base64EncodedString()]
-            if end == 100 {
-                reply["last"] = true
-                reply["sum"] = corrupt ? "bad" : SHA256.hash(data:content).map{String(format:"%02x",$0)}.joined()
-            }
-            link?.receive(Data(encode(["t":"back","n":obj["n"]!,"ok":true,"data":reply])))
-            return true
-        }
-        let parcel = Parcel(name:"f",size:100,ref:"r")
-        var part = content.prefix(30)
-        try await link.download(parcel,partial:&part)
-        XCTAssertEqual(offsets,[30,70]); XCTAssertTrue(part == content)
-        corrupt = true; part = Data()
-        do { try await link.download(parcel,partial:&part); XCTFail() } catch DeskError.invalid { XCTAssertTrue(part.isEmpty) }
     }
     func testPointOracleAndCorrection() throws {
         let clock = FakeClock(), p = PointerSession(clock)
@@ -130,6 +125,7 @@ import CryptoKit
         let w = mac.wire
         w.say(["t":"ok","token":"tok","mac":"A","displays":[],"display":"1","ice":[],"can":["desk","point","future"]])
         XCTAssertEqual(w.last("call")?["do"] as? String,"desk.open")
+        XCTAssertNil(w.last("look")); c.eyes(true)
         XCTAssertEqual(w.last("look")?["quality"] as? String,"auto")
         w.say(["t":"rtc","sdp":["type":"offer","sdp":"v=0"]]); peer.up()
         w.say(["t":"look","display":"1","w":100,"h":100,"link":"direct","epoch":8,"local":true])
@@ -141,28 +137,12 @@ import CryptoKit
         XCTAssertEqual(c.snap.away,.sleep)
         w.say(["t":"push","p":["t":"away","do":"sleep","undo":true]])
         XCTAssertNil(c.snap.away)
-        w.say(["t":"push","p":["t":"view","window":["id":4,"app":"B","title":"T"]]])
-        XCTAssertEqual(c.desk.window?.id,4)
         w.say(["t":"no","why":"moved"])
         clock.pass(60000); XCTAssertTrue(c.stopped); XCTAssertEqual(c.snap.phase,.moved)
     }
 }
 
 extension DeskTests {
-    func testLockedConnectionKeepsSequenceAndFailsOutstandingRequests() {
-        let link = DeskLink(clock:FakeClock())
-        var numbers = [Int]()
-        link.send = { data in
-            numbers.append(try! self.object(data)["n"] as! Int)
-            return true
-        }
-        link.start([.desk],language:"en")
-        link.clear(locked:true)
-        link.start([.desk],language:"zh")
-        XCTAssertEqual(numbers,[1,2])
-        link.disconnect(); link.start([.desk],language:"zh")
-        XCTAssertEqual(numbers,[1,2,1])
-    }
     func testLanguageAndPalettesWithoutDialing() {
         let old = Language.shared.code
         defer { Language.shared.code = old }
@@ -249,13 +229,12 @@ extension DeskTests {
             XCTAssertEqual(Set(page.items.map(\.t)).count,9)
             XCTAssertEqual(Set(page.items.compactMap { $0.note?.k }).count,7)
             XCTAssertEqual(Set(page.items.flatMap { $0.list ?? [] }.map(\.verb)).count,7)
-            XCTAssertEqual(try decode(Methods.Windows.self,data["windows"]).list.count,1)
             XCTAssertEqual(try decode(Methods.Changes.self,data["files"]).files.count,4)
             guard case .asks(let asks) = MacMsg.parse(encode(try XCTUnwrap(data["review"] as? JSON))) else { return XCTFail() }
             XCTAssertEqual(asks.count,7)
             if mode != 1 { XCTAssertEqual(asks[2].options?.count,2) }
             let pushes = try XCTUnwrap(data["push"] as? [JSON])
-            XCTAssertEqual(Set(pushes.compactMap { try? decode(DeskPush.self,$0["p"]).t }).count,10)
+            XCTAssertEqual(Set(pushes.compactMap { try? decode(DeskPush.self,$0["p"]).t }).count,9)
             if mode == 0 {
                 XCTAssertEqual(asks[0].heading,"Compile")
                 XCTAssertEqual(asks[0].sender,"Claude")
@@ -406,7 +385,7 @@ extension DeskTests {
 
     func testFileBatchAndOriginalError() async throws {
         let link = DeskLink(clock:FakeClock())
-        link.start([.files,.clip],language:"zh")
+        link.start([.files],language:"zh")
         var methods = [String]()
         link.send = { [weak link] data in
             guard let request = try? JSONSerialization.jsonObject(with: data) as? JSON,

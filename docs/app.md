@@ -18,6 +18,9 @@
 | 对话、滚动、搜索定位、引用、附件 | `parts/chat`、`parts/chat.css`、`deck`、`rank`、`outline`、`parts/quote`、`files` |
 | 提问、输入、草稿、排队、发送 | `parts/questions`、`ask`、`parts/composer`、`parts/draft`、`drafts`、`parts/queue`、`parts/send` |
 | 按钮、菜单、面板、撤销 | `parts/actions`、`parts/menus`、`parts/panels`、`pop`、`parts/notice` |
+| 中转站（传文件、剪贴板开关、左边栏数字） | `tray`、`tray.css`。约定在 `product/tray.ts` |
+| 连接页：配对码、谁能连进来、我能连谁、电源 | `pair`、`connect`、`pair.css` |
+| 折叠、确认框 | `bits` 的 `fold()` 加 `fold.css`；`confirm` 加 `confirm.css` |
 | 全局分工、对话分工、单个任务 | `table`、`plan`、`parts/plan-actions`、`parts/workers`。模型可选项在 `pick`，滑块样式在 `effort.css` |
 
 ## 不能破坏的约定
@@ -32,3 +35,21 @@
 - 菜单每一级的第一项都是「返回」。拖动收到 `pointercancel` 一律当没拖过。
 - 桌面端的 `t()` 从 `product/i18n` 引入，它包含 `shared` 的词典；从 `shared/i18n` 引入会漏掉桌面专有的英文，`review.test.ts` 会查出来。
 - 演示后台加 `--long` 多一段 600 多条的对话，用来看跳转和跟随末尾。
+- 不用系统自带样子的控件：下拉用 `data-pop` 菜单，折叠用 `fold()`，问一句用 `confirmDanger()`。`node app/src/parts/controls.mjs` 走遍每页和弹出层，找到一处就算不过。
+- 确认框只用自己的 `.confirm-box`，别借 `.reader` 这类别处的类名，后加载的样式会盖掉它的宽度和内边距。
+- 字体只写 `var(--sans)`、`var(--mono)`。光写 `system-ui` 时中文由系统临时补字，补出来的比旁边的英文重一档。
+- 拖进来的文件：在中转站页或左边栏那一项上归中转站，别处还是对话的附件。`tray` 在捕获阶段先接，接了就不再往下传。
+- 中转站的未读数只在窗口有焦点、这一页开着时清零，窗口在后面不算看过。
+- 外壳给不了的动作不列出来：没有 `shark.drag` 不能拖出去，没有 `shark.saveAs` 时只有文字能「存到…」。
+
+## 看界面的脚本
+
+都起冻结在 `/tmp/shoal-base` 的演示后台（`SHOAL_BASE` 可以换地方）和一个无头浏览器，用随机端口和临时主目录，跑完自己收走。共用的部分在 `parts/browser.mjs`。
+
+| 命令 | 做什么 |
+| --- | --- |
+| `node app/src/parts/controls.mjs` | 找自带控件和中英文粗细不一的字，`--old` 查冻结的那份作对照 |
+| `node app/src/parts/keys.mjs` | 只用键盘走配对码、折叠、菜单、确认框和中转站 |
+| `node app/src/parts/shots.mjs <目录> <词>` | 拍图，量确认框，查溢出。词按名字筛，例如 `中文-深`；`其它,中文-深` 拍没列进清单的页 |
+
+演示页的状态写在地址里，用逗号隔开，如 `?demo=codes,old`：`codes` 有设备在等配对码，`old` 有上一版的定时助手，`empty` 中转站是空的，`alone` 没有设备连着，`ask`、`denied` 是剪贴板权限，`off`、`bare`、`asking`、`live`、`fixed`、`error`、`standby`、`starting` 是连接的各个阶段。演示里配对码 000000 是没找到，111111 是门没开，别的都能连上。

@@ -2,19 +2,26 @@ import SwiftUI
 
 struct MoreButton: View {
     let label: String, icon: String, action: () -> Void
-    @Environment(\.look) private var look
     init(_ label: String,_ icon: String,_ action: @escaping () -> Void) {
         self.label = label; self.icon = icon; self.action = action
     }
     var body: some View {
-        Button(action:action) {
-            HStack(spacing:10) {
-                DeskIcon(icon).foregroundStyle(look.accent)
-                Text(T(label)).multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
-            }.padding(.horizontal,12).frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
-            .background(look.paint("on"),in:.rect(cornerRadius:CGFloat(Mobile.look.radius.button)))
-            .contentShape(.rect)
-        }.buttonStyle(DeskPress())
+        Button(action:action) { MoreLabel(label,icon) }.buttonStyle(DeskPress())
+    }
+}
+
+/** 分享要用系统自己的按钮，外观单拿出来，两种按钮才长得一样。 */
+struct MoreLabel: View {
+    let label: String, icon: String
+    @Environment(\.look) private var look
+    init(_ label: String,_ icon: String) { self.label = label; self.icon = icon }
+    var body: some View {
+        HStack(spacing:10) {
+            DeskIcon(icon).foregroundStyle(look.accent)
+            Text(T(label)).multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
+        }.padding(.horizontal,12).frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+        .background(look.paint("on"),in:.rect(cornerRadius:CGFloat(Mobile.look.radius.button)))
+        .contentShape(.rect)
     }
 }
 
@@ -40,7 +47,7 @@ struct MoreButton: View {
                 Action(name:"下一首",icon:"next",media:"next")
             ]
         }
-        if s.can.contains(.power) { list.append(Action(name:"锁屏",icon:"lock")) }
+        if s.can.contains(.power) { list.append(s.macScreen.locked ? Action(name:"解锁",icon:"unlock") : Action(name:"锁屏",icon:"lock")) }
         return list
     }
     func run(_ item: Action,_ m: AppModel) {
@@ -48,7 +55,7 @@ struct MoreButton: View {
         guard m.demo == nil, m.active, !m.locked else { return }
         if let key = item.input { m.client.input(key) }
         else if let media = item.media { m.client.media(media) }
-        else { m.client.desk.request(Methods.perform,.init(do:.lock)) { if case .failure = $0 { m.say(T("电脑没有完成操作")) } } }
+        else if item.icon == "unlock" { m.openMac() } else { m.power(.lock) }
     }
 }
 

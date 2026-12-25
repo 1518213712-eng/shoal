@@ -1,5 +1,9 @@
 :root { --read: var(--sans); }
 html[data-font="serif"], html[data-font="sans"] { --sans: "Shark Sans", "PingFang SC", system-ui, sans-serif; --mono: "Shark Mono", "SF Mono", ui-monospace, Menlo, monospace; }
+/* 界面字体的弯引号是按汉字宽度画的，放在英文里两边空一大截；英文界面只把这四个符号换掉 */
+@font-face { font-family: "Shark Quotes"; font-weight: 400; src: local("HelveticaNeue"), local("Helvetica Neue"); unicode-range: U+2018-2019, U+201C-201D; }
+@font-face { font-family: "Shark Quotes"; font-weight: 500 700; src: local("HelveticaNeue-Medium"), local("Helvetica Neue Medium"); unicode-range: U+2018-2019, U+201C-201D; }
+html:is([data-font="serif"], [data-font="sans"]):lang(en) { --sans: "Shark Quotes", "Shark Sans", "PingFang SC", system-ui, sans-serif; }
 html[data-font="serif"] { --read: "Shark Serif", "Songti SC", "Shark Sans", "PingFang SC", serif; }
 /* 对话正文：AI 说的话。你自己说的那句留在界面字体里，和 Claude 一样。 */
 .say { font-family: var(--read); }

@@ -15,7 +15,8 @@ struct Composer: View {
   @Environment(\.lamp) var light
   @Environment(\.dynamicTypeSize) var size
   @Environment(\.accessibilityReduceMotion) var calm
-  private var open: Bool { expanded || focused || !p.paths.isEmpty }
+  private var open: Bool { expanded || focused || !p.paths.isEmpty || !attaching.isEmpty }
+  private var attaching: [Shelf.Job] { p.m.client.shelf.jobs.filter { $0.attach != nil } }
   private var stop: Bool { p.draft.isEmpty && p.paths.isEmpty && p.talk?.canStop == true }
   var body: some View {
     VStack(spacing: 0) {
@@ -56,6 +57,9 @@ struct Composer: View {
           }.padding(.horizontal, 12)
         }.scrollIndicators(.hidden).font(.footnote)
         look.paint("line").frame(height: 1)
+        if !attaching.isEmpty {
+          VStack(spacing: 6) { ForEach(attaching) { JobRow(shelf: p.m.client.shelf, job: $0) } }.padding(.horizontal, 8).padding(.top, 8)
+        }
         if !p.paths.isEmpty {
           ScrollView(.horizontal) {
             HStack {
@@ -65,7 +69,7 @@ struct Composer: View {
                 } label: {
                   HStack {
                     DeskIcon("close")
-                    Text(URL(fileURLWithPath: file).lastPathComponent)
+                    Text(pathName(file))
                   }.font(.footnote)
                 }
               }
@@ -168,7 +172,12 @@ struct Composer: View {
       .fullScreenCover(isPresented: $camera) {
         Capture { data in
           camera = false
-          if let data { Task { await upload(data, "photo.jpg") } }
+          guard let data, p.m.demo == nil else { return }
+          do {
+            let url = try staging("photo.jpg")
+            try data.write(to: url)
+            p.offer(url, temporary: true)
+          } catch { p.failure = T("没有上传附件") }
         }
       }
   }
@@ -177,13 +186,6 @@ struct Composer: View {
     let trait = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))
     let wide = (text as NSString).size(withAttributes: [.font: UIFont.preferredFont(forTextStyle: .body, compatibleWith: trait)]).width
     return room == 0 || wide <= room ? text : T("说点什么")
-  }
-  private func upload(_ data: Data?, _ name: String) async {
-    guard let data, p.m.demo == nil else { return }
-    do {
-      let path = try await p.m.client.desk.upload(data, name: name)
-      p.paths.append(path)
-    } catch { p.failure = T("没有上传附件") }
   }
   private var canAdd: Bool { p.talk?.state != .unknown && (p.m.demo != nil || p.m.snap.can.contains(.files)) }
   private var add: some View {
@@ -204,7 +206,6 @@ struct Composer: View {
               if p.m.demo == nil { camera = true } else { p.paths.append("Camera.jpg") }
             }, at: 1)
         }
-        if p.m.snap.can.contains(.clip) { rows.append(Option(T("互传"), "swap") { p.m.panel = .transfer }) }
         return rows
       }
     ) {

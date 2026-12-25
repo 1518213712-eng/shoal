@@ -80,11 +80,11 @@ const allowed: Record<string, object> = {
   "file.look": { project: "p", paths: ["x.txt"] },
   "desk.jobs": { talk: "a" }, "desk.files": { talk: "a" }, "desk.put.at": { id: "x" }, "desk.put.drop": { id: "x" },
   "desk.open": {}, "desk.close": {}, "desk.thread": { id: "a" }, "desk.file": { talk: "a", path: "x.txt", want: "text" }, "desk.put": put,
-  "power.state": {}, "power.do": { do: "dark" }, "power.awake": { on: true }, "power.plan": { at: null, do: "wake" }, wake: { macs },
+  "power.state": {}, "power.do": { do: "dark" }, "power.awake": { on: true }, "power.unlock": { pass: "p w" }, wake: { macs },
 };
 it.each(Object.entries(allowed))("%s 允许规定字段，拒绝多余字段、空值和数组", async (op, arg) => {
   const d = device({ power: { "power.state": () => ({} as PowerState), "power.do": () => ({}), "power.awake": () => ({}),
-    "power.plan": () => ({}), wake: () => ({ sent: 1 }) } });
+    "power.unlock": () => ({}), wake: () => ({ sent: 1 }) } });
   for (const bad of [{ ...arg, other: 1 }, null, []]) expect((await d.call(op, bad)).ok).toBe(false);
   expect(d.seen).toEqual([]);
   const data = await d.ok(op, arg);
@@ -94,7 +94,7 @@ it.each(Object.entries(allowed))("%s 允许规定字段，拒绝多余字段、�
 });
 it("没有处理器时不执行电源操作", async () => {
   const d = device();
-  for (const op of ["power.state", "power.do", "power.awake", "power.plan", "wake"]) {
+  for (const op of ["power.state", "power.do", "power.awake", "power.unlock", "wake"]) {
     expect(await d.call(op, allowed[op])).toMatchObject({ ok: false, error: "这台电脑还不支持" });
   }
 });
@@ -140,7 +140,7 @@ const invalid: Record<string, object[]> = {
   "file.look": [{ project: "missing" }, { paths: [] }, { paths: Array(101).fill("x.txt") }],
   "desk.thread": [{ id: "dead" }, { id: "none" }, { before: "other" }], "desk.file": [{ talk: "dead" }, { want: "run" }],
   "desk.put": [{ name: "" }, { id: 1 }, { data: "abcd!" }], "power.do": [{ do: "run" }], "power.awake": [{ on: 1 }],
-  "power.plan": [{ at: -1 }, { do: "off" }], wake: [{ macs: [] }, { macs: ["a"] }],
+  "power.unlock": [{ pass: 1 }, { pass: "x".repeat(257) }], wake: [{ macs: [] }, { macs: ["a"] }],
 };
 it.each(Object.entries(invalid))("%s 拒绝非法参数或不属于该对话的 id", async (op, changes) => {
   const d = device();

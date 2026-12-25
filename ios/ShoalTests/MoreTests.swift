@@ -7,7 +7,7 @@ import CryptoKit
     var denied = false
     var answers = [Beacon]()
     var searches = 0
-    func find(_ ids: Set<String>, done: @escaping ([Beacon]) -> Void) {
+    func find(_ ids: Set<String>?, done: @escaping ([Beacon]) -> Void) {
         searches += 1
         done(answers)
     }
@@ -42,13 +42,7 @@ import CryptoKit
         XCTAssertFalse(Beacon(id:near,address:"http://8.8.8.8:53").matches(near))
     }
 
-    func testBarkAndWake() async {
-        for bad in ["http://host/key","https://a:x@host/key","ftp://host/abc","https://a.org/","https://a.org/k?x=y"] {
-            XCTAssertNil(Methods.Bark.parse(bad,encryption:""))
-        }
-        XCTAssertEqual(Methods.Bark.parse("https://example.com/api/key",encryption:"")?.server,"https://example.com/api")
-        XCTAssertNotNil(Methods.Bark.parse("key",encryption:"0123456789abcdef"))
-        XCTAssertNil(Methods.Bark.parse("key",encryption:"short"))
+    func testWake() async {
         let target = Mac(origin:old,name:"Mac",device:key,added:.now,near:near)
         let helper = Mac(origin:new,name:"Peer",device:.init(id:"p",key:key.key),added:.now,capabilities:["wake"])
         var away = helper
@@ -59,28 +53,8 @@ import CryptoKit
         XCTAssertTrue(Shortcuts().items(Snapshot()).isEmpty)
     }
 
-    private func checkWindowsAndFiles(_ client: RemoteClient) async throws {
+    private func checkFiles(_ client: RemoteClient) async throws {
         let desk = client.desk
-        let list = try await desk.call(Methods.windows, Empty())
-        let id = try XCTUnwrap(list.list.first?.id)
-        let thumb = try await desk.call(Methods.thumb, .init(id: id))
-        XCTAssertNotNil(UIImage(data: try XCTUnwrap(Data(base64Encoded: thumb.image ?? ""))))
-        _ = try await desk.call(Methods.focus, .init(id: id))
-        XCTAssertEqual(desk.window?.id, id)
-        XCTAssertEqual(client.snap.screen, CGSize(width: 800, height: 600))
-        let fit = try await desk.call(Methods.fit, .init(id: id, w: 402, h: 874))
-        XCTAssertEqual(desk.window?.fitted, true)
-        XCTAssertEqual(fit.w, 402)
-        XCTAssertEqual(fit.h, 874)
-        try checkCorners(client, CGSize(width: 402, height: 874))
-        _ = try await desk.call(Methods.back, Empty())
-        XCTAssertNil(desk.window)
-        try checkCorners(client, CGSize(width: 1440, height: 900))
-        _ = try await desk.call(Methods.focus, .init(id: id))
-        _ = try await desk.call(Methods.thumb, .init(id: 8))
-        XCTAssertNil(desk.window)
-        XCTAssertTrue(desk.gone)
-        XCTAssertEqual(client.snap.screen, CGSize(width: 1440, height: 900))
         let draft = try await desk.call(Methods.unsay, .init(talk: "a", item: "b"))
         XCTAssertEqual(draft.text, "queued")
         XCTAssertEqual(draft.files, ["Weather.swift"])
@@ -131,7 +105,7 @@ import CryptoKit
                 XCTAssertLessThanOrEqual(worst, 1)
             }
         }
-        print("联调：Window taps", Int(w), Int(h), "max", worst)
+        print("联调：Taps", Int(w), Int(h), "max", worst)
     }
 
     func testGatewayPairMoveResumeAndDownload() async throws {
@@ -165,14 +139,20 @@ import CryptoKit
         let stream = ParcelStream(desk)
         var pauses = 0
         stream.waiting = { pauses += 1 }
-        _ = try await stream.send(src)
+        let sent = try await stream.send(src)
         XCTAssertEqual(pauses,1)
-        _ = try await desk.call(Methods.write,.text("sample"))
-        let clip = try await desk.call(Methods.read,Empty())
-        XCTAssertTrue(clip.text == "sample")
-        try await stream.receive(XCTUnwrap(clip.files?.first),to:dest)
+        _ = try await desk.call(Methods.clipPut,.text("sample"))
+        let clip = try await desk.call(Methods.clip,Empty())
+        XCTAssertEqual(clip.text,"sample")
+        let id = try await desk.call(Methods.trayAdd,.path(sent)).id
+        let item = try await desk.call(Methods.tray,Empty()).items.first
+        XCTAssertEqual(item?.id,id); XCTAssertEqual(item?.size,bytes.count)
+        _ = try await stream.receive(to:dest) { try await desk.call(Methods.trayTake,.init(id:id)) }
         XCTAssertTrue(try Data(contentsOf:dest) == bytes)
-        _ = try await desk.call(Methods.bark,.init(key:"fake"))
+        _ = try await desk.call(Methods.app,Empty())
+        client.eyes(true)
+        for _ in 0..<100 where client.pointer.encode(.to(x:0,y:0)) == nil { try await Task.sleep(for:.milliseconds(50)) }
+        try checkCorners(client,CGSize(width:1440,height:900))
         let keys: [Reminder] = [.ask,.done,.cut,.quota,.battery]
         for count in 1...5 {
             _ = try await desk.call(Methods.reminders,.init(on:Array(keys.prefix(count))))
@@ -184,7 +164,7 @@ import CryptoKit
         let jobs = try await desk.allJobs("a")
         XCTAssertEqual(jobs.count,100)
         XCTAssertEqual(jobs.first?.id,"j99")
-        try await checkWindowsAndFiles(client)
+        try await checkFiles(client)
         let result = try await get("/stats")
         XCTAssertEqual(result["pages"] as? Int,3)
         XCTAssertGreaterThan(result["resumed"] as? Int ?? 0,2400000)
@@ -200,7 +180,7 @@ import CryptoKit
     var at = 0, peak = 0, inquiries = 0, drops = 0, largest = 0
     var bad = false, lose = false, restart = false, stall = false, missing = false
     init() {
-        link.start([.files,.clip],language:"en")
+        link.start([.files],language:"en")
         link.send = { [weak self] data in
             guard let self, let request = try? JSONSerialization.jsonObject(with:data) as? JSON,
                   let arg = request["arg"] as? JSON, let n = request["n"] as? Int else { return false }
@@ -222,7 +202,7 @@ import CryptoKit
                     self.lose = false
                     if self.restart { self.hash = SHA256(); self.at = 0 }
                     self.link.disconnect()
-                    Task { self.link.start([.files,.clip],language:"en") }
+                    Task { self.link.start([.files],language:"en") }
                     return true
                 }
                 XCTAssertEqual(arg["from"] as? Int,self.at)
@@ -291,7 +271,7 @@ extension MoreTests {
         defer { for url in [tooBig,small,out] { try? FileManager.default.removeItem(at:url) } }
         let peer = Receiver(), stream = ParcelStream(peer.link)
         do { _ = try await stream.send(tooBig); XCTFail() } catch CarryError.size {}
-        do { try await stream.receive(.init(name:"x",size:1,ref:"r"),to:out); XCTFail() } catch CarryError.mismatch {}
+        do { try await stream.receive(to:out) { .init(name:"x",size:1,ref:"r") }; XCTFail() } catch CarryError.mismatch {}
         XCTAssertFalse(FileManager.default.fileExists(atPath:out.path))
         peer.bad = true
         do { _ = try await stream.send(small); XCTFail() } catch CarryError.mismatch {}
@@ -304,8 +284,9 @@ extension MoreTests {
         XCTAssertEqual(peer.drops,2)
         peer.link.disconnect()
     }
-    func testNotificationAddress() async {
-        XCTAssertEqual(Destination(url:URL(string:"shoal://notify?kind=ask&id=A&talk=t1")!),.notice(kind:"ask",id:"A",talk:"t1"))
+    func testAddresses() async {
+        XCTAssertEqual(Destination(url:URL(string:"shoal://new")!),.compose)
+        XCTAssertEqual(Destination(url:URL(string:"shoal://screen")!),.screen)
         XCTAssertNil(Destination(url:URL(string:"shoal://notify?kind=lock")!))
     }
 }
@@ -376,7 +357,7 @@ extension MoreTests {
         p.list = .work
         p.page = -1
         let route = Launch()
-        route.queue(.notice(kind: "ask", id: "A", talk: "t1"))
+        route.queue(.notice(kind: "ask", talk: "t1", origin: nil))
         model.locked = true
         route.navigate(p)
         XCTAssertNotNil(route.pending)
@@ -388,7 +369,7 @@ extension MoreTests {
         XCTAssertNil(model.panel)
         XCTAssertNil(p.list)
         XCTAssertEqual(p.page, 0)
-        XCTAssertEqual(route.ask, "A")
+        XCTAssertEqual(route.ask, "t1")
         XCTAssertEqual(p.recent.thread, "t1")
     }
 }

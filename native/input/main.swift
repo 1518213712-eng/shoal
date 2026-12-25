@@ -1,5 +1,4 @@
 import AppKit
-import IOKit.pwr_mgt
 import Foundation
 import ApplicationServices
 import CoreGraphics
@@ -10,9 +9,6 @@ let dry = CommandLine.arguments.contains("--dry-run")
 var display: CGDirectDisplayID = dry ? 1 : CGMainDisplayID()
 var simulated = CGRect(x:0,y:0,width:1280,height:800)
 var simulatedHz = 60.0
-var cropped = false
-var cropID: Int?
-var region: Region?
 var seq = 0, epoch = 0
 var held = [CGMouseButton]()
 /// 上一下把鼠标挪到了哪儿、什么时候。事件发出去要一会儿才落定，这时问系统拿到的是旧位置：
@@ -138,6 +134,11 @@ func releaseAll() {
     for button in held { mouse(button, false) }
 }
 
+/// 按下时屏幕黑着、那一下已经用来点亮了，后来的抬起没有东西可松。
+func spent(_ msg: Message) -> Bool {
+    msg["k"] as? String == "up" && !(buttons[msg["b"] as? String ?? ""].map { held.contains($0) } ?? false)
+}
+
 func handle(_ msg: Message) {
     guard let k = msg["k"] as? String else { return }
     switch k {
@@ -169,15 +170,13 @@ func handle(_ msg: Message) {
         print("{\"k\":\"at\",\"x\":\(at.x),\"y\":\(at.y)\(extra)}")
         fflush(stdout)
     case "stopFrames": stopFrames()
-    case "wake":
-        if dry { return emit(["event":"wake"]) }
-        // 屏幕黑着的时候连上来什么也看不见：告诉系统「有人在用」，屏幕就亮了
-        var id: IOPMAssertionID = 0
-        IOPMAssertionDeclareUserActivity("Shark Pool" as CFString, kIOPMUserActiveLocal, &id)
+    case "wake": wake()
+    case "light": light()
+    // 正常的一句在读进来时就拿走了（secret(in:)）。走到这儿的写法不对，也要回话，不能让后台干等。
+    case "unlock": say("{\"k\":\"unlocked\",\"ok\":false,\"why\":\"failed\"}")
     case "display":
         releaseAll()
-        let requested = (msg["id"] as? String).flatMap { UInt32($0) }
-        if let id = requested { display = id }
+        if let id = (msg["id"] as? String).flatMap({ UInt32($0) }) { display = id }
         movedAt = .distantPast
         seq = 0
         epoch = msg["epoch"] as? Int ?? 0
@@ -185,28 +184,13 @@ func handle(_ msg: Message) {
             simulated = CGRect(x:r[0], y:r[1], width:r[2], height:r[3])
             simulatedHz = msg["hz"] as? Double ?? 60
         }
-        cropped = msg["crop"] != nil
-        let crop = Crop(msg["crop"])
-        cropID = crop?.id
-        region = crop.flatMap { Region(display:displayBounds(), window:$0.rect) }
-        if cropped && (requested == nil || region == nil) {
-            region = nil
-            stopFrames()
-            return
-        }
         startFrames(msg["quality"] as? String ?? "sharp")
-    case "crop":
-        guard cropped, msg["epoch"] as? Int == epoch, let crop = Crop(msg["crop"]),
-              crop.id == cropID else { return }
-        let next = Region(display:displayBounds(), window:crop.rect)
-        if next?.global == region?.global { return }
-        if next == nil { releaseAll() } else { cancelWheel() }
-        movedAt = .distantPast
-        region = next
-        updateFrames(next)
     default:
-        guard !bounds().isEmpty else { return }
-        guard dry || (AXIsProcessTrusted() && CGDisplayIsActive(display) != 0) else { return }
+        guard !bounds().isEmpty, !unlocking else { return }
+        // 和真鼠标一样，黑着时的这一下只点亮，不算点击也不算打字。抬起不叫醒：按着时屏幕黑了，仍要松开。
+        let asleep = k != "up" && dark()
+        if asleep { touch() }
+        guard dry || AXIsProcessTrusted() else { return }
         inputActivity()
         var flags = CGEventFlags()
         if let raw = msg["mods"] {
@@ -221,12 +205,14 @@ func handle(_ msg: Message) {
                   let x = msg["x"] as? Double, let y = msg["y"] as? Double,
                   (0...1).contains(x), (0...1).contains(y) else { return }
             seq = n
+            if asleep || spent(msg) { return }
             let p = position(x, y, in:bounds())
             if k != "scroll" { cancelWheel() }
             if k != "scroll" || msg["phase"] as? String == "begin" {
                 place(k == "click" ? target(p,msg) : p)
             }
         }
+        if asleep || spent(msg) { return }
         switch k {
         case "move", "to":
             guard let p = here(),
@@ -240,7 +226,6 @@ func handle(_ msg: Message) {
             guard let b = buttons[msg["b"] as? String ?? ""] else { return }
             let count = msg["n"] as? Int ?? 1
             guard (1...3).contains(count) else { return }
-            if cropped && k != "up" { guard let p = here(), bounds().contains(p) else { return } }
             if k != "up" { mouse(b, true, count, flags) }
             if k != "down" { mouse(b, false, count, msg["mods"] == nil ? nil : flags) }
         case "scroll":
@@ -270,13 +255,50 @@ let exits = [SIGTERM, SIGINT, SIGHUP, SIGQUIT].map { sig -> DispatchSourceSignal
     return source
 }
 
-// 标准输入空闲时主线程仍须按刷新率发惯性。同步交接避免把过时的移动积在主队列。
-DispatchQueue.global(qos:.userInteractive).async {
-    while let line = readLine() {
-        if let msg = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? Message {
-            DispatchQueue.main.sync { handle(msg) }
-        }
+func take(_ line: UnsafeRawBufferPointer) {
+    if let pass = secret(in: line) {
+        DispatchQueue.main.sync { unlock(pass) }
+    } else if let msg = try? JSONSerialization.jsonObject(with: Data(line)) as? Message {
+        DispatchQueue.main.sync { handle(msg); if dry { reportMac() } }
     }
+}
+
+// 标准输入空闲时主线程仍须按刷新率发惯性。同步交接避免把过时的移动积在主队列。
+// 密码也从这里进来，所以自己管缓冲区、处理完就清零。readLine 给的字符串清不掉。
+DispatchQueue.global(qos:.userInteractive).async {
+    let size = 1 << 20, buffer = UnsafeMutableRawPointer.allocate(byteCount:size, alignment:16)
+    var used = 0, skipping = false
+    while true {
+        let n = read(0, buffer + used, size - used)
+        if n < 0 && errno == EINTR { continue }
+        if n <= 0 { break }
+        used += n
+        var from = 0
+        while let end = memchr(buffer + from, 10, used - from) {
+            let length = end - (buffer + from)
+            if !skipping { autoreleasepool { take(UnsafeRawBufferPointer(start:buffer + from, count:length)) } }
+            skipping = false
+            from += length + 1
+        }
+        // 没有哪句话会有这么长，丢到下一个换行为止。
+        if used - from == size { skipping = true; from = used }
+        let rest = used - from
+        memmove(buffer, buffer + from, rest)
+        memset_s(buffer + rest, size - rest, 0, used - rest)
+        used = rest
+    }
+    if used > 0 && !skipping { take(UnsafeRawBufferPointer(start:buffer, count:used)) }
+    memset_s(buffer, size, 0, size)
     DispatchQueue.main.sync { releaseAll(); stopFrames(); exit(0) }
 }
+// 万一崩了也不把内存写到磁盘上。
+var noCore = rlimit(rlim_cur:0, rlim_max:0)
+setrlimit(RLIMIT_CORE, &noCore)
+reportMac()
+let watch = DispatchSource.makeTimerSource(queue:.main)
+if !dry {
+    watch.schedule(deadline:.now() + 1, repeating:1, leeway:.milliseconds(100))
+    watch.setEventHandler { reportMac() }
+}
+watch.resume()
 RunLoop.main.run()

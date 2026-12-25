@@ -68,7 +68,8 @@ enum PhoneMsg {
     case eyes(Bool)
     case watch(String?)
     case ping(Int)
-    case rest, bye
+    /** tell：在后台也连着，有事要告诉我。 */
+    case rest(tell: Bool), bye
 
     var json: JSON {
         switch self {
@@ -94,7 +95,7 @@ enum PhoneMsg {
         case let .eyes(on): return ["t":"eyes","on":on]
         case let .watch(talk): return ["t": "watch", "talk": talk ?? NSNull()]
         case let .ping(at): return ["t": "ping", "at": at]
-        case .rest: return ["t": "rest"]
+        case let .rest(tell): return tell ? ["t": "rest", "tell": true] : ["t": "rest"]
         case .bye: return ["t": "bye"]
         }
     }

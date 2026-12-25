@@ -2,18 +2,6 @@
 import SwiftUI
 import UIKit
 
-struct Look: Equatable {
-    var hue = Hue.abyss, night = true
-    var tint: Tint { .of(hue, night: night) }
-    var accent: Color { Color(tint.accent) }
-    /** 浮在水上的字。 */
-    var ink: Color { paint("ink") }
-    var soft: Color { paint("soft") }
-    /** 屏上最要紧的那个按钮：夜里纯白，白天用水色里最深的那个。 */
-    var main: Color { night ? .white : accent }
-    var onMain: Color { night ? Color(0x050918) : .white }
-    var fill: Color { night ? .white.opacity(0.14) : accent.opacity(0.1) }
-}
 extension EnvironmentValues {
     @Entry var look = Look()
 }

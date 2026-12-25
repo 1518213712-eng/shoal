@@ -1,51 +1,56 @@
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { FromShell, ToShell } from "../../../product/shell";
-import type { PowerDo } from "../../../product/desk";
+import type { PowerDo, PowerState } from "../../../product/desk";
+import type { UnlockWhy } from "../../../product/phone";
 import type { Pool } from "../pool/pool";
-import type { Remote } from "../remote/remote";
-import { language } from "../language";
 import { t } from "../../../product/i18n";
 import { PowerError, execute, perform, type Run } from "./actions";
 import { Awake, type Hold } from "./awake";
-import { Night, type NightInput } from "./night";
-import { timerInstalled, manageTimer } from "./plan";
+import { removeTimer, timerInstalled } from "./old";
 import { powerState } from "./state";
 import { createWake } from "./wake";
 
+/** 远程核心给这里用的几样，约定在 docs/pocket.md 第十四节 11。 */
+export interface Link {
+  /** 有设备连着，或者门开着在等记住的设备。 */ readonly standing: boolean;
+  light(): Promise<boolean>;
+  lock(): Promise<void>;
+  unlock(pass: string): Promise<{ ok: boolean; why?: UnlockWhy }>;
+  away(what: "sleep" | "off", undo?: true): Promise<void>;
+}
+/** timer：旧的定时助手还在不在。 */
 export type Driver = { run: Run; timer: () => boolean; hold: Hold; send: Parameters<typeof createWake>[1] };
 type Options = {
-  home: string; helper: string; pool: Pool; remote: Remote; driver?: Driver;
+  home: string; helper: string; pool: Pool; remote: Link; driver?: Driver;
   report(e: Error): void; battery(): void;
 };
+
+const TRIES = 5, PAUSE = 10 * 60_000;
 
 export function powerService(o: Options) {
   const { home, helper, pool, remote } = o;
   const run = o.driver?.run ?? execute, timer = o.driver?.timer ?? timerInstalled;
   const marker = join(home, "power-allowed");
   let ac: boolean | undefined, locked: boolean | undefined, left: number | undefined;
-  let lastInput: number | undefined, injection = -Infinity, used = true, closed = false;
-  let recovered = false, heard = false, revision = 0;
+  let lastInput: number | undefined, injection = -Infinity, closed = false, told = false, revision = 0;
+  let misses = 0, until = 0;
   const awake = new Awake(home, o.driver?.hold);
-  const state = powerState({ helper, awake: () => awake.on, timer, run });
+  const state = powerState({ helper, awake: () => awake.on, run });
   const wake = createWake(state.networks, o.driver?.send);
-  const read = (): NightInput => {
-    const waits: NightInput["waits"][number][] = [];
-    for (const { talk: k } of pool.store.talks.values()) {
-      if (k.gone === "deleted") continue;
-      if (k.quotaWait) waits.push({ ...k.quotaWait, id: `talk/${k.id}/${k.quotaWait.source ?? ""}` });
-      for (const j of k.jobs) if (!j.ext && !j.blocked && j.state !== "done" && j.hold)
-        waits.push({ ...j.hold, id: `job/${k.id}/${j.id}/${j.hold.source ?? ""}` });
+
+  /** 有人要连、有活在做、有活在等额度，三样占一样就不能睡。 */
+  const wanted = () => remote.standing || !!pool.going() || [...pool.store.talks.values()].some(({ talk: k }) =>
+    k.gone !== "deleted" && (!!k.quotaWait || k.jobs.some(j => !j.ext && !j.blocked && j.state !== "done" && !!j.hold)));
+  const sync = () => {
+    if (closed) return;
+    try {
+      awake.update({ want: wanted(), ac, left });
+      told = false;
+    } catch {
+      if (!told) o.report(new PowerError(t("未能保持电脑唤醒")));
+      told = true;
     }
-    return { ac, timer: timer(), awake: awake.on, connected: remote.connected, used, busy: !!pool.going(), waits };
-  };
-  const before = async (what: PowerDo) => {
-    await remote.away(what);
-    if (closed) throw new Error("closed");
-  };
-  const night = new Night({ home, helper, read, before, run, report: o.report, hold: o.driver?.hold });
-  const sync = (force = false) => {
-    if (heard && recovered && !closed) language.run(undefined, () => void night.sync(force).catch(o.report));
   };
   const refresh = async () => {
     const rev = ++revision;
@@ -53,35 +58,62 @@ export function powerService(o: Options) {
     const data = await state.snapshot();
     if (closed || rev !== revision) return;
     left = data.battery?.left;
+    ac ??= data.ac;
     if (locked === undefined) locked = data.locked;
+    sync();
     o.battery();
   };
-  let acting = false;
+  // 电量往下掉没有事件，只能自己看。外壳退了、后台还在干活时，接电拔电也靠它。
+  const poll = setInterval(() => {
+    sync();
+    if (!awake.on || !wanted()) return;
+    const rev = revision;
+    void state.battery().then(data => {
+      // 查的这会儿刚好拔了电：手里这份是旧的。
+      if (closed || rev !== revision) return;
+      if (data.ac !== undefined) ac = data.ac;
+      left = data.battery?.left;
+      sync();
+      o.battery();
+    });
+  }, 60_000);
+  poll.unref();
+
+  // 同一件事不叠着做。关机要等系统一分钟，这期间仍要能点亮屏幕去看是谁拦着。
+  const doing = new Set<string>();
+  const once = async <T>(key: string, fn: () => Promise<T>) => {
+    if (closed || doing.has(key)) throw new PowerError(t("操作太快，请稍后再试"));
+    doing.add(key);
+    try { return await fn(); } finally { doing.delete(key); state.invalidate(); }
+  };
+  const refusal: Record<UnlockWhy, () => string> = {
+    wrong: () => t("密码不对"),
+    dark: () => t("屏幕没有亮，请再试一次"),
+    denied: () => t("请先在电脑上允许群游使用辅助功能"),
+    failed: () => t("电脑没有接受，请在电脑前解锁"),
+  };
+  const unlock = async (pass: string) => {
+    const wait = until - Date.now();
+    if (wait > 0) throw new PowerError(t("试得太多了，{n} 分钟后再试", { n: Math.ceil(wait / 60_000) }));
+    let why: UnlockWhy = "failed";
+    try {
+      const result = await remote.unlock(pass);
+      if (result.ok) { misses = 0; return; }
+      if (result.why && Object.hasOwn(refusal, result.why)) why = result.why;
+    } catch { /* 原来的错误里可能夹着发过去的那句话，不往外带 */ }
+    // 没亮、没权限时还没轮到核对密码，不算一次。
+    if ((why === "wrong" || why === "failed") && ++misses >= TRIES) { misses = 0; until = Date.now() + PAUSE; }
+    throw new PowerError(refusal[why]());
+  };
+
   const local = {
-    "power.state": async () => {
-      const data = await state.state();
-      data.allowed = existsSync(marker);
-      if (night.user) data.plan = night.user; else delete data.plan;
-      return data;
-    },
-    "power.awake": async ({ on }: { on: boolean }) => { awake.set(on); await night.sync(); return {}; },
-    "power.night": (a: { on?: boolean }) => night.night(a),
-    "power.plan": async (a: Parameters<Night["plan"]>[0]) => {
-      if (!timer()) throw new PowerError(t("请先在电脑上授权定时"));
-      await night.plan(a);
-      await refresh();
-      return {};
-    },
+    "power.state": async (): Promise<PowerState> => ({ ...await state.state(), allowed: existsSync(marker) }),
+    "power.awake": async ({ on }: { on: boolean }) => { awake.set(on); await refresh(); return {}; },
   };
   const calls = {
     ...local,
-    "power.timer": async ({ on }: { on: boolean }) => {
-      if (typeof on !== "boolean") throw new TypeError("timer");
-      await manageTimer(on ? "install" : "uninstall", run);
-      await night.sync(true);
-      await refresh();
-      return {};
-    },
+    "power.state": async (): Promise<PowerState> => ({ ...await local["power.state"](), ...(timer() ? { old: true as const } : {}) }),
+    "power.clean": () => once("clean", async () => { await removeTimer(run); return {}; }),
     "power.allow": async () => {
       try {
         await run("/usr/bin/osascript", ["-e", 'tell application "System Events" to get its version']);
@@ -93,29 +125,31 @@ export function powerService(o: Options) {
   const controls = {
     ...local,
     wake: ({ macs }: { macs: string[] }) => wake(macs),
-    "power.do": async ({ do: what }: { do: PowerDo }) => {
-      if (acting || closed) throw new Error("busy");
-      if ((what === "restart" || what === "off") && !existsSync(marker))
-        throw new PowerError(t("请先在电脑上允许群游重启和关机"));
-      acting = true;
+    "power.do": ({ do: what }: { do: PowerDo }) => once(what, async () => {
+      if (what === "off" && !existsSync(marker)) throw new PowerError(t("请先在电脑上允许群游关机"));
       try {
-        await perform(what, { helper, run, before, pressLock: () => remote.lock() });
-        state.invalidate();
+        await perform(what, {
+          helper, run, light: () => remote.light(), lock: () => remote.lock(),
+          before: async () => { await remote.away("off"); if (closed) throw new Error("closed"); },
+        });
         return {};
       } catch (e) {
-        await remote.away(what, true).catch(() => {});
+        if (what === "off") await remote.away("off", true).catch(() => {});
         throw e;
-      } finally { acting = false; }
-    },
+      }
+    }),
+    "power.unlock": ({ pass }: { pass: string }) => once("unlock", async () => {
+      if (typeof pass !== "string" || !pass || pass.length > 1024) throw new PowerError(t("密码不对"));
+      await unlock(pass);
+      return {};
+    }),
   };
+  /** 睡和醒都只是知会一声。连接多半已经断了，说不出去就算了，更不能让系统等着。 */
+  const tell = (undo?: true) => { void (async () => remote.away("sleep", undo))().catch(() => {}); };
   return {
     calls, controls, sync, refresh,
     info: () => ({ plugged: ac, locked, lastInput, lowBattery: ac === false && left !== undefined && left <= 20 }),
-    recovered() { recovered = true; sync(true); },
-    activity(injected: boolean) {
-      if (injected) injection = Date.now();
-      if (!used) { used = true; sync(); }
-    },
+    activity(injected: boolean) { if (injected) injection = Date.now(); },
     async shell(m: FromShell): Promise<ToShell | undefined> {
       if (closed) return;
       if (m.t === "wake") {
@@ -125,27 +159,20 @@ export function powerService(o: Options) {
       if (m.t === "idle") {
         if (!Number.isFinite(m.secs) || m.secs < 0) return;
         const at = Date.now() - m.secs * 1000;
-        if (Math.abs(at - injection) >= 2000) {
-          lastInput = at;
-          if (m.secs < 60) used = true;
-        }
-        sync();
+        // 远程点按也会让系统的空闲时间归零，不能当成有人坐在电脑前。
+        if (Math.abs(at - injection) >= 2000) lastInput = at;
         return;
       }
-      heard = true;
+      if (m.why === "suspend") { tell(); return; }
+      if (m.why === "resume") tell(true);
       ac = m.ac;
       left = undefined;
-      awake.power(ac);
       locked = m.locked;
       if (locked !== undefined) state.lockChanged(locked);
+      sync();
       if (ac) o.battery();
-      if (m.why === "unlock") used = true;
-      if (m.why === "resume") {
-        used = false;
-        void night.resume("unknown").catch(o.report);
-      } else sync(m.why === "start");
       await refresh();
     },
-    close() { closed = true; awake.close(); night.close(); },
+    close() { closed = true; clearInterval(poll); awake.close(); },
   };
 }

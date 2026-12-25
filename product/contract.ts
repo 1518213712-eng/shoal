@@ -2,7 +2,7 @@
 import * as Core from "../shared/contract";
 import type { RemoteState } from "../shared/remote";
 import type { DeskCalls } from "./desk";
-import type { NightCalls } from "./extras";
+import type { TrayLocal, TrayRow } from "./tray";
 import type { Trail } from "./trail";
 export * from "../shared/contract";
 
@@ -58,19 +58,20 @@ export type Job = Core.Job & { hold?: QuotaWait; blocked?: JobBlock; worker?: Wo
 // 只有主对话、模型目录和历史记录携带附加选项。派单和自建成员的协议不变。
 export interface Settings extends Core.Settings { preferReuse?: boolean }
 /** near：在同一个 Wi‑Fi 里等着记住的 App 和 Mac。here 是眼下这个网络打开了没有，open 是门真的开着；没连着能用的网络时不带。 */
-export type Remote = Omit<RemoteState, "phone" | "devices"> & { /** kind 没有的是网页。 */ devices: (RemoteState["devices"][number] & { kind?: "app" | "mac" })[]; near?: { here: boolean; open: boolean }; phone?: NonNullable<RemoteState["phone"]> & { kind?: "app" | "mac"; /** 这台能「允许并记住」：走固定地址的都能，局域网里只有 App 和 Mac 能。 */ keepable?: true } };
+export type Remote = Omit<RemoteState, "phone" | "devices"> & { /** kind 没有的是网页。 */ devices: (RemoteState["devices"][number] & { kind?: "app" | "mac" })[]; near?: { here: boolean; open: boolean }; /** 有几台正显示着配对码，等电脑上输。 */ codes?: number; phone?: NonNullable<RemoteState["phone"]> & { kind?: "app" | "mac"; /** 这台能「允许并记住」：走固定地址的都能，局域网里只有 App 和 Mac 能。 */ keepable?: true } };
 export type AppState = Omit<Core.AppState, "members" | "talks" | "settings" | "remote"> & { members: Member[]; talks: Talk[]; settings: Settings; remote: Remote };
 type Replace<T> = T extends object ? {
   [K in keyof T]: T[K] extends Core.AppState ? AppState : T[K] extends Core.Talk ? Talk :
     T[K] extends Core.Item ? Item : K extends "members" ? Member[] : T[K]
 } : T;
-export type Push = Replace<Core.Push> | { t: "thread-reset"; thread: string };
+export type Push = Replace<Core.Push> | { t: "thread-reset"; thread: string }
+  | { t: "tray"; item: TrayRow } | { t: "tray-gone"; id: string };
 type Base = Core.Calls;
 /** 在说过的话里搜到的一处。who 是说话的人，你自己是 me；sub 是派出去的哪件活。 */
 export interface Found { talk: string; sub?: string; item: string; at: number; who: string; text: string }
 type SkillSet = Base["skills.set"][0] & { scope?: SkillScope; project?: string; refresh?: boolean; public?: boolean };
 type SkillAdd = Base["skills.add"][0] & { public?: boolean; scope?: SkillScope; project?: string };
-export interface Calls extends Omit<Base, "talk.stop" | "talk.send" | "talk.plan" | "lanes.set" | "thread" | "talk.unsay" | "settings.set" | "skills.list" | "skills.set" | "skills.add"> {
+export interface Calls extends TrayLocal, Omit<Base, "talk.stop" | "talk.send" | "talk.plan" | "lanes.set" | "thread" | "talk.unsay" | "settings.set" | "skills.list" | "skills.set" | "skills.add"> {
   "talk.stop": [{ talk: string; waitOnly?: boolean }, object];
   "settings.set": [Partial<Settings>, Base["settings.set"][1]];
   /** aside：有题在等你答，可这句是题弹出来之前就在写的，不是回答。题留着，不收掉。 */
@@ -87,14 +88,14 @@ export interface Calls extends Omit<Base, "talk.stop" | "talk.send" | "talk.plan
   // 这台电脑自己的界面用。手机和别的 Mac 走 desk.ts 里同名的那几个，不走这里。
   "power.state": DeskCalls["power.state"];
   "power.awake": DeskCalls["power.awake"];
-  "power.plan": DeskCalls["power.plan"];
-  "power.night": NightCalls["power.night"];
-  /** 弹一次系统的管理员授权，装上或拆掉定时助手。远程没有这个入口。 */
-  "power.timer": [{ on: boolean }, object];
-  /** 远程重启、关机要系统允许一次，趁人在电脑前先问掉。ok 是系统答应了。 */
+  /** 上一版装的定时助手：弹一次系统的管理员授权，拆干净。 */
+  "power.clean": [object, object];
+  /** 远程关机要系统允许一次，趁人在电脑前先问掉。ok 是系统答应了。 */
   "power.allow": [object, { ok: boolean }];
   /** 眼下这个 Wi‑Fi 里，要不要一直等着记住的 App 和 Mac。每个网络各记各的，到了别处不开门。 */
   "remote.near": [{ on: boolean }, object];
+  /** 手机上显示的 6 位数字，在电脑上输进来就连上并记住它。none 没有哪台在等这个码，off 眼下没开着门。 */
+  "remote.pair": [{ code: string }, { name: string } | { no: "none" | "off" }];
 }
 // 未读只由完成时间和已读游标决定，与本轮的模型选项无关。
 export const unread = Core.unread as (k: Pick<Talk, "state" | "gone" | "seen" | "rounds">) => boolean;

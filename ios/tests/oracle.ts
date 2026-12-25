@@ -42,7 +42,6 @@ function createDesk() {
     state:()=>state, thread:()=>rows, home:dir, root:()=>dir, calls:{} as DeskOptions["calls"],
     mac:{name:"Mac",os:"mac",app:"test"}, log:()=>{}, now:Date.now,
     subscribe(fn) { fire=fn; return ()=>{fire=undefined}; }, push(msg) { pushes.push(msg); },
-    windows: { "windows.list":()=>({list:[{id:4,app:"Test",title:"T",display:"1",w:800,h:540}]}) } as DeskOptions["windows"],
   });
 }
 let desk = createDesk();

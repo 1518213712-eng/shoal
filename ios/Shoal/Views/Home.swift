@@ -115,10 +115,8 @@ struct Arriving: View {
               }
               if let a = s.action {
                 WideButton(
-                  title: L(
-                    a == .retry
-                      ? "action.retry" : a == .restart ? "action.restart" : "action.rescan"),
-                  icon: a == .rescan ? "scan" : "refresh"
+                  title: a == .pair ? T("用配对码连接") : L(a == .retry ? "action.retry" : "action.restart"),
+                  icon: a == .pair ? "keyboard" : "refresh"
                 ) { m.act(a) }.accessibilityIdentifier("act")
               }
               Button {

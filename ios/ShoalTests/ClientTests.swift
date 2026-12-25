@@ -44,7 +44,7 @@ import XCTest
         XCTAssertEqual(mac.wires.count, 2)
     }
     func testEveryRefusalStops() {
-        for (why, want) in [("denied", Phase.denied), ("used", .used), ("expired", .expired), ("closed", .closed), ("busy", .busy)] {
+        for (why, want) in [("denied", Phase.denied), ("used", .used), ("expired", .expired), ("closed", .closed)] {
             client = make(); client.connect(link); let n = mac.wires.count
             mac.wire.say(["t": "no", "why": why])
             XCTAssertEqual(phase, want); clock.pass(60_000); XCTAssertEqual(mac.wires.count, n, why)
@@ -90,11 +90,14 @@ import XCTest
         client.connect(link); mac.ok(mac.wire, keep: DeviceKey(id: "dev", key: "AAAA"))
         XCTAssertTrue(vault.macs.isEmpty); XCTAssertEqual(phase, .live)
     }
-    func testForgottenRemovesTheKeyAndStops() {
-        vault.remember(Mac(origin: link.origin, name: "Mac", device: key, added: .now))
+    /** 电脑不认了：直接给配对码，不用重新扫。 */
+    func testForgottenRemovesTheKeyAndShowsACode() {
+        vault.remember(Mac(origin: link.origin, name: "Mac", device: key, added: .now)); vault.passes.save(link.origin, "x")
         client.connect(vault.macs[0])
-        XCTAssertEqual(phase, .forgotten); XCTAssertTrue(vault.macs.isEmpty)
-        clock.pass(60_000); XCTAssertEqual(mac.wires.count, 1)
+        XCTAssertEqual(phase, .pair); XCTAssertTrue(client.snap.forgotten); XCTAssertTrue(vault.macs.isEmpty); XCTAssertFalse(vault.passes.has(link.origin))
+        XCTAssertEqual(client.snap.pair.code, mac.wire.code); XCTAssertNotNil(client.snap.pair.code)
+        mac.wire.type(client.snap.pair.code); mac.ok(mac.wire, keep: DeviceKey(id: "new", key: key.key))
+        XCTAssertEqual(phase, .live); XCTAssertEqual(vault.macs.map(\.device.id), ["new"]); XCTAssertFalse(client.snap.forgotten)
     }
     /** 迟到的「不认识」只删它那一把，刚换上的新钥匙留着。 */
     func testLateForgottenKeepsANewerKey() {
@@ -102,7 +105,7 @@ import XCTest
         mac.reachable = false
         vault.remember(old); client.connect(old); vault.remember(Mac(origin: link.origin, name: "Mac", device: key, added: .now))
         mac.wire.isOpen = true; mac.wire.onOpen()
-        XCTAssertEqual(phase, .forgotten); XCTAssertEqual(vault.macs.first?.device, key)
+        XCTAssertEqual(phase, .pair); XCTAssertEqual(vault.macs.first?.device, key)
     }
     func testSeveralMacsAreKeptApart() {
         for (i, o) in ["https://a.com", "https://b.com", "http://192.168.1.2:9000"].enumerated() { vault.remember(Mac(origin: o, name: "\(i)", device: DeviceKey(id: "\(i)", key: key.key), added: .now)) }
@@ -116,11 +119,13 @@ import XCTest
         live(); mac.wire.drop(); clock.pass(500)
         XCTAssertEqual(phase, .live); XCTAssertEqual(mac.wire.hello["token"] as? String, "tok"); XCTAssertEqual(phases, [.connecting, .wait, .live, .reconnecting, .live])
     }
-    /** 那头已经不认这次的口令：重连几次就说清楚，不无限转圈。 */
-    func testRepeatedRejectsAfterLiveEndClearly() {
-        live(); mac.psk = [UInt8](repeating: 1, count: 16); mac.wire.drop()
+    /** 那头好像不认这次的口令了：页面不动，说一声，给一条重新配对的路。分不清是网络还是口令，接着试。 */
+    func testRepeatedRejectsAfterLiveSayStaleAndKeepThePage() {
+        live(); let good = mac.psk; mac.psk = [UInt8](repeating: 1, count: 16); mac.wire.drop()
         clock.pass(30_000)
-        XCTAssertEqual(phase, .badSecret); XCTAssertEqual(mac.wires.count, 1 + RemoteClient.rejectsAfterLive); XCTAssertNil(vault.session)
+        XCTAssertEqual(phase, .reconnecting); XCTAssertTrue(client.snap.stale && client.snap.held && client.snap.slow); XCTAssertNotNil(vault.session)
+        mac.psk = good; clock.pass(12_000)
+        XCTAssertEqual(phase, .live); XCTAssertFalse(client.snap.stale || client.snap.slow)
     }
     func testUnreachableKeepsTryingWithBackoffAndSaysStuck() {
         live(); mac.reachable = false; mac.wire.drop()
@@ -133,7 +138,7 @@ import XCTest
     func testRememberedMacOffIsAwayNotForgotten() {
         vault.remember(Mac(origin: link.origin, name: "Mac", device: key, added: .now)); mac.devices["dev"] = key.secret; mac.reachable = false
         client.connect(vault.macs[0]); clock.pass(90_000)
-        XCTAssertEqual(phase, .away); XCTAssertEqual(vault.macs.count, 1)
+        XCTAssertEqual(phase, .reconnecting); XCTAssertTrue(client.snap.held); XCTAssertEqual(vault.macs.count, 1)
         mac.reachable = true; clock.pass(25_000); XCTAssertEqual(phase, .live)
     }
     func testSilentLinkIsNoticed() {
@@ -152,10 +157,10 @@ import XCTest
         live(); let w = mac.wire; client.disconnect(); clock.pass(60_000)
         XCTAssertEqual(w.types().last, "bye"); XCTAssertEqual(phase, .idle); XCTAssertEqual(mac.wires.count, 1); XCTAssertNil(vault.session)
     }
-    func testAppKilledResumesWithinTenMinutes() {
+    func testAppKilledResumesWithinTwelveHours() {
         live(); client = make()
         XCTAssertTrue(client.resume()); XCTAssertEqual(phase, .live)
-        client = make(); XCTAssertFalse(client.resume(now: .now.addingTimeInterval(601))); XCTAssertNil(vault.session)
+        client = make(); XCTAssertFalse(client.resume(now: .now.addingTimeInterval(12 * 3600 + 1))); XCTAssertNil(vault.session)
         client.connect(link); client = make(); XCTAssertFalse(client.resume(), "还没被允许过的不能接着用")
     }
 
@@ -172,9 +177,13 @@ import XCTest
         mac.wire.say(["t": "asks", "list": [["id": "b", "who": "Codex", "title": "new"]]]); XCTAssertEqual(client.snap.asks.first?.title, "new")
         clock.pass(1000); XCTAssertEqual(mac.wires.count, 1)
     }
-    func testLongSleepReconnectsAtOnce() {
-        live(); client.background(); clock.pass(60_000); client.foreground(); clock.pass(1)
-        XCTAssertEqual(mac.wires.count, 2); XCTAssertEqual(phase, .live)
+    /** 睡多久都先问一声：套接字还活着就直接用，没回音才在后面换一条。 */
+    func testLongSleepUsesALiveSocketAndReplacesADeadOne() {
+        live(); client.background(); clock.pass(600_000); client.foreground()
+        mac.wire.say(["t": "pong", "at": Date().timeIntervalSince1970 * 1000]); clock.pass(2500)
+        XCTAssertEqual(mac.wires.count, 1); XCTAssertEqual(phase, .live)
+        client.background(); clock.pass(600_000); client.foreground(); clock.pass(2500)
+        XCTAssertEqual(mac.wires.count, 2); XCTAssertEqual(phase, .live); XCTAssertFalse(phases.contains(.closed))
     }
     func testDiedWhileAsleepComesBackWithoutLeavingTheScreen() {
         live(); client.background(); mac.wire.drop(); clock.pass(3000)

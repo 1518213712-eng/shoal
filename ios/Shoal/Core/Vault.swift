@@ -14,17 +14,20 @@ struct Mac: Codable, Equatable, Identifiable {
     var near, local: String?
     var nets: [String]?
     var asleep: Bool?
-    var bark: Methods.Bark?
     var capabilities: [String]?
+    /** 中转站看到哪儿了，剪贴板对到哪一份了。 */
+    var shelf: Double?, clip: String?
     var lan: String? { local ?? (origin.hasPrefix("http://") ? origin : nil) }
 }
-/** 扫码连上、没被记住的这一次。应用被系统收走了，十分钟内还能接上。 */
+/** 只连这一次的电脑。应用被系统收走了，十二小时内还能接上。口令是扫码的 16 字节，或配对码算出来的 32 字节。 */
 struct Session: Codable, Equatable {
     let origin: String
     let secret: String
     var token: String?
     var at: Date
-    static let lasts: TimeInterval = 600
+    var mac: String?, can: [String]?
+    static let lasts: TimeInterval = 12 * 3600
+    var psk: [UInt8]? { B64.decode(secret).flatMap { $0.count == 16 || $0.count == 32 ? $0 : nil } }
 }
 
 protocol SecretStore: AnyObject {
@@ -50,7 +53,8 @@ final class Keychain: SecretStore {
             let s = SecItemDelete(query(key) as CFDictionary)
             return s == errSecSuccess || s == errSecItemNotFound
         }
-        let set: [CFString: Any] = [kSecValueData: value, kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+        // 锁着屏在后台也要能自己接回去；不同步，也不进备份
+        let set: [CFString: Any] = [kSecValueData: value, kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
         let s = SecItemUpdate(query(key) as CFDictionary, set as CFDictionary)
         if s != errSecItemNotFound { return s == errSecSuccess }
         return SecItemAdd(query(key).merging(set) { $1 } as CFDictionary, nil) == errSecSuccess
@@ -65,8 +69,15 @@ final class MemoryStore: SecretStore {
 
 final class Vault {
     private let store: SecretStore
+    /** 每台电脑的登录密码另存，取的时候要面容。 */
+    let passes: PassStore
     var cache: RecentCache? { store is Keychain ? .local : nil }
-    init(_ store: SecretStore) { self.store = store }
+    init(_ store: SecretStore, passes: PassStore? = nil) {
+        self.store = store
+        self.passes = passes ?? (store is Keychain ? FacePass() : MemoryPass())
+        // 老版本存的钥匙锁屏时读不到，换一次存法
+        if store is Keychain, let old = store.read("macs") { store.write("macs", old) }
+    }
 
     var macs: [Mac] {
         get { read("macs") ?? [] }
@@ -75,6 +86,11 @@ final class Vault {
     var session: Session? {
         get { read("session") }
         set { write("session", newValue) }
+    }
+    /** 上次在看的那台。从系统里划掉再打开，直接进它。 */
+    var last: String? {
+        get { read("last") }
+        set { if newValue != last { write("last", newValue) } }
     }
     func mac(_ origin: String) -> Mac? { macs.first { $0.origin == origin } }
 
@@ -96,7 +112,11 @@ final class Vault {
         guard let data = store.read("macs"), let list = try? JSONDecoder().decode([Mac].self, from: data) else { return false }
         let kept = list.filter { $0.origin != origin || (key != nil && $0.device != key) }
         if session?.origin == origin, !store.write("session", nil) { return false }
-        if list.count != kept.count { cache?.erase() }
+        if list.count != kept.count {
+            cache?.erase()
+            passes.drop(origin)
+            if last == origin { last = nil }
+        }
         if kept.isEmpty { return store.write("macs", nil) }
         guard let encoded = try? JSONEncoder().encode(kept) else { return false }
         return store.write("macs", encoded)
@@ -104,6 +124,8 @@ final class Vault {
 
     func erase() -> Bool {
         cache?.erase()
+        passes.clear()
+        last = nil
         let sessionGone = store.write("session", nil)
         let macsGone = store.write("macs", nil)
         return sessionGone && macsGone

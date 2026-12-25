@@ -4,17 +4,18 @@ import CryptoKit
 enum CarryError: Error { case size, mismatch, missing, changed }
 
 @MainActor final class ParcelStream {
-    nonisolated static let limit = 200 * 1024 * 1024, block = 180 * 1024
+    nonisolated static let limit = 1024 * 1024 * 1024, block = 180 * 1024
     let link: DeskLink
     let id = UUID().uuidString
     var progress: (Int,Int) -> Void = { _,_ in }
     var waiting: () -> Void = {}
     var valid: () -> Bool = { true }
-    init(_ link: DeskLink) { self.link = link }
+    private let owner: UUID
+    init(_ link: DeskLink) { self.link = link; owner = link.owner }
 
     private func check() throws {
         try Task.checkCancellation()
-        if !valid() { throw CancellationError() }
+        if !valid() || link.owner != owner { throw CancellationError() }
     }
     private func recover() async throws -> Int {
         waiting()
@@ -28,7 +29,7 @@ enum CarryError: Error { case size, mismatch, missing, changed }
         }
     }
     private func drop() {
-        if valid() { link.discardUpload(id) }
+        if link.owner == owner { link.discardUpload(id) }
     }
     func send(_ url: URL) async throws -> String {
         let file = try FileHandle(forReadingFrom:url)
@@ -115,18 +116,31 @@ enum CarryError: Error { case size, mismatch, missing, changed }
         guard let bytes = try file.read(upToCount:count), bytes.count == count else { throw CarryError.changed }
         return bytes
     }
-    func receive(_ parcel: Parcel, to url: URL) async throws {
+    /** 取一个文件。断了接着取：ref 只在一条连接里有效，接上以后重新要一个，从写到的地方继续。 */
+    func receive(to url: URL, _ take: () async throws -> Parcel) async throws -> Parcel {
+        var parcel = try await take()
         guard (0...Self.limit).contains(parcel.size) else { throw CarryError.size }
-        try Data().write(to:url,options:[.withoutOverwriting,.completeFileProtection])
+        try Data().write(to:url,options:[.withoutOverwriting,.completeFileProtectionUnlessOpen])
         var verified = false
         defer { if !verified { try? FileManager.default.removeItem(at:url) } }
         let file = try FileHandle(forWritingTo:url)
         defer { try? file.close() }
-        var hash = SHA256(), offset = 0
+        var hash = SHA256(), offset = 0, retries = 0
         progress(0,parcel.size)
         while true {
             try check()
-            let part = try await link.call(Methods.get,.init(ref:parcel.ref,from:offset))
+            let part: Methods.Chunk
+            do { part = try await link.call(Methods.get,.init(ref:parcel.ref,from:offset)) }
+            catch let fault as DeskError {
+                if fault != .disconnected {
+                    guard retries < 2, fault == .timeout || fault == .busy || fault.isRemote else { throw fault }
+                    retries += 1
+                }
+                let next = try await again(take)
+                guard next.size == parcel.size, next.name == parcel.name else { throw CarryError.changed }
+                parcel = next
+                continue
+            }
             try check()
             guard let bytes = Data(base64Encoded:part.data), bytes.count + offset <= parcel.size,
                   (part.last == true) == (bytes.count + offset == parcel.size),
@@ -134,13 +148,23 @@ enum CarryError: Error { case size, mismatch, missing, changed }
             hash.update(data:bytes)
             try file.write(contentsOf:bytes)
             offset += bytes.count
+            retries = 0
             if part.last == true {
                 guard let sum = part.sum else { throw CarryError.missing }
                 guard hash.finalize().hex == sum.lowercased(), try file.seekToEnd() == parcel.size else { throw CarryError.mismatch }
                 verified = true
             }
             progress(offset,parcel.size)
-            if verified { return }
+            if verified { return parcel }
+        }
+    }
+    private func again(_ take: () async throws -> Parcel) async throws -> Parcel {
+        waiting()
+        while true {
+            try check()
+            try await Task.sleep(for:.milliseconds(300))
+            if link.can.isEmpty { continue }
+            do { return try await take() } catch DeskError.disconnected { continue }
         }
     }
 }

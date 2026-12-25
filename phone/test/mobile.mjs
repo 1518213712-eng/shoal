@@ -104,10 +104,10 @@ const media = (value, reduce = true) => send("Emulation.setEmulatedMedia", { fea
 async function pictures() {
   const list = [], scenes = [
     ["", "|.expand", "|[aria-label=收起屏幕]", ""],
-    ["|.machine", "", "", "|[data-name=window]"],
+    ["|.machine", "", "", "|[data-name=power]"],
     ["", "", "", ""],
     ["", "|.side-foot button:last-child", "|#btn-more|#btn-quality", ""],
-    ["page=sidebar|.machine", "page=sidebar|提醒|允许通知", "page=sidebar|.side-foot button:last-child", ""]
+    ["page=sidebar|.machine", "page=sidebar&web|提醒", "page=sidebar|.side-foot button:last-child", ""]
   ];
   for (const [i, [w, h]] of [[1440,900],[1100,760],[900,640],[1180,820],[390,844]].entries()) {
     await send("Emulation.setTouchEmulationEnabled", { enabled: i >= 3, maxTouchPoints: 5 });
@@ -126,8 +126,7 @@ async function pictures() {
       if (q.startsWith("."))
         await click(q);
       for (const action of acts)
-        if (action === "允许通知") await click(".panel-content .primary");
-        else if (action === "提醒" || action === "互传")
+        if (action === "提醒")
           await label(lang === "en" ? "Notifications" : action);
         else
           await click(action);
@@ -208,7 +207,8 @@ async function performanceCheck() {
   const warm = await sample(), first = await sample(), last = await sample(4);
   console.log("heap,nodes", warm, first, last);
   assert.equal(last[1], first[1]);
-  assert(last[2] <= first[2]);
+  // 中间开合了 200 次，真漏至少多 200 个；浏览器自己偶尔多留一两个，不算漏
+  assert(last[2] - first[2] <= 5, `多留了 ${last[2] - first[2]} 个对象`);
 }
 try {
   const task = process.argv[2];
@@ -258,7 +258,7 @@ async function gateway() {
     return c.toDataURL("image/jpeg").split(",")[1];
   })()`).then(raw=>Buffer.from(raw,"base64"));
   const frame = await makeFrame(1440,900), cropFrame = await makeFrame(480,720);
-  let web = false, mode = "live", sendMac, peer, connections = 0, fail = false, dropped = false, allowed = true, plan, uploaded = Buffer.alloc(0), reject = false;
+  let web = false, mode = "live", sendMac, peer, connections = 0, fail = false, dropped = false, allowed = true, screen = { dark: false, locked: false }, tray = [], uploaded = Buffer.alloc(0), reject = false;
   const inputs = [], eyes = [], latencies = [];
   let epoch = 0, picture, since = 0, uploadMode = "";
   const push = p => sendMac({ t: "push", p });
@@ -287,7 +287,7 @@ async function gateway() {
       const m = JSON.parse(text(channel.open(new Uint8Array(raw)).body));
       if (!ready) {
         ready = true;
-        send({ t: "ok", mac: "Test", token: "mock", ice: [], lang: "zh", home: true, displays: [{ id: "1", name: "Test", w: 1440, h: 900 }], display: "1", can: mode === "old" ? undefined : ["desk", "point", "power", "files", "clip", "windows", "night", "notify", ...(process.argv[2]==="raw"?["keys"]:[])], ...(mode === "far" ? { near: "near-test", keep: { id: "device", key: b64(new Uint8Array(32)) } } : {}) });
+        send({ t: "ok", mac: "Test", token: "mock", ice: [], lang: "zh", home: true, displays: [{ id: "1", name: "Test", w: 1440, h: 900 }], display: "1", can: mode === "old" ? undefined : ["desk", "point", "power", "files", "unlock", "tray", "notify", ...(process.argv[2]==="raw"?["keys"]:[])], ...(mode === "far" ? { near: "near-test", keep: { id: "device", key: b64(new Uint8Array(32)) } } : {}) });
         send({ t: "perms", screen: true, input: true });
         picture = (w = 1440, h = 900) => {
           send({ t: "look", display: "1", w, h, link: "relay", local: true, epoch: ++epoch });
@@ -358,29 +358,33 @@ async function gateway() {
           if (uploadMode === "slow") delay = 800;
           if (a.last) result = { path: "/tmp/mock", sum: uploadMode === "bad" ? "00" : sum(uploaded) };
           break;
-        case "windows.list":
-          result = { list: [{ app: "Window", id: 1, title: "Test" }] };
-          break;
-        case "windows.thumb":
-          result = { image: frame.toString("base64") };
-          delay = 220;
-          break;
-        case "windows.back":
-          push({ t: "view" });
-          break;
-        case "windows.focus":
-        case "windows.fit":
-          result = { w: 320, h: 600 };
-          push({ t: "view", window: { id: 1, app: "Window", title: "Test" } });
-          break;
         case "power.state":
-          result = { up: at - 3600000, battery: { left: 70 }, ac: true, awake: false, vault: true, timer: true, allowed, nets: [], plan };
+          result = { up: at - 3600000, battery: { left: 70 }, ac: true, awake: false, vault: true, allowed, nets: [] };
           break;
-        case "power.night":
-          result = { on: !!a.on };
+        case "power.do":
+          if (a.do !== "off") { screen = { dark: a.do === "dark" || screen.dark && a.do !== "light", locked: a.do === "lock" || screen.locked }; push({ t: "mac", ...screen }); }
           break;
-        case "power.plan":
-          plan = a.at ? a : undefined;
+        case "power.unlock":
+          screen = { dark: false, locked: false };
+          push({ t: "mac", ...screen });
+          break;
+        case "tray.list":
+          result = { items: tray };
+          break;
+        case "tray.add":
+          tray = [{ id: "t" + n, kind: a.text ? "text" : "file", ...(a.text && { text: a.text, cut: true }), name: a.text ?? "x.txt", size: 9, at: Date.now(), from: { name: "iPhone", kind: "web" } }, ...tray];
+          push({ t: "tray", item: tray[0] });
+          result = { id: tray[0].id };
+          break;
+        case "tray.text":
+          result = { text: "text" };
+          break;
+        case "tray.take":
+          result = parcel;
+          break;
+        case "tray.drop":
+          tray = tray.filter(x => x.id !== a.id);
+          push({ t: "tray-gone", id: a.id });
           break;
         case "notify.web":
         case "notify.off":
@@ -388,9 +392,6 @@ async function gateway() {
           break;
         case "notify.state":
           result = { way: web ? "web" : undefined, key: "-_8", on: ["ask", "cut", "done"] };
-          break;
-        case "clip.get":
-          result = { text: "text", files: [parcel] };
           break;
         case "file.pick":
           result = parcel;
@@ -458,9 +459,13 @@ async function gateway() {
       await check("desk.open", () => send("Page.navigate", { url: "https://127.0.0.1/#" + b64(psk) }));
       await label("左边栏");
       await tap("提醒", "notify.state");
-      await tap("允许通知", "notify.web");
-      await tap("发一条试试", "notify.test");
-      await tap("关闭通知", "notify.off");
+      await tap("有事弹提醒", "notify.web");
+      for (let i = 0; i < 5; i++) {
+        await waitFor("能勾", () => js('document.querySelectorAll(".kinds [role=checkbox]:enabled").length===5'), 4000, 30);
+        await check("notify.set", () => js('document.querySelectorAll(".kinds [role=checkbox]")[' + i + '].click()'));
+      }
+      await tap("试一条", "notify.test");
+      await tap("有事弹提醒", "notify.off");
       console.log("web push mock OK");
       return;
     }
@@ -468,7 +473,7 @@ async function gateway() {
     await check("desk.open", load);
     assert.equal(calls[0].arg.lang, "zh");
     assert.deepEqual(eyes, [false]);
-    assert(await js('document.querySelector(".messages").textContent.includes("ExtraModel") && document.querySelector(".messages").textContent.includes("other.css")'));
+    await waitFor("余下的活和文件", () => js('document.querySelector(".messages").textContent.includes("ExtraModel") && document.querySelector(".messages").textContent.includes("other.css")'), 4000, 30);
     {
       await check("desk.thread", () => label("读取更早的内容"));
       await sleep(100);
@@ -510,8 +515,10 @@ async function gateway() {
       for (const name of ["照片", "拍照", "文件"]) {
         await label("添加");
         await tap(name, "desk.put");
-        await label("发给它看");
+        await waitFor(name + "挂上了", () => js('!document.querySelector("dialog[open]")'), 3000, 30);
       }
+      assert.equal(await js('document.querySelectorAll(".attachments button").length'), 3);
+      assert.equal(count("desk.put.drop"), 0, "传完的不能又删掉");
       await input(".capsule textarea", "draft");
       await label("左边栏");
       await label("搜索");
@@ -543,43 +550,32 @@ async function gateway() {
       await tap("Chinese", "desk.open");
       await dismiss();
       await check("power.state", () => click(".machine"));
-      for (const action of ["锁屏", "熄屏", "睡眠"])
+      for (const [action, next] of [["锁屏", "解锁"], ["熄屏", "点亮"], ["点亮", "熄屏"]]) {
         await tap(action, "power.do");
+        await waitFor(next, () => js('!!document.querySelector("dialog[open] [aria-label=' + next + ']")&&!document.querySelector("dialog[open] [aria-label=' + action + ']")'), 2200, 30);
+      }
       const press = (name, ev) => js(sel('[aria-label="' + name + '"]') + '.dispatchEvent(new PointerEvent("pointer' + ev + '",{isPrimary:true,button:0}))');
       await press("关机", "down");
       await sleep(180);
       await press("关机", "up");
       assert.equal(count("power.do"), 3);
-      for (const name of ["重启", "关机"])
-        await check("power.do", () => press(name, "down"));
-      await tap("一直叫得到", "power.awake");
-      await tap("夜里叫醒接着做", "power.night");
-      for (const name of ["定时唤醒", "定时开机", "取消定时"]) {
-        await label("定时");
-        await tap(name, "power.plan");
-      }
+      await check("power.do", () => press("关机", "down"));
+      await tap("随时连得上", "power.awake");
       await dismiss();
-      await tap("提醒", "notify.state");
-      await waitFor("guide", () => js('!!document.querySelector(".panel-content>.sub")'));
-      for (let i = 0; i < 5; i++) {
-        await waitFor("enabled", () => js('document.querySelectorAll("[role=switch]:enabled").length===5'));
-        await check("notify.set", () => js('document.querySelectorAll("[role=switch]")[' + i + '].click()'));
-      }
+      await label("中转站");
+      await check("desk.put", () => label("加照片"));
+      await waitFor("照片放进去了", () => tray.length === 1);
+      await check("tray.add", () => js(`(() => { const d = new DataTransfer(); d.setData("text/plain", "foo"); const p = document.querySelector(".paste"); p.focus(); p.dispatchEvent(new ClipboardEvent("paste", { clipboardData: d, bubbles: true, cancelable: true })); })()`));
+      await waitFor("两件", () => js('document.querySelectorAll(".shelf-item").length===2'));
+      await check("tray.text", () => click(".shelf-item"));
+      await label("复制文字");
+      await tap("删掉", "tray.drop");
+      await waitFor("剩一件", () => js('document.querySelectorAll(".shelf-item").length===1'));
+      await click(".shelf-item");
+      await tap("存到手机", "file.get");
+      await waitFor("存下来", () => js("!!window.saved"), 20000);
+      await js("window.saved=false");
       await dismiss();
-      await label("互传");
-      await tap("查看电脑剪贴板", "clip.get");
-      await label("在手机上复制");
-      await input(".clipText", "foo");
-      await tap("发到电脑剪贴板", "clip.set");
-      await label("互传");
-      await tap("照片", "desk.put");
-      await tap("放进电脑剪贴板", "clip.set");
-      await label("互传");
-      await label("查看电脑剪贴板");
-      await tap(parcel.name, "file.get");
-      await label("取消");
-      await sleep(180);
-      assert.equal(count("file.get"), 1);
       await choose("Main");
     }
     const drop = (selector, size = 130000) => js(`(()=>{
@@ -592,15 +588,15 @@ async function gateway() {
     await waitFor("checksum", () => js('document.querySelector(".panel-content")?.textContent.includes("文件校验不一致")'));
     await tap("取消", "desk.put.drop");
     uploadMode = "slow";
-    await check("desk.put", () => drop("#chat"));
+    await check("desk.put", () => drop("#chat",130000));
     await tap("取消", "desk.put.drop");
     uploadMode = "cut";
     const beforeFiles = await js('document.querySelectorAll(".attachments button").length');
-    await check("desk.put.at", () => drop("#chat"));
+    await check("desk.put.at", () => drop("#chat", 260000));
     await waitFor("upload resumed", () => js('document.querySelectorAll(".attachments button").length').then(n=>n===beforeFiles+1));
     const parts = calls.filter(m => m.do === "desk.put").slice(-2);
     assert.equal(parts[0].arg.id, parts[1].arg.id);
-    assert.equal(parts[1].arg.from, 96*1024);
+    assert.equal(parts[1].arg.from, 180*1024);
     await click(".file");
     await tap("存到手机", "file.pick");
     await waitFor("resume", () => js("!!window.saved"), 20000).catch(async (e) => { console.log("resume", connections, calls.slice(-9).map(m => [m.do, m.arg.from]), await js('document.querySelector(".panel-content")?.childElementCount')); throw e; });
@@ -611,29 +607,15 @@ async function gateway() {
     await click(".preview");
     await waitFor("eyes again", () => latencies.length > 1);
     assert.deepEqual(eyes.slice(-3), [true, false, true]);
-    assert(latencies.every(n => n < 300));
+    assert(latencies.every(n => n < 300), "接上画面用了 " + latencies.map(Math.round) + " 毫秒");
     assert(await js('!document.querySelector("#relay-canvas").hidden && document.querySelector("#relay-canvas").width>0'));
     console.log("eyes to decoded ack ms", latencies);
-    await check("clip.set", () => drop("#stage", 25));
+    await check("tray.add", () => drop("#stage", 25));
     for (const name of ["减小音量","增大音量","静音","播放或暂停","上一首","下一首"]) {
       await label("快捷动作");
       await label(name);
     }
     assert.deepEqual(inputs.filter(e=>e.k==="media").map(e=>e.key), ["quieter","louder","mute","play","prev","next"]);
-    await tap("窗口", "windows.list");
-    await check("windows.focus", () => click(".windowCard"));
-    await waitFor("window closed", () => js('!document.querySelector("dialog[open]")'));
-    await sleep(160);
-    await label("窗口");
-    await label("排成竖屏");
-    await check("windows.fit", () => click(".windowCard"));
-    await waitFor("window closed", () => js('!document.querySelector("dialog[open]")'));
-    await sleep(160);
-    await label("窗口");
-    await tap("回整块屏幕", "windows.back");
-    push({ t: "view", gone: true });
-    await sleep(90);
-    assert(await js('document.querySelector("#notice").innerText.includes("窗口")'));
     for (const q of ["清晰", "流畅", "自动"]) {
       await click("#btn-more");
       await click("#btn-quality");
@@ -648,7 +630,7 @@ async function gateway() {
     const n = connections;
     await sleep(1000);
     assert.equal(connections, n);
-    assert(await js('document.querySelector("#status-title").innerText==="已在另一台设备上打开"'));
+    assert(await js('document.querySelector("#status-layer").hidden && document.querySelector(".catching").textContent.includes("已在另一台设备上打开")'));
     mode = "old";
     await load();
     assert(await js('document.querySelector("#chat").hidden&&!document.querySelector("#btn-progress").hidden'));
@@ -705,7 +687,7 @@ async function gateway() {
     sendMac({ t:"cursor",x:.5,y:.5,epoch,seq:inputs.at(-1).seq,shape:"text" });
     await waitFor("cursor",()=>js('getComputedStyle(document.querySelector("#surface")).cursor==="text"'));
     await js('document.querySelector("#surface").dispatchEvent(new WheelEvent("wheel",{deltaX:3.5,deltaY:-13,clientX:'+x+',clientY:'+y+',cancelable:true}))');
-    await sleep(180);
+    await waitFor("滚轮停了", () => inputs.some(e=>e.k==="scroll"&&e.phase==="end"), 3000, 20);
     const wheel=inputs.filter(e=>e.k==="scroll"), r=await rect();
     assert.deepEqual(wheel.map(e=>e.phase),["begin","end"]);
     assert(Math.abs(wheel[0].dy*r.h-13)<.01 && Math.abs(wheel[0].dx*r.w+3.5)<.01);
@@ -755,11 +737,11 @@ async function gateway() {
     await click("#btn-zoom");
     await click(".key-owner");
     await keyboard([["keydown","MetaLeft"]]);
-    push({t:"view",window:{id:2,app:"Test",title:"Window"}});
+    await js('window.dispatchEvent(new Event("blur"))');
     picture(480,720);
     await sleep(200);
     await released();
-    await clicks("window",480,720);
+    await clicks("portrait",480,720);
     await keyboard(pair("KeyA"));
     await sleep(60);
     assert.deepEqual(inputs.filter(e=>e.k==="key").slice(-2).map(e=>[e.key,e.mods]),[["ArrowDown",["shift"]],["a",undefined]]);
@@ -784,7 +766,7 @@ async function gateway() {
     await sleep(180);
     await released();
     reject = true;
-    await click("#btn-status-action");
+    await label("叫醒");
     await sleep(450);
     const log = await js("window.log");
     console.log("Far", log);
@@ -834,8 +816,6 @@ async function tour(wide) {
     await show(".expand");
     await show(".key-owner");
     await show(".key-owner");
-    await show("[data-name=window]");
-    await dismiss();
     await show(".expand");
     await show(".machine");
     await dismiss();
@@ -873,9 +853,6 @@ async function tour(wide) {
   await click("#shade");
   await sleep(500);
   await show(".preview");
-  await show('[data-name="window"]');
-  await show('[aria-label="排成竖屏"]');
-  await dismiss();
   await show("[data-name=bolt]");
   await dismiss();
   await sleep(600);
@@ -914,7 +891,7 @@ async function gallery(task) {
   const views = {
     chat:[""], jobs:["", ".messages"], composer:["page=composer"], menu:["page=menu"], ask:["asks=1"], side:["page=sidebar"], computer:["page=computer"], settings:["page=settings"],
     transfer:["page=sidebar",".side-foot button:nth-child(2)"], notify:["page=sidebar",".side-foot button:nth-child(3)"],
-    windows:["page=screen","[data-name=window]"], shortcuts:["page=screen","[data-name=bolt]"], schedule:["page=computer","[aria-label=定时]"],
+    shortcuts:["page=screen","[data-name=bolt]"],
     search:["page=sidebar","[aria-label=搜索]"], file:["",".file"], lost:["state=reconnecting"], choice:["demo=choice",".ask-allow"], title:["",".subject"]
   };
   for(const theme of ["night","day"]){

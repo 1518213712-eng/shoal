@@ -77,6 +77,7 @@ vi.mock("./water", () => ({
 }));
 vi.mock("./quota", () => ({ closeQuota() {}, openQuota() {} }));
 vi.mock("./pair", () => ({ closePair() {}, openPair() {} }));
+vi.mock("./tray", () => ({ closeTray() {}, openTray() {}, trayEntry: () => "" }));
 vi.mock("./memo", () => ({ closeMemo() {}, openMemo() {} }));
 vi.mock("./skills", () => ({ closeSkills() {}, openSkills() {} }));
 vi.mock("./settings", () => ({

@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct Deck: View {
-  @State var p: Pocket
+  let p: Pocket
   @State var lamp = Light()
   @GestureState var tracking = false
   @State private var warming = false
@@ -10,8 +10,8 @@ struct Deck: View {
   @Environment(\.look) var l
   @Environment(\.accessibilityReduceMotion) var calm
   @Environment(\.scenePhase) var phase
-  init(m: AppModel, frame: LiveFrame) {
-    _p = State(initialValue: Pocket(m))
+  init(_ p: Pocket, frame: LiveFrame) {
+    self.p = p
     self.frame = frame
   }
   private var m: AppModel { p.m }
@@ -82,15 +82,12 @@ struct Deck: View {
         SettingsPage(m: m).padding(frame.insets)
       } else if m.panel == .computer {
         Computer(p: p).padding(frame.insets)
-      } else if m.panel == .transfer {
-        PageBody(title: T("互传"), done: { m.panel = nil }) { TransferPage(m: m) }.padding(
-          frame.insets).onAppear { p.attachTransfer() }
+      } else if m.panel == .shelf {
+        ShelfPage(m: m).padding(frame.insets)
       } else if m.panel == .shortcuts {
         PageBody(title: T("快捷动作"), done: { m.panel = nil }) { ShortcutBoard(m: m) }.padding(frame.insets)
       } else if m.panel == .notice {
         PageBody(title: T("提醒"), done: { m.panel = nil }) { NoticePage(m: m) }.padding(frame.insets)
-      } else if m.panel == .windows {
-        WindowsPage(m: m, size: frame.full).padding(frame.insets)
       } else if m.panel == .guide {
         Guide(mode: m.mode) { m.panel = nil }.padding(frame.insets)
       } else if panel {
@@ -116,6 +113,7 @@ struct Deck: View {
           }
         }
       }
+      .overlay(alignment: .top) { TopLine(m: m, screen: p.page == 1 && !panel).padding(.top, frame.insets.top + (p.page == 1 && !panel ? 2 : 58)) }
       .onChange(of: tracking) { if !tracking { finishDrag() } }
       .onChange(of: p.page, initial: true) {
         lamp.touched = CACurrentMediaTime()
@@ -137,16 +135,7 @@ struct Deck: View {
         m.screenOpen = (!panel || m.panel == .shortcuts) && p.page == 1
       }
       .onChange(of: m.live, initial: true) {
-        if m.live && m.picture.visible { m.client.eyes(m.screenOpen) }
-      }
-      .onChange(of: m.client.desk.gone) {
-        if m.client.desk.gone {
-          if m.panel == .windows { m.panel = nil }
-          m.say(T("窗口已不可用，已回到整块屏幕"), for: 4)
-        }
-      }
-      .onChange(of: m.picture.visible) {
-        if m.picture.visible && !m.screenOpen { m.client.eyes(false) }
+        if m.live && m.demo == nil { m.client.eyes(m.screenOpen) }
       }
       .modifier(DestinationHook(p: p))
       .onDisappear { m.screenOpen = false }
@@ -190,10 +179,12 @@ struct Deck: View {
         BoardView().environment(p.board).padding(frame.insets).padding(8)
       }
       if !m.snap.asks.isEmpty && p.page == -1 && !p.board.active {
-        AskDeck(m: m, room: frame.full.height * 0.55, desk: p.desk).frame(width: left - 8).padding(
+        AskDeck(m: m, room: frame.full.height * 0.48, desk: p.desk)
+          // 底下是列表，光靠玻璃两层字会叠在一起
+          .background(l.paint("thick"), in: .rect(cornerRadius: 24)).frame(width: left - 8).padding(
           .leading, 8
         ).padding(
-          .bottom, frame.insets.bottom
+          .bottom, max(8, frame.insets.bottom) + p.entries + 8
         ).frame(maxHeight: .infinity, alignment: .bottom)
       }
       screen.geometryGroup().modifier(Slide(pull: pull, page: p.page, index: 1, width: width))
@@ -224,6 +215,34 @@ struct Deck: View {
       .accessibilityHidden(true)
       Live(m: m, frame: f) { p.page = 0 }
     }.frame(width: width, height: f.full.height)
+  }
+}
+
+/** 顶上浮着的一行：没接上时说一声，做完了什么也说一声。不占位置，底下的内容不动。 */
+private struct TopLine: View {
+  let m: AppModel, screen: Bool
+  @Environment(\.look) private var look
+  var body: some View {
+    let hush = m.hush
+    ZStack {
+      if let text = hush?.text ?? (screen ? nil : m.flash) {
+        HStack(spacing: 9) {
+          if hush?.spin == true { ProgressView().controlSize(.small).tint(look.ink) }
+          Text(text).fixedSize(horizontal: false, vertical: true)
+          if let button = hush?.button {
+            Button(button) { m.hushed() }.foregroundStyle(look.accent).fontWeight(.semibold).frame(minHeight: 44)
+          }
+        }
+        .font(.footnote.weight(.medium)).foregroundStyle(look.ink).multilineTextAlignment(.center)
+        .padding(.horizontal, 16).padding(.vertical, hush?.button == nil ? 8 : 0).frame(minHeight: 36)
+        .pane(17, small: true).padding(.horizontal, 16)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("hush")
+        .transition(.opacity)
+      }
+    }
+    .animation(.smooth(duration: 0.25), value: hush)
+    .allowsHitTesting(hush?.button != nil)
+    .onChange(of: hush?.text) { if let text = hush?.text { UIAccessibility.post(notification: .announcement, argument: text) } }
   }
 }
 

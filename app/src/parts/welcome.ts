@@ -178,15 +178,6 @@ export function drawWelcome() {
             drawWelcome();
           })
           .catch(say);
-      else {
-        const path = window.prompt(tr("文件夹路径"), welcomePath);
-        if (path) {
-          welcomePath = path.trim();
-          welcomeName = welcomePath.split("/").filter(Boolean).at(-1) ?? welcomePath;
-          welcomeKey = "";
-          drawWelcome();
-        }
-      }
     },
     onNext: (step) => {
       if (step !== 2) return true;

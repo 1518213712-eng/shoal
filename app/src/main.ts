@@ -1,6 +1,7 @@
 import "./style.css";
 import { initComputers } from "./connect";
 import { redrawPair } from "./pair";
+import { initTray } from "./tray";
 import { drawSide } from "./parts/sidebar";
 import "./side.css";
 import "./polish.css";
@@ -8,6 +9,7 @@ import "./composer.css";
 import "./effort.css";
 import "./shoal.css";
 import "./light.css";
+import "./fold.css";
 import "./tracks.css";
 import "./deck.css";
 import "./parts/events";
@@ -102,7 +104,8 @@ onFiles(
   (x) => toast(x),
 );
 // 输入框（附件、提问、排队让它变高）此刻多高，聊天区就在它上面多少之前淡完、留白；样式见 style.css 的 #chat
-new ResizeObserver(() => document.documentElement.style.setProperty("--raft-h", `${$("#raft").offsetHeight}px`)).observe(
+// 只设在 #chat 上：设在根上，打字换一行就要把整页的样式重算一遍
+new ResizeObserver(() => $("#chat").style.setProperty("--raft-h", `${$("#raft").offsetHeight}px`)).observe(
   $("#raft"),
 );
 new ResizeObserver(() => {
@@ -132,5 +135,6 @@ new ResizeObserver(() => {
 shell?.onGo((id) => see(id));
 drawAll();
 initComputers(drawSide, redrawPair);
+initTray(drawSide, (x) => toast(x));
 connect();
 requestAnimationFrame(loop);

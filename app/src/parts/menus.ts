@@ -1,4 +1,6 @@
 import { computerMenu } from "../connect";
+import { lanMenu } from "../pair";
+import { trayMenu } from "../tray";
 import { toast } from "./notice";
 import { say, type Talk, type Project, member, PROJECTS, ai, LEADS } from "../data";
 import { forgetConversationDrafts, forgetDraft, draftId, forgetProjectDrafts } from "./draft";
@@ -86,6 +88,8 @@ export const archiveProject = (p: Project) =>
   );
 export const MENUS: Record<string, (el: HTMLElement) => Opt[]> = {
   computers: computerMenu,
+  lan: lanMenu,
+  tray: trayMenu,
   ...tableMenus,
   speed: () => {
     const id = who(),

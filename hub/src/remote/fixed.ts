@@ -18,8 +18,6 @@ interface Saved {
   fixed?: { host: string; tunnel: string; cred: string };
   always: boolean;
   devices: Device[];
-  /** 待领不占记住的手机名额，避免要个码就挤掉一台。 */
-  pending?: Device & { until: number };
   /** 我们自己建过解析的域名。只有这些才敢覆盖旧记录：别的名字上已经有东西，可能是用户的网站。 */
   made: string[];
 }
@@ -31,7 +29,7 @@ const MOST = 8;
 export class Fixed {
   private v: Saved = { always: true, devices: [], made: [] };
   private readonly file: string;
-  constructor(private readonly dir: string, private readonly bin: () => string | undefined, private readonly log: (s: string) => void, private readonly home = os.homedir(), private readonly now = Date.now) {
+  constructor(private readonly dir: string, private readonly bin: () => string | undefined, private readonly log: (s: string) => void, private readonly home = os.homedir()) {
     this.file = path.join(dir, "remote.json");
     try {
       const r = JSON.parse(fs.readFileSync(this.file, "utf8")) as Partial<Saved>, f = r.fixed;
@@ -40,18 +38,9 @@ export class Fixed {
         devices: (Array.isArray(r.devices) ? r.devices : []).filter((d) => d && typeof d.id === "string" && unb64(String(d.key))?.length === 32 && typeof d.name === "string"),
         ...(f && HOST.test(String(f.host)) && UUID.test(String(f.tunnel)) && typeof f.cred === "string" ? { fixed: { host: f.host, tunnel: f.tunnel, cred: f.cred } } : {}),
       };
-      const p = r.pending;
-      if (p && typeof p.id === "string" && typeof p.name === "string" && unb64(String(p.key))?.length === 32 && Number.isFinite(p.until)) {
-        this.v.pending = p;
-        this.expire();
-      }
     } catch { /* 第一次 */ }
   }
-  private expire() {
-    if (this.v.pending && this.v.pending.until <= this.now()) delete this.v.pending;
-  }
   private save() {
-    this.expire();
     fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const tmp = `${this.file}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(this.v), { mode: 0o600 }); fs.renameSync(tmp, this.file);
   }
@@ -63,42 +52,36 @@ export class Fixed {
     return this.v.devices.map(({ key: _, kind, local, ...d }) => ({ ...d, ...(kind && { kind }) }));
   }
   private find(id: string) {
-    this.expire();
-    return this.v.pending?.id === id ? this.v.pending : this.v.devices.find((x) => x.id === id);
+    return this.v.devices.find((x) => x.id === id);
   }
-  get hasFixed() { return this.v.devices.some(d => !d.local); }
   get hasNative() { return this.v.devices.some(d => d.kind === "app" || d.kind === "mac"); }
   key(id: string, near = false): Uint8Array | undefined {
     const d = this.find(id);
-    if (!d || (near ? !d.kind || d === this.v.pending : d.local)) return;
+    if (!d || (near ? !d.kind : d.local)) return;
     return unb64(d.key);
   }
-  pend(name: string, now: number) {
-    const id = b64(randomBytes(8)), key = b64(randomBytes(32));
-    this.v.pending = { id, key, name, added: now, until: now + 600000 };
-    this.save();
-    return { id, key };
+  /** 同名的往后加号：两台都叫 iPhone，列表里就分不清要忘掉哪台。 */
+  private free(name: string) {
+    const taken = new Set(this.v.devices.map(d => d.name));
+    let out = name;
+    for (let i = 2; taken.has(out); i++) out = `${name} ${i}`;
+    return out;
   }
-  remember(name: string, now: number, homeId?: string, kind?: Device["kind"], local?: true) {
-    const d: Device = { kind, local, id: homeId ?? b64(randomBytes(8)), key: b64(randomBytes(32)), name, added: now, seen: now, ...(homeId ? { home: true } : {}) };
+  remember(name: string, now: number, kind?: Device["kind"], local?: true) {
+    const d: Device = { kind, local, id: b64(randomBytes(8)), key: b64(randomBytes(32)), name: this.free(name), added: now, seen: now };
     // 太多了就丢最久没来的：一个人没有这么多手机
     this.v.devices = [d, ...this.v.devices].sort((a, b) => (b.seen ?? b.added) - (a.seen ?? a.added)).slice(0, MOST);
     this.save();
-    return { id: d.id, key: d.key };
+    return { id: d.id, key: d.key, name: d.name };
   }
   returning(id: string, now: number) {
     const d = this.find(id);
     if (!d) return;
-    if (d === this.v.pending) {
-      delete this.v.pending;
-      return { name: d.name, keep: this.remember(d.name, now, id) };
-    }
     d.seen = now;
     this.save();
     return { name: d.name };
   }
-  /** 还没领走的主屏幕码一起作废：不然刚移除的手机十分钟内还能拿它回来。 */
-  forget(id: string) { this.v.devices = this.v.devices.filter((x) => x.id !== id); delete this.v.pending; this.save(); }
+  forget(id: string) { this.v.devices = this.v.devices.filter((x) => x.id !== id); this.save(); }
   /** cloudflared 登录过没有。 */
   loggedIn() { return fs.existsSync(path.join(this.home, ".cloudflared", "cert.pem")); }
 
@@ -145,7 +128,7 @@ export class Fixed {
   /** 不用了：隧道删掉，凭据删掉，记住的手机也忘掉（它们只认这个网址）。域名上那条解析 cloudflared 删不了。 */
   async drop(signal?: AbortSignal) {
     const f = this.v.fixed; if (!f) return;
-    delete this.v.fixed; delete this.v.pending; this.v.devices = this.v.devices.filter(d => d.local); this.save();
+    delete this.v.fixed; this.v.devices = this.v.devices.filter(d => d.local); this.save();
     await this.run(["tunnel", "delete", "-f", f.tunnel], 30000, signal);
     fs.rmSync(f.cred, { force: true });
   }

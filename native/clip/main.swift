@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -7,6 +8,12 @@ typealias Reply = [String: Any]
 
 enum Failure: String, Error {
     case denied, protected, changed, large, unsupported, invalid, failed
+    /// 系统每次都要问；还没问过；里面什么都没有。
+    case ask, unasked, empty
+}
+
+func sum(_ data: Data) -> String {
+    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
 }
 
 func status(_ board: NSPasteboard) -> String {
@@ -55,55 +62,167 @@ func protected(_ type: NSPasteboard.PasteboardType) -> Bool {
         || marker == "pasteboard generator type" || marker == "com.apple.pasteboard.concealed"
 }
 
-func get(_ board: NSPasteboard, output: String) throws -> Reply {
-    guard status(board) != "alwaysDeny" else { throw Failure.denied }
+// 苹果的通用剪贴板已经替同一个人的几台设备对过了。再传一遍会和它互相倒，读它还要等另一台设备把内容送过来。
+func handedOver(_ type: NSPasteboard.PasteboardType) -> Bool {
+    type.rawValue.lowercased() == "com.apple.is-remote-clipboard"
+}
+
+/// prompt：0 系统会弹窗就不读；1 从没问过的可以让它问这一次；2 每次都问也读。
+struct Limits { let prompt: Int, text: Int, image: Int }
+
+func get(_ board: NSPasteboard, output: String, limits: Limits) throws -> Reply {
     let count = board.changeCount
+    do { return try content(board, count: count, output: output, limits: limits) }
+    catch let error as Failure { return ["error": error.rawValue, "count": count] }
+}
+
+func content(_ board: NSPasteboard, count: Int, output: String, limits: Limits) throws -> Reply {
+    switch status(board) {
+    case "alwaysDeny": throw Failure.denied
+    case "ask" where limits.prompt < 2: throw Failure.ask
+    case "default" where limits.prompt < 1: throw Failure.unasked
+    default: break
+    }
+    // 只看类型不算读内容，系统不会问。空的、保密的在这里就挡掉。
+    guard let types = board.types, !types.isEmpty else { throw Failure.empty }
+    func hidden() -> Bool {
+        board.types?.contains(where: protected) == true
+            || board.pasteboardItems?.contains(where: { $0.types.contains(where: protected) }) == true
+    }
+    guard !types.contains(where: protected) else { throw Failure.protected }
+    guard !types.contains(where: handedOver), !types.contains(.fileURL) else { throw Failure.unsupported }
     guard let items = board.pasteboardItems, let first = items.first else {
-        throw status(board) == "alwaysDeny" ? Failure.denied : Failure.unsupported
+        // 明明有类型却拿不到东西，是系统或者人拦下了。
+        throw board.changeCount == count ? Failure.denied : Failure.changed
     }
     // 第二项也可能是保密标记，检查完所有类型才能取数据。
-    guard !items.contains(where: { $0.types.contains(where: protected) }),
-          board.types?.contains(where: protected) != true else { throw Failure.protected }
-    if items.contains(where: { $0.types.contains(.fileURL) }) {
-        guard items.count <= 64 else { throw Failure.large }
-        let files = try items.map { item -> String in
-            guard let raw = item.string(forType: .fileURL), let url = URL(string: raw),
-                  url.isFileURL, ["", "localhost"].contains(url.host ?? ""),
-                  url.path.hasPrefix("/") else { throw Failure.unsupported }
-            return url.path
-        }
-        guard count == board.changeCount else { throw Failure.changed }
-        return ["files": files]
-    }
+    guard !hidden() else { throw Failure.protected }
+    guard !items.contains(where: { $0.types.contains(.fileURL) }) else { throw Failure.unsupported }
     let kind: String, data: Data
-    let types: [NSPasteboard.PasteboardType] = [.png, .tiff] + first.types.filter {
+    let images: [NSPasteboard.PasteboardType] = [.png, .tiff] + first.types.filter {
         UTType($0.rawValue)?.conforms(to: .image) == true
     }
-    if let type = types.first(where: first.types.contains), let bytes = first.data(forType: type) {
+    if let type = images.first(where: first.types.contains), let bytes = first.data(forType: type) {
         kind = "image"
         data = try png(bytes)
     } else if let text = first.string(forType: .string) {
+        guard !text.isEmpty else { throw Failure.empty }
         kind = "text"
         data = Data(text.utf8)
-    } else { throw Failure.unsupported }
+    } else {
+        let wanted = first.types.contains(.string) || images.contains(where: first.types.contains)
+        throw count != board.changeCount ? Failure.changed : wanted ? Failure.denied : Failure.unsupported
+    }
+    // 有的应用先放正文、后补保密标记，补的时候编号不变。
+    guard !hidden() else { throw Failure.protected }
     guard count == board.changeCount else { throw Failure.changed }
-    guard data.count <= limit else { throw Failure.large }
-    try data.write(to: URL(fileURLWithPath: output), options: .withoutOverwriting)
-    return ["kind": kind]
+    guard data.count <= (kind == "image" ? limits.image : limits.text) else { throw Failure.large }
+    guard FileManager.default.createFile(atPath: output, contents: data, attributes: [.posixPermissions: 0o600])
+    else { throw Failure.failed }
+    return ["kind": kind, "count": count, "sum": sum(data)]
+}
+
+/// 小图。只从传进来的文件描述符读，不碰剪贴板，也不碰路径。
+func thumb() throws -> Reply {
+    let source = FileHandle(fileDescriptor: 3, closeOnDealloc: true)
+    let bytes = try source.read(upToCount: limit + 1) ?? Data()
+    guard bytes.count <= limit else { throw Failure.large }
+    guard let src = CGImageSourceCreateWithData(bytes as CFData, nil),
+          let info = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+          let w = info[kCGImagePropertyPixelWidth] as? Int, let h = info[kCGImagePropertyPixelHeight] as? Int,
+          w > 0, h > 0 else { throw Failure.unsupported }
+    // 声明的像素数能撑爆内存，先看再解。
+    guard w <= 100_000_000 / h else { throw Failure.large }
+    let options: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceShouldCacheImmediately: true,
+        kCGImageSourceThumbnailMaxPixelSize: 320
+    ]
+    guard let small = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary),
+          let space = CGColorSpace(name: CGColorSpace.sRGB),
+          let canvas = CGContext(data: nil, width: small.width, height: small.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                 space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+    else { throw Failure.unsupported }
+    // JPEG 没有透明，不先铺白会变成黑底。
+    let all = CGRect(x: 0, y: 0, width: small.width, height: small.height)
+    canvas.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+    canvas.fill(all)
+    canvas.draw(small, in: all)
+    let out = NSMutableData()
+    guard let image = canvas.makeImage(),
+          let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil)
+    else { throw Failure.failed }
+    CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.72] as CFDictionary)
+    guard CGImageDestinationFinalize(dest) else { throw Failure.failed }
+    return ["image": (out as Data).base64EncodedString()]
+}
+
+/// 克隆一个文件：同一块 APFS 盘上不真的抄。原件是后台已经打开的文件描述符，这边不用再问人要那个文件夹的权限。
+func clone() throws -> Reply {
+    guard let to = String(data: FileHandle.standardInput.readDataToEndOfFile(), encoding: .utf8), to.hasPrefix("/"),
+          fclonefileat(3, AT_FDCWD, to, 0) == 0 else { throw Failure.failed }
+    // 锁定和访问控制也跟着克隆过来，留着就删不掉了。
+    chflags(to, 0)
+    if let none = acl_init(0) {
+        acl_set_file(to, ACL_TYPE_EXTENDED, none)
+        acl_free(UnsafeMutableRawPointer(none))
+    }
+    return [:]
+}
+
+/// 一直盯着编号，变了报一行。只看编号，不读内容，系统不会为这个问人。
+func watch(_ board: NSPasteboard, every: TimeInterval) -> Never {
+    // 标准输入只当生命线：后台没了它就断，这边跟着退，不留孤儿。
+    Thread.detachNewThread {
+        while !FileHandle.standardInput.availableData.isEmpty {}
+        exit(0)
+    }
+    signal(SIGPIPE, SIG_IGN)
+    func say(_ value: Reply) {
+        guard var line = try? JSONSerialization.data(withJSONObject: value) else { return }
+        line.append(10)
+        do { try FileHandle.standardOutput.write(contentsOf: line) } catch { exit(0) }
+    }
+    // 编号在重启电脑以后从头数，带上这次开机的编号才认得出是不是同一份。
+    var size = 0
+    sysctlbyname("kern.bootsessionuuid", nil, &size, nil, 0)
+    var boot = [CChar](repeating: 0, count: max(size, 1))
+    sysctlbyname("kern.bootsessionuuid", &boot, &size, nil, 0)
+    var last = board.changeCount
+    say(["count": last, "boot": String(cString: boot)])
+    while true {
+        Thread.sleep(forTimeInterval: every)
+        autoreleasepool {
+            let now = board.changeCount
+            if now != last { last = now; say(["count": now]) }
+        }
+    }
 }
 
 func run() throws -> Reply {
-    let args = CommandLine.arguments
+    var args = CommandLine.arguments
+    if args == [args[0], "--thumb"] { return try thumb() }
+    if args == [args[0], "--clone"] { return try clone() }
     let board: NSPasteboard
+    var every: TimeInterval?
+    if let at = args.firstIndex(of: "--watch") {
+        every = 0.4
+        // 只有测试用的私有剪贴板能看得更勤。
+        if at + 2 == args.count, args[1] == "--private", let ms = Double(args[at + 1]), ms >= 10 { every = ms / 1000 }
+        args.removeSubrange(at...)
+    }
     let named = args.count == 3 && args[1] == "--private"
     if named, let id = UUID(uuidString: args[2]) {
         board = NSPasteboard(name: .init("org.shoal.clip." + id.uuidString))
     } else if args.count == 2 && args[1] == "--general" {
         board = .general
     } else { throw Failure.invalid }
+    if let every { watch(board, every: every) }
     let input = FileHandle.standardInput.readDataToEndOfFile()
     guard let req = try JSONSerialization.jsonObject(with: input) as? Reply else { throw Failure.invalid }
     let objects: [NSPasteboardWriting]
+    var written: String?
     switch req["op"] as? String {
     case "status": return ["status": status(board)]
     case "release" where named:
@@ -111,10 +230,14 @@ func run() throws -> Reply {
         return [:]
     case "get":
         guard let path = req["output"] as? String else { throw Failure.invalid }
-        return try get(board, output: path)
+        // 编号没变，手里那份还作数，不用再读一遍内容。
+        if let known = req["known"] as? Int, known == board.changeCount { return ["count": known, "error": "same"] }
+        return try get(board, output: path, limits: Limits(prompt: req["prompt"] as? Int ?? 0,
+            text: req["text"] as? Int ?? limit, image: req["image"] as? Int ?? limit))
     case "text":
         guard let value = req["text"] as? String else { throw Failure.invalid }
         objects = [value as NSString]
+        written = sum(Data(value.utf8))
     case "files":
         guard let files = req["files"] as? [String], !files.isEmpty else { throw Failure.invalid }
         objects = files.map { NSURL(fileURLWithPath: $0) }
@@ -123,7 +246,9 @@ func run() throws -> Reply {
         let item = NSPasteboardItem()
         let source = FileHandle(fileDescriptor: 3, closeOnDealloc: true)
         let bytes = try source.read(upToCount: limit + 1) ?? Data()
-        guard item.setData(try png(bytes), forType: .png) else { throw Failure.failed }
+        let image = try png(bytes)
+        written = sum(image)
+        guard item.setData(image, forType: .png) else { throw Failure.failed }
         if let path = req["path"] as? String {
             guard item.setString(URL(fileURLWithPath: path).absoluteString, forType: .fileURL)
             else { throw Failure.failed }
@@ -136,9 +261,12 @@ func run() throws -> Reply {
         objects = ["fixture" as NSString, marker]
     default: throw Failure.invalid
     }
-    board.prepareForNewContents(with: .currentHostOnly)
+    // 用清空那一下给的编号。写完再读，可能已经是别的应用刚写的那一份。
+    let count = board.prepareForNewContents(with: .currentHostOnly)
     guard board.writeObjects(objects) else { throw Failure.failed }
-    return [:]
+    var done: Reply = ["count": count]
+    if let written { done["sum"] = written }
+    return done
 }
 
 let reply: Reply

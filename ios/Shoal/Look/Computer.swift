@@ -3,122 +3,63 @@ import SwiftUI
 struct Computer: View {
   let p: Pocket
   @State private var state: PowerState?
-  @State private var night: NightState?
-  @State private var planning = false
-  @State private var date = Date().addingTimeInterval(3600)
   @Environment(\.look) var look
   @Environment(\.dynamicTypeSize) var size
+  private var m: AppModel { p.m }
   var body: some View {
-    PageBody(title: p.m.snap.mac, done: { p.m.panel = nil }) {
-      if p.m.picture.preview != nil {
+    PageBody(title: m.snap.mac, done: { m.panel = nil }) {
+      if m.picture.preview != nil {
         Button {
           p.page = 1
-          p.m.panel = nil
+          m.panel = nil
         } label: {
-          Thumbnail(m: p.m).aspectRatio(1.6, contentMode: .fit).clipShape(.rect(cornerRadius: 17))
+          Thumbnail(m: m).aspectRatio(1.6, contentMode: .fit).clipShape(.rect(cornerRadius: 17))
         }.accessibilityLabel(T("电脑屏幕"))
       }
-      if state == nil { Text(connection(p.m)).monospacedDigit() }
+      if state == nil { Text(connection(m)).monospacedDigit() }
       if let s = state {
         info(s)
         let layout =
           size.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
+        let screen = m.snap.macScreen
         layout {
-          command(.lock, "锁屏", "lock")
-          command(.dark, "熄屏", "display")
-          command(.sleep, "睡眠", "moon")
+          if screen.locked { command("解锁", "unlock") { m.openMac() } } else { command("锁屏", "lock") { m.power(.lock) } }
+          if screen.dark { command("点亮", "light") { m.power(.light) } } else { command("熄屏", "moon") { m.power(.dark) } }
+        }.disabled(!m.live)
+        if m.snap.can.contains(.unlock) {
+          Text(T("锁屏、熄屏以后，随时能在这里点亮和解锁")).font(.footnote).foregroundStyle(look.soft)
         }
         Rule()
         Toggle(
           isOn: Binding(
             get: { s.awake },
             set: { on in
-              if p.m.demo != nil {
-                state = PowerState(
-                  laptop: s.laptop, ac: s.ac, battery: s.battery, up: s.up, vault: s.vault,
-                  awake: on,
-                  timer: s.timer, allowed: s.allowed, nets: [])
-              } else {
-                p.perform(Methods.awake, .init(on: on)) { _ in refresh() }
-              }
+              if m.demo != nil { state?.awake = on } else { p.perform(Methods.awake, .init(on: on)) { _ in refresh() } }
             })
         ) {
-          detail("一直叫得到", "接电时只熄屏，电脑不睡眠")
-        }
-        if let night {
-          Rule()
-          Toggle(
-            isOn: Binding(
-              get: { night.on },
-              set: { on in
-                if p.m.demo != nil {
-                  self.night = .init(on: on)
-                } else {
-                  p.perform(Methods.night, .init(on: on)) { self.night = $0 }
-                }
-              })
-          ) {
-            detail("夜里叫醒接着做", night.need == .power ? "接上电源才能夜里叫醒" : "额度恢复后一分钟叫醒，做完且无人使用两分钟后再睡。")
-          }.disabled(night.need != nil && !night.on)
-        }
-        Rule()
-        if s.timer {
-          Button {
-            planning.toggle()
-          } label: {
-            HStack {
-              Text(T("定时"))
-              Spacer()
-              Text(s.plan.map { Date(timeIntervalSince1970: $0.at / 1000).formatted() } ?? T("没有定时"))
-                .font(.footnote).foregroundStyle(look.soft)
-              DeskIcon(planning ? "down" : "right")
-            }.frame(minHeight: 44)
-          }
-          .accessibilityIdentifier("timer")
-          if planning {
-            TimeControl(date: $date)
-            Button(T("定时唤醒")) { plan(date, .wake) }.frame(minHeight: 44)
-            Button(T("定时开机")) { plan(date, .on) }.frame(minHeight: 44)
-          }
-          if let alarm = s.plan {
-            Button(T("取消定时")) { plan(nil, alarm.do) }.frame(minHeight: 44)
-          }
-        } else {
-          Text(T("先在电脑上用管理员密码允许定时。")).font(.footnote)
+          VStack(alignment: .leading) {
+            Text(T("随时连得上"))
+            Text(T("屏幕可以黑，电脑不睡。合上盖子、电量低于 20% 时仍会睡。")).font(.footnote).foregroundStyle(look.soft).fixedSize(
+              horizontal: false, vertical: true)
+          }.multilineTextAlignment(.leading)
         }
         Rule()
         if s.allowed == true {
-          layout {
-            Hold(title: T("按住重启"), icon: "refresh") { power(.restart) }
-            Hold(title: T("按住关机"), icon: "power") { power(.off) }
+          Hold(title: T("按住关机"), icon: "power") { m.power(.off) }.disabled(!m.live)
+          if let talks = p.desk?.talks {
+            Text(phrase("按住 1 秒，会中断 {n} 件正在做的活。", ["n": String(talks.reduce(0) { $0 + $1.interrupted })])).font(.footnote)
           }
+          Text(T("关机以后，要有人到电脑前按开机键")).font(.footnote)
         } else {
-          Text(T("需要在电脑上点一次"))
+          Text(T("关机") + " · " + T("需要在电脑上点一次")).font(.footnote)
         }
-        if let talks = p.desk?.talks {
-          Text(
-            T("按住 1 秒，会中断 {n} 件正在做的活。").replacingOccurrences(
-              of: "{n}",
-              with: String(
-                talks.reduce(0) { $0 + $1.interrupted }))
-          ).font(.footnote)
-        }
-        if s.vault { Text(T("磁盘已加密，开机后要有人在电脑前输入密码才能重新连接。")).font(.footnote) }
-        Text(T("关机后网络无法叫醒电脑。")).font(.footnote)
       }
       Rule()
       Button(T("断开连接")) {
-        p.m.panel = nil
-        p.m.leave()
+        m.panel = nil
+        m.leave()
       }.frame(minHeight: 44)
-    }.onAppear { refresh() }
-  }
-  private func detail(_ name: String, _ note: String) -> some View {
-    VStack(alignment: .leading) {
-      Text(T(name))
-      Text(T(note)).font(.footnote).foregroundStyle(look.soft).fixedSize(
-        horizontal: false, vertical: true)
-    }.multilineTextAlignment(.leading)
+    }.onChange(of: m.live, initial: true) { if m.live || m.demo != nil { refresh() } }
   }
   private func info(_ s: PowerState) -> some View {
     let mins = max(0, Int((Date().timeIntervalSince1970 - s.up / 1000) / 60))
@@ -134,83 +75,25 @@ struct Computer: View {
     }
     Text(T("开机") + " \(mins / 60)h \(mins % 60)m")
     if spaced { Spacer(minLength: 4) }
-    Text(connection(p.m))
+    Text(connection(m))
   }
-  private func command(_ act: PowerAction, _ title: String, _ icon: String) -> some View {
-    Button {
-      power(act)
-    } label: {
+  private func command(_ title: String, _ icon: String, _ run: @escaping () -> Void) -> some View {
+    Button(action: run) {
       HStack {
         DeskIcon(icon)
         Text(T(title)).fixedSize(horizontal: false, vertical: true)
       }
       .frame(maxWidth: .infinity, minHeight: 44).padding(3).background(
         look.paint("on"), in: .rect(cornerRadius: 17))
-    }
-  }
-  private func power(_ a: PowerAction) {
-    guard p.m.demo == nil else {
-      p.failure = T("演示操作不会改变电脑。")
-      return
-    }
-    p.perform(Methods.perform, .init(do: a)) { _ in refresh() }
-  }
-  private func plan(_ d: Date?, _ a: Alarm) {
-    if let d, d <= Date() { return }
-    if p.m.demo != nil {
-      state?.plan = d.map { PowerState.Plan(at: $0.timeIntervalSince1970 * 1000, do: a) }
-      return
-    }
-    p.perform(Methods.schedule, .init(at: d.map { $0.timeIntervalSince1970 * 1000 }, do: a)) { _ in
-      refresh()
-    }
+    }.accessibilityIdentifier(icon)
   }
   private func refresh() {
-    if p.m.demo != nil {
+    if m.demo != nil {
       state = PowerState(
         laptop: true, ac: true, battery: .init(left: 86, charging: true),
-        up: (Date().timeIntervalSince1970 - 23220) * 1000, vault: true, awake: true, timer: true,
-        allowed: true,
-        nets: [])
-      night = .init(on: false)
-    } else {
-      if p.m.snap.can.contains(.power) { p.perform(Methods.power, Empty()) { state = $0 } }
-      if p.m.snap.can.contains(.night) { p.perform(Methods.night, Methods.Night()) { night = $0 } }
-    }
-  }
-}
-
-private struct TimeControl: View {
-  @Binding var date: Date
-  @Environment(\.look) var look
-  var body: some View {
-    ForEach([Calendar.Component.day, .hour, .minute], id: \.self) { part in
-      HStack {
-        Button {
-          step(part, -1)
-        } label: {
-          DeskIcon("left").frame(width: 44, height: 44)
-        }.accessibilityLabel(T("减少"))
-        Spacer()
-        if part == .day {
-          Text(date.formatted(date: .abbreviated, time: .omitted))
-        } else {
-          Text(
-            String(format: "%02d", Calendar.current.component(part, from: date)) + " "
-              + T(part == .hour ? "小时" : "分钟"))
-        }
-        Spacer()
-        Button {
-          step(part, 1)
-        } label: {
-          DeskIcon("right").frame(width: 44, height: 44)
-        }.accessibilityLabel(T("增加"))
-      }.monospacedDigit().background(look.paint("sunk"), in: .rect(cornerRadius: 11))
-    }
-  }
-  func step(_ part: Calendar.Component, _ value: Int) {
-    if let next = Calendar.current.date(byAdding: part, value: value, to: date) {
-      date = max(Date().addingTimeInterval(60), next)
+        up: (Date().timeIntervalSince1970 - 23220) * 1000, vault: true, awake: true, allowed: true, nets: [])
+    } else if m.snap.can.contains(.power) {
+      p.perform(Methods.power, Empty()) { state = $0 }
     }
   }
 }
@@ -224,6 +107,7 @@ struct Detail: View {
   @State var files = [Methods.Changes.Entry]()
   @State var jobs = [Work]()
   @State private var trouble: String?
+  @State private var fetch = Fetch()
   private var talk: DeskTalk? { p.list == nil ? p.talk : p.target }
   private var title: String {
     if p.selection != nil { return T("选字") }
@@ -279,15 +163,10 @@ struct Detail: View {
           }
         }
       } else if let file = p.file {
-        Text(file).font(.system(.footnote, design: .monospaced))
-        if p.m.snap.can.contains(.clip), !FileReader.gone(trouble), let id = talk?.id {
-          MoreButton("存到手机", "save") {
-            p.perform(Methods.pick, .init(talk: id, path: file)) { parcel in
-              p.file = nil
-              p.list = nil
-              p.m.panel = .transfer
-              p.m.client.transfer.download(parcel, p.m.client.desk)
-            }
+        Text(pathName(file)).font(.system(.footnote, design: .monospaced))
+        if p.m.snap.can.contains(.files), !FileReader.gone(trouble), let id = talk?.id {
+          FileActions(m: p.m, fetch: fetch, name: (pathName(file) as NSString).lastPathComponent) {
+            try await p.m.client.desk.call(Methods.pick, .init(talk: id, path: file))
           }
         }
         if let id = talk?.id {
@@ -349,7 +228,9 @@ struct Detail: View {
           }
         }
       }
-    }.onDisappear {
+    }.onChange(of: p.file) { fetch.stop() }
+    .onDisappear {
+      fetch.stop()
       if p.m.demo == nil {
         p.m.client.desk.watchJob(nil)
         p.hit = nil

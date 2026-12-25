@@ -12,7 +12,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { timingSafeEqual } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { WebSocketServer, type WebSocket } from "ws";
 import { KEY_HEADER, type AppState, type Push, type Settings } from "../../product/contract";
 import type { AppCalls as Calls } from "./documents";
@@ -31,16 +31,18 @@ import { Pool, type PoolOpts } from "./pool/pool";
 import { Remote, executable, type RemoteDeps } from "./remote/remote";
 import { Uploads } from "./remote/desk-files";
 import { DeskSession } from "./remote/desk";
-import { Windows, WindowsHelper } from "./windows";
+import { ClipAuto } from "./carry/auto";
+import type { Board } from "./carry/clip";
+import { Tray } from "./tray";
+import { hire, plainEnv } from "./own";
 import { PowerError } from "./power/actions";
 import { powerService, type Driver } from "./power/service";
 import { reminders } from "./notify/events";
 import type { FromShell } from "../../product/shell";
-import type { Helper } from "./windows/helper";
 import { Skills } from "./skills/skills";
 import { Finder } from "./pool/find";
 
-export interface ServerOpts { dir: string; port: number; key: string; root: string; log(s: string): void; /** 外壳要跟着变的：语言、黑白、手机连没连、有几段在干活、权限申请。 */ tell?(m: { settings: Settings } | { stage: RemoteState["stage"] } | { busy: number } | { sites: Site[] } | { perm: "input" | "screen" }): void; env?: NodeJS.ProcessEnv; /** 窗口没了、后台自己留着的时候，重新打开应用会来敲一下：把窗口叫回来。不用口令，能做的也只有开窗口。 */ wake?(look: boolean): object | undefined; /** 试界面用的假引擎和假账号（tools/try/stage.ts）。 */ fake?: { power?: Driver; windows?: Helper; tunnel?: Pick<RemoteDeps, "cloudflared" | "reach" | "network" | "register" | "listen" | "addresses">; command?: PoolOpts["command"]; start: PoolOpts["start"]; accounts(changed: () => void): Accounts } }
+export interface ServerOpts { dir: string; port: number; key: string; root: string; log(s: string): void; /** 碰不碰人真的在用的那块剪贴板。只有装好的应用才是真；不说就用随机的私有剪贴板，跑测试、看演示时不动用户的东西。 */ clipboard?: true; /** 外壳要跟着变的：语言、黑白、手机连没连、有几段在干活、权限申请。 */ tell?(m: { settings: Settings } | { stage: RemoteState["stage"] } | { busy: number } | { sites: Site[] } | { perm: "input" | "screen" }): void; env?: NodeJS.ProcessEnv; /** 窗口没了、后台自己留着的时候，重新打开应用会来敲一下：把窗口叫回来。不用口令，能做的也只有开窗口。 */ wake?(look: boolean): object | undefined; /** 试界面用的假引擎和假账号（tools/try/stage.ts）。 */ fake?: { power?: Driver; clip?: Pick<ConstructorParameters<typeof ClipAuto>[0], "invoke" | "watch">; open?(args: string[]): Promise<unknown>; tunnel?: Pick<RemoteDeps, "cloudflared" | "reach" | "network" | "register" | "listen" | "addresses">; command?: PoolOpts["command"]; start: PoolOpts["start"]; accounts(changed: () => void): Accounts } }
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp", ".woff2": "font/woff2", ".json": "application/json" };
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self'; font-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const same = (a: string, b: string) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
@@ -94,7 +96,7 @@ export async function serve(o: ServerOpts) {
     if (closed) return;
     for (const fn of watchers) fn(p);
     events?.push(p);
-    if (p.t === "talk" || p.t === "talk-gone") later("night", () => power?.sync());
+    if (p.t === "talk" || p.t === "talk-gone") later("awake", () => power?.sync());
     if (!clients.size) return;
     // 多个窗口共用同一份 UTF-8 字节，仍按文本帧发送。
     let message: string | Buffer | undefined;
@@ -159,30 +161,43 @@ export async function serve(o: ServerOpts) {
     const app = JSON.parse(fs.readFileSync(path.join(o.root, "package.json"), "utf8"));
     if (typeof app.version === "string") version = app.version;
   } catch { /* 独立启动时可能没有包信息 */ }
-  const input = native("input"), clip = native("clip"), win = native("windows");
-  const helper = native("power");
-  const windowHelper = o.fake?.windows ?? (win ? new WindowsHelper(win) : undefined);
-  const windows: Windows | undefined = windowHelper && new Windows({
-    home: o.dir, helper: windowHelper, view: v => remote.view(v), error: () => o.log("window restore failed"),
+  const input = native("input"), helper = native("power"), clipper = native("clip");
+  const pasteboard: Board = { bin: clipper, ...(o.clipboard ? { general: true as const } : { privateName: randomUUID() }) };
+  /** 眼下连着的那台的对话门面。推剪贴板里的图片要用它那次连接的 ref。 */
+  let desk: DeskSession | undefined;
+  const clip = clipper ? new ClipAuto({
+    home: o.dir, board: pasteboard, log: o.log, ...o.fake?.clip, peer: () => remote.peer(),
+    deliver: given => {
+      if (!desk) return false;
+      const made = desk.clip(given), sent = remote.push({ t: "clip", clip: made });
+      if (!sent) desk.unclip(made);
+      return sent;
+    },
+    rescue: async held => { await ("text" in held ? tray.text(held.text, tray.mac) : tray.copy(held.image, tray.mac, t("剪贴板图片") + ".png")); },
+  }) : undefined;
+  const name = () => os.hostname().replace(/\.local$/, "");
+  const tray = new Tray({
+    home: o.dir, name, changed: push, bin: clipper || undefined, link: clip?.link, log: o.log,
+    open: o.fake?.open ?? (args => new Promise<void>((done, no) => {
+      hire("/usr/bin/open", args, { env: plainEnv(), stdio: "ignore", timeout: 10_000 }).once("error", no).once("close", code => code ? no(new Error("open")) : done());
+    })),
   });
-  await windows?.ready;
   const uploads = new Uploads(o.dir);
   const remote: Remote = new Remote({
-    windows, ...o.fake?.tunnel, home: o.env?.HOME,
+    ...o.fake?.tunnel, home: o.env?.HOME,
     reviews: () => reviews(), activity: injected => power?.activity(injected),
     devicesChanged: () => events?.notify.syncDevices(),
+    left: owner => uploads.drop(owner),
     desk: (send, can, device, owner) => {
       can.push("desk", "files");
-      const perms = remote.state().perms;
-      if (windows && (o.fake?.windows || executable(win)) && can.includes("point") && perms.screen && perms.input) can.push("windows");
       const controls = power && (o.fake?.power || executable(helper)) ? power.controls : undefined;
       if (controls) {
-        if (executable(input)) can.push("power");
-        can.push("wake", "night");
+        if (executable(input)) can.push("power", "unlock");
+        can.push("wake");
       }
-      if (clip && executable(clip)) can.push("clip");
+      if (clip) can.push("tray");
       if (device) can.push("notify");
-      return new DeskSession({
+      return desk = new DeskSession({
         state: () => ({ talks: Array.from(pool.store.talks.values(), s => s.talk), members: accounts.members(), projects: pool.store.base.projects, asks: pool.asks.map(translated), settings: pool.store.base.settings }), calls,
         subscribe: fn => { watchers.add(fn); return () => watchers.delete(fn); },
         mac: { name: os.hostname(), os: os.release(), app: version },
@@ -192,9 +207,11 @@ export async function serve(o: ServerOpts) {
           if (device) events?.notify.language(device, lang);
           remote.refresh();
         },
-        windows: windows && can.includes("windows") ? remote.windowCalls(windows) : undefined,
-        power: can.includes("power") ? controls : controls && { wake: controls.wake, "power.night": controls["power.night"] },
-        board: can.includes("clip") ? { bin: clip, general: true } : undefined,
+        power: can.includes("power") ? controls : controls && { wake: controls.wake },
+        clip, tray: clip && { tray, from: () => {
+          const who = remote.peer();
+          return { ...(who?.device ? { id: who.device } : {}), name: who?.name ?? "", kind: who?.kind ?? "phone" };
+        } },
         notify: device ? (op, a) => events!.notify.call(device, op, a) : undefined,
       });
     },
@@ -202,15 +219,13 @@ export async function serve(o: ServerOpts) {
   const env = o.env ?? process.env;
   pool = new Pool({ env, quotaStarted: (talk, job) => events?.quota(talk, job), ...(o.fake?.command ? { command: o.fake.command } : {}), dir: o.dir, accounts, start: o.fake?.start ?? ((r) => startRun(r, bridge)), push: (p) => { push(p); tellBoard(p); if (p.t === "set" && p.asks) tellPhone(); if (p.t === "talk") working(); }, log: o.log });
   events = reminders(o.dir, pool, remote, () => power);
-  let recovered = false;
   const startPower = () => {
     if (!helper && !o.fake?.power) return;
     power = powerService({
       home: o.dir, helper, pool, remote, driver: o.fake?.power,
-      report: e => push({ t: "oops", text: e instanceof PowerError ? e.message : t("未能更改定时，请检查电脑上的定时权限和已有安排") }),
+      report: e => push({ t: "oops", text: e instanceof PowerError ? e.message : t("电源设置没有生效，请再试一次") }),
       battery: () => events?.battery(),
     });
-    if (recovered) power.recovered();
   };
   startPower();
   // 有活在干的时候外壳不让电脑自己睡：睡了网就断，活全停
@@ -254,11 +269,16 @@ export async function serve(o: ServerOpts) {
   };
   const calls: { [K in Call]: (a: Calls[K][0]) => Calls[K][1] | Promise<Calls[K][1]> } = {
     "power.allow": () => localPower()["power.allow"](),
-    "power.timer": a => localPower()["power.timer"](a),
+    "power.clean": () => localPower()["power.clean"](),
     "power.state": () => localPower()["power.state"](),
     "power.awake": a => localPower()["power.awake"](a),
-    "power.plan": a => localPower()["power.plan"](a),
-    "power.night": a => localPower()["power.night"](a),
+    ...tray.local,
+    "clip.state": async () => clip ? clip.state() : { on: false, access: "unknown" },
+    "clip.auto": async a => {
+      if (typeof a.on !== "boolean" || Object.keys(a).length !== 1) throw new Error(t("操作失败，请重试"));
+      if (!clip) throw new Error(t("这台电脑还不支持"));
+      return clip.auto(a.on);
+    },
     "project.add": (a) => pool.addProject(a), "project.set": (a) => (pool.setProject(a), none), "project.drop": (a) => (pool.dropProject(a.id), none),
     "memo.add": (a) => pool.addMemo(a), "memo.set": (a) => (pool.setMemo(a), none), "memo.drop": (a) => (pool.dropMemo(a), none),
     "sync.run": (a) => (pool.sync(a.who), none),
@@ -308,6 +328,10 @@ export async function serve(o: ServerOpts) {
     // 固定地址、记住的手机：只有应用自己的窗口点得到这里
     "remote.fixed": (a) => (remote.fix(String(a.host ?? "")), none), "remote.unfix": () => { void remote.unfix(); return none; }, "remote.cf": () => (remote.cloudflare(), none),
     "remote.near": async a => { if (typeof a.on === "boolean") await remote.setNear(a.on); return none; },
+    "remote.pair": a => {
+      if (typeof a.code !== "string" || !/^\d{6}$/.test(a.code) || Object.keys(a).length !== 1) throw new Error(t("请输入手机上显示的 6 位数字"));
+      return remote.pair(a.code);
+    },
     "remote.always": (a) => (remote.setAlways(a.on === true), none), "remote.forget": (a) => (remote.forget(String(a.id ?? "")), none),
     "remote.perm": (a) => (remote.askPermission(a.what === "screen" ? "screen" : "input"), none),
     "skills.list": () => skills.list(), "skills.set": (a) => skills.set(a), "skills.sync": (a) => skills.sync(a), "skills.unify": (a) => skills.unify(a),
@@ -395,8 +419,6 @@ export async function serve(o: ServerOpts) {
         await Promise.race([first.catch(() => undefined), new Promise(resolve => { timer = setTimeout(resolve, 15000); })]);
         if (closed) return;
         pool.carryOn();
-        recovered = true;
-        power?.recovered();
         events?.push({ t: "set", asks: pool.asks });
       } finally {
         clearTimeout(timer);
@@ -422,7 +444,8 @@ export async function serve(o: ServerOpts) {
       wss.close();
       server.closeAllConnections();
       await Promise.all([disconnected, new Promise((r) => server.close(r))]);
-      await windows?.close().catch(() => o.log("window restore failed"));
+      tray.close();
+      await clip?.close().catch(() => {});
     },
   };
 }

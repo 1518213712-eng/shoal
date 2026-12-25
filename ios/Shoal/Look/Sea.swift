@@ -2,17 +2,6 @@ import CoreMotion
 import MetalKit
 import SwiftUI
 
-extension Look {
-    var phase: String { night ? "night" : "day" }
-    func paint(_ key: String) -> Color { Color(css: Mobile.paint[hue.rawValue]![phase]![key]!) }
-    func member(_ face: String) -> Color { Color(night ? Face.of(face).color : Face.of(face).day) }
-}
-extension Color {
-    init(css s: String) {
-        let n = UInt32(s.dropFirst(), radix: 16)!
-        self = s.count == 9 ? Color(n >> 8).opacity(Double(n & 255) / 255) : Color(n)
-    }
-}
 @Observable final class Light {
     @ObservationIgnored let panes = NSHashTable<LensMarker>.weakObjects()
     @ObservationIgnored weak var basin: Basin?

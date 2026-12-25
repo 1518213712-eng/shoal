@@ -9,8 +9,6 @@ import kimi from "../../app/icons/kimi.png";
 import qwen from "../../app/icons/qwen.png";
 import minimax from "../../app/icons/minimax.svg";
 import workbuddy from "../../app/icons/workbuddy.svg";
-import headDark from "../../app/person/head-dark.webp";
-import headLight from "../../app/person/head-light.webp";
 
 export interface Vendor {
   id: string;
@@ -35,8 +33,3 @@ export const VENDORS: Vendor[] = [
   { id: "minimax", name: "MiniMax", icon: minimax, kind: "nurse", night: "#f0416f", day: "#f0416f" },
   { id: "workbuddy", name: "WorkBuddy", icon: workbuddy, kind: "hammerhead", night: "#6be0b0", day: "#1aa67a" },
 ];
-
-export const vendor = (id: string) => VENDORS.find((v) => v.id === id)!;
-export const colorOf = (v: Vendor, night: boolean) => (night ? v.night : v.day);
-export const face = (night: boolean) => (night ? headDark : headLight);
-export const logo = (v: Vendor, n = 18) => `<img class="logo" data-ai="${v.id}" src="${v.icon}" width="${n}" height="${n}" alt="">`;

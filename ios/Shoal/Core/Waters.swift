@@ -31,3 +31,27 @@ extension Color {
     static let waiting = Color(0xffd23f)
 }
 func rgb(_ hex: UInt32) -> SIMD3<Float> { SIMD3(Float(hex >> 16 & 255), Float(hex >> 8 & 255), Float(hex & 255)) / 255 }
+
+struct Look: Equatable {
+    var hue = Hue.abyss, night = true
+    var tint: Tint { .of(hue, night: night) }
+    var accent: Color { Color(tint.accent) }
+    /** 浮在水上的字。 */
+    var ink: Color { paint("ink") }
+    var soft: Color { paint("soft") }
+    /** 屏上最要紧的那个按钮：夜里纯白，白天用水色里最深的那个。 */
+    var main: Color { night ? .white : accent }
+    var onMain: Color { night ? Color(0x050918) : .white }
+    var fill: Color { night ? .white.opacity(0.14) : accent.opacity(0.1) }
+}
+extension Look {
+    var phase: String { night ? "night" : "day" }
+    func paint(_ key: String) -> Color { Color(css: Mobile.paint[hue.rawValue]![phase]![key]!) }
+    func member(_ face: String) -> Color { Color(night ? Face.of(face).color : Face.of(face).day) }
+}
+extension Color {
+    init(css s: String) {
+        let n = UInt32(s.dropFirst(), radix: 16)!
+        self = s.count == 9 ? Color(n >> 8).opacity(Double(n & 255) / 255) : Color(n)
+    }
+}

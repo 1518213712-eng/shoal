@@ -1,6 +1,6 @@
 import ApplicationServices
 import Foundation
-import IOKit.pwr_mgt
+import IOKit
 import SystemConfiguration
 
 // 会话字典里的锁屏键没有公开保证。缺键时不能断言已经解锁。
@@ -35,18 +35,7 @@ func state() throws {
         ports[name] = type == kSCNetworkInterfaceTypeEthernet as String
     }
     result["ports"] = ports
-    result["plan"] = plans().first
     print(String(decoding: try JSONSerialization.data(withJSONObject: result), as: UTF8.self))
-}
-
-func plans() -> [[String: Any]] {
-    let events = IOPMCopyScheduledPowerEvents()?.takeRetainedValue() as? [[String: Any]] ?? []
-    return events.compactMap { event -> [String: Any]? in
-        guard event["scheduledby"] as? String == "org.shoal.power",
-              let date = event["time"] as? Date, date > Date(),
-              let kind = event["eventtype"] as? String, ["poweron", "wake"].contains(kind) else { return nil }
-        return ["at": Int64(date.timeIntervalSince1970.rounded()) * 1000, "do": kind == "poweron" ? "on" : "wake"]
-    }
 }
 
 func verifyLock() -> Never {
@@ -59,7 +48,6 @@ func verifyLock() -> Never {
 
 switch Array(CommandLine.arguments.dropFirst()) {
 case ["state"]: try state()
-case ["plans"]: print(String(decoding: try JSONSerialization.data(withJSONObject: plans()), as: UTF8.self))
 case ["locked"]: print(locked() == true ? "yes" : "unknown")
 case ["verify-lock"]: verifyLock()
 default: exit(64)

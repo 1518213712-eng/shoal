@@ -9,7 +9,7 @@ NAME="群游"; EXE="SharkPool"; ID="local.sharkpool"; VERSION="$(node -p "requir
 export SHARK_BUILD="${SHARK_BUILD:-$(date +%Y%m%d.%H%M)}"
 ELECTRON="$ROOT/node_modules/electron/dist/Electron.app"; OUT="${SHARK_OUT:-$ROOT/dist/$NAME.app}"; PY="${PYTHON:-/opt/homebrew/bin/python3}"
 [[ "$OUT" == *.app && "$OUT" != -* ]] || { echo "输出路径须以 .app 结尾"; exit 1; }
-helpers=(input own web power windows clip)
+helpers=(input own web power clip)
 # 新版 Electron 装依赖时不带本体，第一次用到才下载
 [ -d "$ELECTRON" ] || node node_modules/electron/install.js || true
 [ -d "$ELECTRON" ] || { echo "找不到 Electron，先运行 npm install"; exit 1; }
@@ -29,7 +29,7 @@ for n in "${helpers[@]}"; do
   install -m 0755 "native/$n/dist/sp-$n" "$APP/native/$n/dist/"
 done
 mkdir -p "$RES/power"
-install -m 0755 native/power/{manage,timer}.sh "$RES/power/"
+install -m 0755 native/power/manage.sh "$RES/power/"
 cp shell/capture/index.html "$APP/shell/capture/"
 printf '{ "name": "shark-pool", "productName": "Shark Pool", "version": "%s", "main": "shell/dist/main.cjs" }\n' "$VERSION" > "$APP/package.json"
 
@@ -38,7 +38,7 @@ PL="$OUT/Contents/Info.plist"; PB=/usr/libexec/PlistBuddy
 put() { "$PB" -c "Set :$1 $2" "$PL" 2>/dev/null || "$PB" -c "Add :$1 string $2" "$PL"; }
 put CFBundleName "$NAME"; put CFBundleDisplayName "$NAME"; put CFBundleIdentifier "$ID"; put CFBundleExecutable "$EXE"; put CFBundleIconFile icon.icns
 put CFBundleShortVersionString "$VERSION"; put CFBundleVersion "$SHARK_BUILD"; put NSHumanReadableCopyright "$NAME"
-put NSAppleEventsUsageDescription "当你在手机或另一台 Mac 上选择重启或关机时，群游需要向这台 Mac 发送相应的系统指令。"
+put NSAppleEventsUsageDescription "当你在手机或另一台 Mac 上选择关机时，群游需要向这台 Mac 发送相应的系统指令。"
 put NSLocalNetworkUsageDescription "群游在同一个 Wi‑Fi 里查找记住的 Mac，并让已配对的设备直接连接。"
 # Apple TN3179：应用浏览或发布 Bonjour 服务时声明服务类型。
 "$PB" -c "Delete :NSBonjourServices" "$PL" 2>/dev/null || true

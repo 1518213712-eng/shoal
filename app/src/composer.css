@@ -261,9 +261,9 @@
 /* 长任务是本轮的主动选择，收起模型菜单也能看清。 */
 #box #model .keep-level {
   display: inline-flex; align-items: center; flex: none; gap: 3px; color: var(--lagoon);
-  font: 600 21px/1 system-ui; font-variant-numeric: tabular-nums;
+  font: 600 21px/1 var(--sans); font-variant-numeric: tabular-nums;
 }
-#box #model .keep-level span { font: 550 11px/1.25 system-ui; }
+#box #model .keep-level span { font: 550 11px/1.25 var(--sans); }
 @container (max-width: 645px) { #box #model .keep-level span { display: none; } }
 #pop .effort { --infinity: var(--lagoon); --pad: 16px; --sign: 26px; }
 /* 分工面板里的小滑杆：两端留白和 ∞ 都跟着变小，圆钮才会落在格子上 */
@@ -274,14 +274,14 @@
   color: var(--desk); background: var(--infinity); display: grid; place-items:center;
   box-shadow: 0 2px 8px color-mix(in srgb, var(--infinity) 35%, transparent);
 }
-#pop .effort[data-persistent=true] .knob::after { content:"∞"; font: 500 var(--sign)/1 system-ui; }
+#pop .effort[data-persistent=true] .knob::after { content:"∞"; font: 500 var(--sign)/1 var(--sans); }
 #pop .persistent-info {
   border-top: 1px solid var(--hair); margin: 7px 14px 0; padding: 11px 0 8px;
   display: flex; align-items: flex-start; gap: 11px; overflow-wrap:anywhere; color: var(--desk-soft);
 }
-#pop .persistent-info b { font: 500 28px/20px system-ui; color: var(--desk-dim); }
-#pop .persistent-info strong { display: block; font: 550 13px/1.38 system-ui; color: var(--desk-ink); margin-bottom: 3px; }
-#pop .persistent-info span { display:block; font: 12px/1.5 system-ui; }
+#pop .persistent-info b { font: 500 28px/20px var(--sans); color: var(--desk-dim); }
+#pop .persistent-info strong { display: block; font: 550 13px/1.38 var(--sans); color: var(--desk-ink); margin-bottom: 3px; }
+#pop .persistent-info span { display:block; font: 12px/1.5 var(--sans); }
 #pop .effort[data-persistent=false] ~ .persistent-info span:last-child,
 #pop .effort[data-persistent=true] ~ .persistent-info span:first-of-type { display: none; }
 #pop .effort[data-persistent=true] ~ .persistent-info :is(strong,b) { color:var(--lagoon); }

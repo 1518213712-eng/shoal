@@ -7,6 +7,13 @@ export function bind(c: ClientLike) { client = c; }
 export function replace(d: Desk) { desk = d; }
 export const can = (k: Can) => client?.snapshot().can?.includes(k);
 export const call: ClientLike["call"] = (op, arg) => client.call(op, arg);
+/** 断线造成的失败：连上以后接着来，不用人管。 */
+export const offline = () => client.snapshot().phase !== "live";
+/** 接回来以后把还开着的那一页重新画一遍。页面走了就不再叫。 */
+export function whenBack(page: HTMLElement, draw: () => void) {
+  const back = () => { if (page.isConnected) draw(); document.removeEventListener("desk-loaded", back); };
+  document.addEventListener("desk-loaded", back);
+}
 export const problem = (e: unknown) => toast(e instanceof Error ? e.message : t("稍后再试"));
 export function run(fn: () => Promise<unknown>) { void fn().catch(problem); }
 /** 新版电脑才报的几样，有一样就是新版。旧版不说一条记忆还在不在，不能当成撤掉了。 */

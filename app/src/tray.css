@@ -1,0 +1,58 @@
+/* 中转站 */
+#tray { font: 400 14px/1.6 var(--sans); }
+#tray .tr-pick { gap: 6px; }
+#tray .tr-pick .ic { width: 13px; height: 13px; }
+.tr-clip { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+.tr-clip > div { min-width: 0; display: grid; gap: 2px; }
+.tr-clip span:not(.amber) { font-size: 13px; color: var(--soft); }
+.tr-clip .amber { font-size: 13px; text-wrap: pretty; }
+.tr-clip .call { flex: none; }
+#tray section { padding-top: 22px; }
+#tray section h3 { font-size: 13px; color: var(--soft); padding-bottom: 4px; }
+.tr-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; gap: 0 14px; padding: 10px; margin-inline: -10px; border-radius: 14px; transition: background .16s; }
+.tr-row:hover, .tr-row:focus-within { background: var(--hover); }
+.tr-row[draggable="true"] { cursor: grab; }
+.tr-pic { display: grid; place-items: center; width: 44px; height: 44px; overflow: hidden; border-radius: 10px; background: var(--on); color: var(--soft); font: 500 11px var(--mono); }
+.tr-pic.text { font: 500 12px var(--sans); }
+.tr-pic img { width: 100%; height: 100%; object-fit: cover; }
+.tr-main { min-width: 0; }
+.tr-main b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.5; }
+.tr-main small { display: flex; align-items: center; gap: 4px 12px; min-width: 0; color: var(--soft); font-size: 12.5px; white-space: nowrap; }
+.tr-main small time { font-size: inherit; color: inherit; }
+.tr-from { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.tr-from em { overflow: hidden; text-overflow: ellipsis; }
+.tr-from .ic { width: 13px; height: 13px; }
+.tr-acts { display: flex; align-items: center; gap: 2px; }
+.tr-acts button:not(.ib) { min-height: 30px; padding: 0 10px; border-radius: 10px; font-size: 13px; color: var(--soft); white-space: nowrap; transition: color .16s, background .16s; }
+.tr-acts button:hover, .tr-acts .ib[aria-expanded="true"] { color: var(--ink); background: var(--on); }
+.tr-text { grid-column: 2 / -1; margin-top: 8px; padding: 10px 14px; max-height: 320px; overflow: auto; border-radius: 10px; background: var(--sunk); font: 13.5px/1.7 var(--sans); white-space: pre-wrap; overflow-wrap: anywhere; cursor: auto; }
+.tr-empty { padding: 26px 0 10px; }
+#tray .tr-empty h3 { font-size: 16px; }
+.tr-empty ul { display: grid; gap: 10px; margin-top: 12px; color: var(--soft); }
+.tr-empty li { display: flex; align-items: flex-start; gap: 10px; }
+.tr-empty li .ic { margin-top: 3px; color: var(--faint); }
+.tr-empty .btn { margin-top: 12px; }
+.tr-wait { padding: 18px 0 0; color: var(--soft); }
+.tr-foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 26px !important; padding-top: 14px; border-top: 1px solid var(--line); }
+.tr-foot small { color: var(--soft); }
+.tr-foot button { min-height: 30px; padding: 0 10px; margin-right: -10px; border-radius: 10px; font-size: 13px; color: var(--soft); }
+.tr-foot button:hover { color: var(--ink); background: var(--hover); }
+/* 落点：盖住整页，但不挡鼠标，松手仍落在页上 */
+.tr-veil { position: absolute; z-index: 6; inset: 12px 12px 12px 0; display: grid; place-items: center; border-radius: 24px; border: 2px dashed var(--w-accent); background: color-mix(in srgb, var(--w-panel) 78%, transparent); opacity: 0; pointer-events: none; transition: opacity .16s; }
+.tr-veil b { display: inline-flex; align-items: center; gap: 9px; padding: 11px 20px; border-radius: 16px; background: var(--w-accent); color: var(--w-on); font-size: 15px; }
+.tray-over .tr-veil { opacity: 1; }
+/* 左边栏那一项 */
+#side footer > .tray-in { min-height: 34px; margin-bottom: 6px; padding: 0 10px; gap: 9px; border-radius: 12px; font-size: 13.5px; color: var(--soft); }
+#side footer > .tray-in:hover { color: var(--ink); background: var(--hover); }
+#side footer > .tray-in.on { color: var(--w-on); background: var(--w-accent); }
+#side .tray-in .tray-drop { display: none; }
+#side .tray-n { margin-left: auto; min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--w-accent); color: var(--w-on); font-size: 12px; line-height: 20px; text-align: center; font-variant-numeric: tabular-nums; }
+#side .tray-in.on .tray-n { background: var(--w-on); color: var(--w-accent); }
+.tray-drag #side footer > .tray-in { color: var(--ink); background: var(--hover); box-shadow: inset 0 0 0 1.5px var(--w-accent); }
+.tray-over #side footer > .tray-in { color: var(--w-on); background: var(--w-accent); }
+.tray-over #side .tray-in .tray-name, .tray-over #side .tray-in .tray-n { display: none; }
+.tray-over #side .tray-in .tray-drop { display: block; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 800px) { .tr-row { grid-template-columns: 40px minmax(0, 1fr); } .tr-acts { grid-column: 2; margin-left: -10px; } .tr-veil { inset: 8px; } }
+
+/* 每行的按钮在最右边，得和页头的按钮对齐 */
+#tray .sheet > :not(.pg-head) { max-width: 1120px; }

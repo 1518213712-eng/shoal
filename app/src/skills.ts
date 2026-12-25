@@ -7,7 +7,7 @@ import { ai } from "./data";
 import { call, shell } from "./live";
 import { S } from "./state";
 import { colorOf } from "./water";
-import { esc, ic, logo, pageHeadRow } from "./bits";
+import { esc, fold, ic, logo, pageHeadRow } from "./bits";
 import { md } from "./md";
 import {
   applyOptimisticSet,
@@ -302,13 +302,11 @@ function shelf() {
     <button type="button" class="btn ink" data-sk="replace">${esc(t("更换来源"))}</button></div>`;
   const audit = (book?.audit ?? []).filter(x => x.status === "revoked" && isTargetSelection(x));
   const auditHtml = audit.length
-    ? `<details class="sk-audit"><summary>${esc(t("审计"))} <b>${audit.length}</b></summary>
-        <div class="sk-audit-list">${audit.map(x => {
+    ? fold("audit", `${esc(t("审计"))} <b>${audit.length}</b>`, `<div class="sk-audit-list">${audit.map(x => {
           const scopeLabel = x.scope === "project" ? t("当前项目") : t("所有项目");
           const meta = [scopeLabel, x.version ? t("版本 {v}", { v: x.version }) : "", x.sourceVersion ? t("来源版本 {v}", { v: x.sourceVersion.slice(0, 24) }) : "", x.hash ? t("哈希 {h}", { h: x.hash.slice(0, 12) }) : ""].filter(Boolean).join(" · ");
           return `<div class="sk-audit-row"><span>${esc(x.name)}<small>${esc(sourceName(x.who))}</small></span><small>${esc(meta)} · ${esc(t("已撤销"))}</small></div>`;
-        }).join("")}</div>
-      </details>`
+        }).join("")}</div>`, false, "sk-audit")
     : "";
   return `<div class="sk-caption"><strong>${ic("skills")}${esc(t("公共区"))}<b>${list.filter(x=>x.available).length}</b></strong>
     <span>${esc(t("加入清单的技能，所有 agent 都能用"))}</span>

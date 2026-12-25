@@ -4,19 +4,10 @@ import SwiftUI
 import UIKit
 
 @MainActor final class Demo {
-    enum Shot: String { case windows, nowindows, queued, source, nofiles, nojobs, nochats, menu, compose, sidebar, computer, idle, arrival, locked, curtain, frozen, home, first, scan, paste, connecting, wait, live, touch, keyboard, asks, open, choice, multi, progress, detail, lost, away, settings, guide, denied, viewonly }
+    enum Shot: String { case more, moreDark, dark, macLocked, unlock, wrong, cut, catching, pair, pairoff, queued, source, nofiles, nojobs, nochats, menu, compose, sidebar, computer, idle, arrival, locked, curtain, frozen, home, first, scan, paste, connecting, wait, live, touch, keyboard, asks, open, choice, multi, progress, detail, lost, away, settings, guide, denied, viewonly }
     let shot: Shot, water: String, macs: [Mac]
     private var talks: [Talk] = [], en: Bool
 
-    var viewed: Int?
-    var windows: [DeskWindow] {
-        guard shot != .nowindows else { return [] }
-        return [
-            DeskWindow(id: 1, app: "Shoal", title: "", display: "1", w: 1280, h: 800),
-            DeskWindow(id: 2, app: "Safari", title: T("天气应用"), display: "1", w: 1080, h: 720),
-            DeskWindow(id: 3, app: "Terminal", title: "", display: "1", w: 800, h: 500)
-        ]
-    }
     static func fromArguments() -> Demo? {
         let args = ProcessInfo.processInfo.arguments
         guard let i = args.firstIndex(of: "-demo") else { return nil }
@@ -54,20 +45,22 @@ import UIKit
         case .connecting: s.phase = .connecting
         case .wait: s.phase = .wait
         case .away: s.phase = .away; s.usingDevice = true
+        case .pair: s.phase = .pair; s.origin = macs[0].origin; s.pair = PairView(code: "482915")
+        case .pairoff: s.phase = .pair; s.origin = macs[0].origin; s.pair = PairView(why: .off)
         case .denied: s.phase = .denied
         default:
             s = onAir(s)
             m.picture.demo(DemoDesk.draw(en))
         }
-        if shot == .frozen { s.frozen = true; s.link = nil; m.picture.swap(); m.picture.pause() }
-        if shot == .lost { s.phase = .reconnecting; s.link = nil; s.rtt = nil }
+        if shot == .frozen { s.frozen = true; s.link = nil; m.picture.swap() }
+        if shot == .lost || shot == .catching { s.phase = .reconnecting; s.slow = true; s.link = nil; s.rtt = nil }
+        if [.dark, .moreDark, .macLocked, .unlock, .wrong, .cut].contains(shot) { s.link = nil; m.picture.swap() }
+        if shot == .dark || shot == .moreDark { s.macScreen.dark = true }
+        if shot == .cut { s.macScreen.lost = true }
+        if [.moreDark, .macLocked, .unlock, .wrong].contains(shot) { s.macScreen.locked = true }
         if shot == .viewonly { s.inputAllowed = false }
         if [.asks, .open, .choice, .multi, .progress, .detail].contains(shot) { s.asks = asks() }
         if shot == .keyboard { s.asks = asks() }
-        if shot == .windows || shot == .nowindows {
-            viewed = shot == .windows ? 1 : nil
-            m.panel = .windows
-        }
         m.changed(s)
         MoreDemo.show(m)
         switch shot {
@@ -82,12 +75,13 @@ import UIKit
         case .keyboard: later(0.8) { m.openKeys(); m.keys.tap(.cmd); m.composing = self.en ? "" : "tian qi" }
         case .open, .choice, .multi: later(0.6) { if let id = m.gate.front { m.gate.flip(id, true); m.tickCards() } }
         case .guide: later(0.5) { m.panel = .guide }
+        case .unlock, .wrong: m.unlocking.demo(shot == .wrong ? T("密码不对") : "")
         default: break
         }
     }
     private func onAir(_ from: Snapshot) -> Snapshot {
         var s = from
-        s.phase = .live; s.usingDevice = true
+        s.phase = .live; s.usingDevice = true; s.held = true; s.origin = macs[0].origin
         s.displays = [Display(id: "1", name: en ? "Built-in Display" : "内建显示器", w: 1440, h: 900), Display(id: "2", name: "Studio Display", w: 2560, h: 1440)]
         s.display = "1"; s.screen = CGSize(width: 1440, height: 900)
         s.can = Set(Capability.allCases)
@@ -174,47 +168,6 @@ import UIKit
 
 /** 画一张假的 Mac 桌面。 */
 enum DemoDesk {
-    static func preview(_ id: Int, fitted: CGSize? = nil) -> UIImage {
-        let height = fitted.map { 320 * max($0.width,$0.height) / max(1,min($0.width,$0.height)) } ?? 200
-        let rect = CGRect(x: 0, y: 0, width: 320, height: height)
-        if id == 1 {
-            let desktop = UIImage(cgImage: draw(Language.shared.code == "en"))
-            guard fitted != nil else { return desktop }
-            return UIGraphicsImageRenderer(bounds: rect).image { _ in
-                desktop.draw(in: CGRect(x: 0, y: 0, width: height * 1.6, height: height))
-            }
-        }
-        return UIGraphicsImageRenderer(bounds: rect).image { ctx in
-            let g = ctx.cgContext
-            func label(_ s: String, _ x: Int, _ y: Int, _ size: CGFloat, _ ink: UIColor = .white) {
-                let font: UIFont = id == 2 ? .systemFont(ofSize: size) : .monospacedSystemFont(ofSize: size, weight: .regular)
-                (s as NSString).draw(at: CGPoint(x: x, y: y), withAttributes: [.font: font, .foregroundColor: ink])
-            }
-            if id == 2 {
-                let colors = [0x145e98, 0x65c3cc].map { UIColor(Color(UInt32($0))).cgColor }
-                let sky = CGGradient(colorsSpace: nil, colors: colors as CFArray, locations: nil)!
-                g.drawLinearGradient(sky, start: .zero, end: CGPoint(x: 300,y: height), options: .drawsAfterEndLocation)
-                if fitted != nil { g.translateBy(x: 0, y: height * 0.1) }
-                g.setFillColor(UIColor(Color(0xffde87)).cgColor)
-                g.fillEllipse(in: CGRect(x: 220, y: 30, width: 60, height: 60))
-                label(T("天气应用"),22,19,17)
-                label("26°",22,48,48)
-                for i in 0..<7 {
-                    g.setFillColor(UIColor.white.withAlphaComponent(0.19).cgColor)
-                    let x = fitted == nil ? 16+i*42 : 16
-                    let y = fitted == nil ? 130 : 130+i*60
-                    g.fill(CGRect(x: x, y: y, width: fitted == nil ? 36 : 288, height: 54))
-                    label("\(24+i%4)°",x+7,y+18,14)
-                }
-            } else {
-                g.setFillColor(UIColor(Color(0x17202a)).cgColor)
-                g.fill(rect)
-                for (i,line) in ["$ npm test","✓ WeekCard","✓ weather","✓ offline","$ npm run check","$ ▍"].enumerated() {
-                    label(line,15,12+29*i,14,line.hasPrefix("$") ? .white : UIColor(Color(0x79edbf)))
-                }
-            }
-        }
-    }
     static func draw(_ en: Bool) -> CGImage {
         let size = CGSize(width: 1440, height: 900), f = UIGraphicsImageRendererFormat()
         f.scale = 2; f.opaque = true
@@ -259,9 +212,13 @@ struct Gallery: View {
     private var series: [(Demo.Shot,String,String)] {
         let pages: [Demo.Shot] = [.live,.sidebar,.settings,.compose,.asks,.computer,.first,.scan,.touch,.menu,.paste,.guide,.home]
         if args.contains("-four") {
-            let shots: [Demo.Shot] = [.windows, .asks, .queued, .source, .nochats, .nofiles, .nojobs, .nowindows]
-            if args.contains("-windowsOnly") { return [(.windows,"dark","abyss"),(.windows,"light","abyss"),(.asks,"dark","abyss")] }
-            return shots.map { ($0,"dark","abyss") } + [(.windows,"light","abyss")]
+            let shots: [Demo.Shot] = [.asks, .queued, .source, .nochats, .nofiles, .nojobs]
+            return shots.map { ($0,"dark","abyss") }
+        }
+        if args.contains("-seven") {
+            return ["dark", "light"].flatMap { tone in
+                [Demo.Shot.pair,.pairoff,.paste,.dark,.macLocked,.unlock,.wrong,.cut,.catching,.lost,.live,.sidebar,.settings,.computer,.home].map { ($0,tone,"abyss") }
+            }
         }
         if args.contains("-compare") {
             return ["dark", "light"].flatMap { tone in

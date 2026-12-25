@@ -50,12 +50,14 @@ struct Live: View {
     @State private var board = Board()
     @Environment(\.look) private var look
 
-    private var held: Bool { m.snap.phase == .reconnecting || m.picture.held }
+    private var held: Bool { !m.live || m.picture.held }
     var body: some View {
         let f = frame
         ZStack(alignment: .topLeading) {
             StageHost(view: m.stage, stage: f.stage, pad: f.pad, label: L(m.mode == .trackpad ? "live.pad" : "live.screen"), held: held)
-            if !f.side && !held { hint }
+            if !f.side && !held && !board.active { hint }
+            // 输密码时让开，免得两张卡叠着
+            if !m.unlocking.open { veil }
             top
             if m.screenOpen, !m.snap.asks.isEmpty, !held { asks }
             if m.typing { strip }
@@ -75,21 +77,22 @@ struct Live: View {
         .animation(.smooth(duration: 0.3), value: m.snap.asks.isEmpty)
         .statusBarHidden(f.side)
         .onAppear { DispatchQueue.main.async { m.hardwareKeys() } }
+        .task {
+            guard m.demo?.shot == .more || m.demo?.shot == .moreDark else { return }
+            try? await Task.sleep(for: .milliseconds(600))
+            board.heading = m.snap.mac + " · " + link
+            board.open("more", actions)
+        }
     }
 
     // MARK: 顶上一粒
 
     @ViewBuilder private var top: some View {
-        let f = frame, note = m.snap.frozen ? L("live.frozen") : m.flash ?? (m.dragging ? L("live.dragging") : nil), lost = m.snap.phase == .reconnecting
-        // 横屏时画面要紧，没话说就不摆
-        if !f.side || note != nil || lost {
+        let f = frame, note = m.snap.frozen ? L("live.frozen") : m.flash ?? (m.dragging ? L("live.dragging") : nil)
+        // 横屏时画面要紧，没话说就不摆。没接上时那一行由外面说
+        if m.hush == nil, !f.side || note != nil {
             HStack(spacing: 9) {
-                if lost {
-                    ProgressView().controlSize(.small).tint(look.ink)
-                    Text(L("state.reconnecting.title"))
-                    Button { m.act(.retry) } label: { DeskIcon("refresh").fontWeight(.bold).frame(width: 40, height: 44).contentShape(.rect) }
-                        .buttonStyle(.plain).accessibilityLabel(L("action.retry")).padding(.trailing, -14)
-                } else if let note {
+                if let note {
                     Text(note)
                 } else {
                     Circle().fill(m.snap.link == nil ? look.soft.opacity(0.6) : look.accent).frame(width: 7, height: 7)
@@ -98,20 +101,59 @@ struct Live: View {
                 }
             }
             .font(.footnote.weight(.medium)).foregroundStyle(look.ink).multilineTextAlignment(.center)
-            .padding(.horizontal, 16).padding(.vertical, lost ? 0 : 5).frame(minHeight: 40)
+            .padding(.horizontal, 16).padding(.vertical, 5).frame(minHeight: 40)
             .pane(17, small: true)
             .frame(maxWidth: f.side ? f.stage.width - 24 : f.full.width - 32)
             .frame(width: f.side ? f.stage.width : f.full.width)
             .offset(x: f.side ? f.stage.minX : 0, y: f.side ? 12 : f.insets.top + 2)
-            .accessibilityElement(children: lost ? .contain : .combine)
+            .accessibilityElement(children: .combine)
             .accessibilityIdentifier("status")
-            .allowsHitTesting(lost)
+            .allowsHitTesting(false)
         }
     }
     private var link: String {
-        guard let l = m.snap.link else { return L("live.linking") }
+        guard m.live else { return T("等待电脑") }
+        // 黑着、锁着、断了，正中已经说了，这里不再说「正在接画面」
+        guard let l = m.snap.link else { return T(m.snap.macScreen == MacScreen() ? "正在打开画面" : "已连接") }
         let name = L(l == .direct ? "live.direct" : "live.relay")
         return m.snap.rtt.map { name + " · \($0) ms" } ?? name
+    }
+
+    // MARK: 画面正中：熄着、锁着、断了
+
+    @ViewBuilder private var veil: some View {
+        let f = frame, s = m.snap.macScreen
+        if m.live, m.snap.screenAllowed, s != MacScreen() || !m.picture.visible {
+            VStack(spacing: 14) {
+                if s.dark || s.locked {
+                    DeskIcon(s.dark ? "moon" : "lock", size: 26)
+                    Text(T(s.dark ? "屏幕熄着" : "已锁屏")).font(.headline)
+                    if m.snap.can.contains(.unlock) {
+                        HStack(spacing: 10) {
+                            // 黑着又锁着：先点亮看一眼也行，直接解锁也行，解锁会先点亮
+                            if s.dark { act("点亮", "light", main: true) { m.power(.light) } }
+                            if s.locked { act(m.unlocking.busy ? "正在解锁" : "解锁", "unlock", main: !s.dark) { m.openMac() }.disabled(m.unlocking.busy) }
+                        }
+                    }
+                } else {
+                    ProgressView().tint(look.ink)
+                    Text(T(s.lost ? "画面断了，正在接" : "正在打开画面")).font(.headline)
+                }
+            }
+            .foregroundStyle(look.ink).multilineTextAlignment(.center)
+            .padding(.horizontal, 22).padding(.vertical, 18)
+            .background(Color(look.tint.bg).opacity(0.6), in: .rect(cornerRadius: CGFloat(Mobile.look.radius.panel))).pane(small: true)
+            .frame(width: max(120, f.stage.width - 24), height: f.stage.height)
+            .offset(x: f.stage.minX + 12, y: f.stage.minY)
+            .accessibilityElement(children: .contain).accessibilityIdentifier("veil")
+        }
+    }
+    private func act(_ name: String, _ icon: String, main: Bool, _ run: @escaping () -> Void) -> some View {
+        Button(action: run) {
+            HStack(spacing: 7) { DeskIcon(icon); Text(T(name)).fontWeight(.semibold).fixedSize() }
+                .foregroundStyle(main ? look.onMain : look.ink).padding(.horizontal, 16).frame(minHeight: 44)
+                .background(main ? look.main : look.paint("on"), in: .rect(cornerRadius: CGFloat(Mobile.look.radius.button))).contentShape(.rect)
+        }.buttonStyle(DeskPress()).accessibilityIdentifier(icon)
     }
 
     // MARK: 水面上的一句话
@@ -174,9 +216,12 @@ struct Live: View {
     }
     private var actions: [Option] {
         var rows = [Option]()
-        if m.snap.can.contains(.windows) {
-            rows.append(Option(T("窗口"), "windows") { m.panel = .windows })
+        if m.snap.can.contains(.power), m.live {
+            let s = m.snap.macScreen
+            rows.append(s.locked ? Option(T("解锁"), "unlock") { m.openMac() } : Option(T("锁屏"), "lock") { m.power(.lock) })
+            rows.append(s.dark ? Option(T("点亮"), "light") { m.power(.light) } : Option(T("熄屏"), "moon") { m.power(.dark) })
         }
+        if m.snap.can.contains(.tray) { rows.append(Option(T("中转站"), "tray") { m.panel = .shelf }) }
         if m.zoom > 1.02 { rows.append(Option(L("live.resetZoom"), "shrink") { m.engine.resetZoom() }) }
         if m.snap.displays.count > 1 {
             rows.append(Option(L("live.displays"), "display", children: m.snap.displays.map { d in
@@ -316,133 +361,5 @@ struct KeyStrip: View {
     private struct KeyPress: ButtonStyle {
         @Environment(\.look) private var look
         func makeBody(configuration c: Configuration) -> some View { c.label.background { if c.isPressed { RoundedRectangle(cornerRadius: 10).fill(look.fill) } } }
-    }
-}
-
-private struct WindowTile: View {
-    let m: AppModel, item: DeskWindow, current: Bool
-    @Environment(\.look) private var look
-    @State private var visible = false
-    @State private var image: UIImage?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Color.clear.aspectRatio(1.6, contentMode: .fit)
-                .background(look.paint("sunk"))
-                .overlay {
-                    if let image { Image(uiImage: image).resizable().scaledToFit() }
-                    else { DeskIcon("windows") }
-                }.clipShape(.rect(cornerRadius: 12))
-                .overlay(alignment: .bottomLeading) {
-                    if current {
-                        Text(T("正在看")).font(.caption.bold()).padding(6)
-                            .background(look.paint("thick"), in: .rect(cornerRadius: 8)).padding(5)
-                    }
-                }
-            Text(item.app).font(.headline)
-            if !item.title.isEmpty { Text(item.title).font(.footnote).foregroundStyle(look.soft) }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
-        .task(id: visible) {
-            guard visible, image == nil else { return }
-            if m.demo != nil {
-                image = DemoDesk.preview(item.id)
-                return
-            }
-            // 快速掠过的格子不发请求，离页后丢弃已在途的回复。
-            try? await Task.sleep(for: .milliseconds(85))
-            guard !Task.isCancelled,
-                  let reply = try? await m.client.desk.call(Methods.thumb, .init(id: item.id)),
-                  !Task.isCancelled, let raw = reply.image, let data = Data(base64Encoded: raw) else { return }
-            image = UIImage(data: data)
-        }
-    }
-}
-
-struct WindowsPage: View {
-    let m: AppModel, size: CGSize
-    @Environment(\.look) private var look
-    @Environment(\.dynamicTypeSize) private var type
-    @State private var list: [DeskWindow]?
-    @State private var busy = false
-    @State private var error = false
-    private var current: Int? { m.demo == nil ? m.client.desk.window?.id : m.demo?.viewed }
-    private var fit: some View {
-        Toggle(T("排成竖屏"), isOn: Bindable(m.settings).fitWindow)
-            .fixedSize(horizontal: !type.isAccessibilitySize, vertical: true)
-            .accessibilityIdentifier("fitWindow")
-    }
-    var body: some View {
-        VStack(spacing: 12) {
-            HStack {
-                if !type.isAccessibilitySize { Headline(text: T("窗口")) }
-                Spacer()
-                if !type.isAccessibilitySize { fit }
-                Button(T("完成")) { m.panel = nil }.font(.headline).fixedSize().frame(minHeight: 44)
-                    .disabled(busy).accessibilityIdentifier("done")
-            }
-            ScrollView {
-                if type.isAccessibilitySize {
-                    Headline(text: T("窗口")).frame(maxWidth: .infinity, alignment: .leading)
-                    fit
-                }
-                if current != nil { MoreButton("回整块屏幕","display") { select(nil) } }
-                if let list {
-                    if list.isEmpty { Text(T("没有可看的窗口")).foregroundStyle(look.soft) }
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .topLeading),
-                                             count: type.isAccessibilitySize ? 1 : 2), spacing: 18) {
-                        ForEach(list, id: \.id) { item in
-                            Button { select(item.id) } label: {
-                                WindowTile(m: m, item: item, current: current == item.id)
-                            }.accessibilityIdentifier("window.\(item.id)")
-                        }
-                    }
-                } else if !error { ProgressView() }
-            }.disabled(busy)
-        }
-        .padding(.horizontal, 20).padding(.top, 59)
-        .toggleStyle(SwitchStyle()).foregroundStyle(look.ink).buttonStyle(DeskPress())
-        .alert(T("电脑没有完成操作"), isPresented: $error) {
-            Button(T("完成")) { if list == nil { m.panel = nil } }
-        }
-        .task {
-            if let demo = m.demo { list = demo.windows; return }
-            do { list = try await m.client.desk.call(Methods.windows, Empty()).list }
-            catch { if !Task.isCancelled { self.error = true } }
-        }
-    }
-
-    private func select(_ id: Int?) {
-        guard !busy else { return }
-        busy = true
-        let fit = m.settings.fitWindow
-        Task {
-            defer { busy = false }
-            do {
-                var fitted: Methods.Size?
-                if let demo = m.demo {
-                    demo.viewed = id
-                    let fitted = fit && id != nil
-                    if let image = DemoDesk.preview(id ?? 1, fitted: fitted ? size : nil).cgImage { m.picture.demo(image) }
-                    var snap = m.snap
-                    snap.screen = fitted
-                        ? CGSize(width: min(size.width, size.height), height: max(size.width, size.height))
-                        : CGSize(width: 1440, height: 900)
-                    m.changed(snap)
-                } else if let id {
-                    if fit {
-                        fitted = try await m.client.desk.call(Methods.fit, .init(id: id, w: min(size.width, size.height).rounded(), h: max(size.width, size.height).rounded()))
-                    } else {
-                        _ = try await m.client.desk.call(Methods.focus, .init(id: id))
-                    }
-                } else {
-                    _ = try await m.client.desk.call(Methods.back, Empty())
-                }
-                guard m.panel == .windows else { return }
-                m.panel = nil
-                if let fitted { m.say("\(Int(fitted.w)) × \(Int(fitted.h))") }
-            } catch { self.error = true }
-        }
     }
 }

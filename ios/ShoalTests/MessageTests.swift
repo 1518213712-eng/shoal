@@ -10,7 +10,7 @@ final class MessageTests: XCTestCase {
         for i in inputs { XCTAssertTrue(try check("input", i.json), "\(i)"); XCTAssertTrue(try check("phone", PhoneMsg.input(i).json)) }
         let all: [PhoneMsg] = [
             .answerSdp("v=0"), .ice(IceCandidate(candidate: "c", sdpMid: "0", sdpMLineIndex: 0, usernameFragment: "u")), .ice(IceCandidate(candidate: "c")), .relay, .ack(1), .look(display: "12", quality: .smooth), .look(display: nil, quality: .sharp), .look(display: nil, quality: nil),
-            .answer(id: "a", ok: true, picks: nil), .answer(id: "a", ok: false, picks: nil), .answer(id: "a", ok: true, picks: ["上面"]), .watch("t"), .watch(nil), .ping(1_790_000_000_000), .rest, .bye,
+            .answer(id: "a", ok: true, picks: nil), .answer(id: "a", ok: false, picks: nil), .answer(id: "a", ok: true, picks: ["上面"]), .watch("t"), .watch(nil), .ping(1_790_000_000_000), .rest(tell: false), .rest(tell: true), .bye,
         ]
         for m in all { XCTAssertTrue(try check("phone", m.json), "\(m)") }
         XCTAssertTrue(try check("hello", ["name": "iPhone"])); XCTAssertTrue(try check("hello", ["name": "iPhone", "token": "t", "was": "dev"]))

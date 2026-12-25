@@ -1,66 +1,60 @@
 import type { CallMsg, Desk, DeskPush, DeskItem, DeskTalk } from "../../product/desk";
 import type { RemoteClient } from "./client";
 import type { Reminder } from "../../product/extras";
-import { digest } from "./digest";
-import { weather, changes } from "./demo";
+import { Sha256 } from "./digest";
+import type { TrayItem } from "../../product/tray";
+import { weather, changes, drawDemoDesktop } from "./demo";
 import { lang, t } from "./ui/base";
 import { cases, onMac } from "./cases";
 import { countJobs } from "./ui/facts";
-export function simulator(push: (p: DeskPush) => void): RemoteClient["call"] {
+export function simulator(push: (p: DeskPush) => void, mac: () => { dark: boolean; locked: boolean }): RemoteClient["call"] {
   const q = new URLSearchParams(location.search), threads = new Map<string, DeskItem[]>();
-  let desk: Desk, failed = q.has("error"), awake = true, night = false, on: Reminder[] = ["ask", "done", "cut"], web = false, clip = "Shoal", plan: {
-    at: number | null;
-    do: string;
-  } | undefined;
+  let desk: Desk, failed = q.has("error"), awake = true, on: Reminder[] = ["ask", "done", "cut"], web = q.has("web");
   // 只有 case 摆得出来的那几段：全部的活不止四件，左边栏里只带前四件
   let crowd: DeskTalk["jobs"] | undefined;
   const partial = new Map<string, string>();
   const files = new Map<string, string>();
-  const thumbnails = new Map<number, HTMLCanvasElement>();
-  function thumbnail(id: number) {
-    if (!thumbnails.size) {
-      const wall = document.querySelector<HTMLCanvasElement>("[data-wall]")!;
-      for (const n of [1, 2, 3]) {
-        const c = document.createElement("canvas");
-        c.width = 320;
-        c.height = 200;
-        const g = c.getContext("2d")!;
-        if (n === 1)
-          g.drawImage(wall, 0, 0, 320, 200);
-        else if (n === 2) {
-          const sky = g.createLinearGradient(0, 0, 300, 200);
-          sky.addColorStop(0, "#145e98");
-          sky.addColorStop(1, "#65c3cc");
-          g.fillStyle = sky;
-          g.fillRect(0, 0, 320, 200);
-          g.fillStyle = "#ffde87";
-          g.beginPath();
-          g.arc(250, 60, 30, 0, Math.PI * 2);
-          g.fill();
-          g.fillStyle = "#fff";
-          g.font = "17px system-ui";
-          g.fillText(t("天气应用"), 22, 37);
-          g.font = "48px system-ui";
-          g.fillText("26°", 22, 98);
-          for (let i = 0; i < 7; i++) {
-            g.fillStyle = "#ffffff30";
-            g.fillRect(16 + i * 42, 130, 36, 54);
-            g.fillStyle = "#fff";
-            g.font = "14px system-ui";
-            g.fillText((24 + i % 4) + "°", 23 + i * 42, 162);
-          }
-        }
-        else {
-          g.fillStyle = "#17202a";
-          g.fillRect(0, 0, 320, 200);
-          g.font = "14px ui-monospace, monospace";
-          ["$ npm test", "✓ WeekCard", "✓ weather", "✓ offline", "$ npm run check", "$ ▍"].forEach((line, i) => { g.fillStyle = line.startsWith("$") ? "#fff" : "#79edbf"; g.fillText(line, 15, 26 + i * 29); });
-        }
-        thumbnails.set(n, c);
-      }
+  /** 中转站里的两张图，现画的。 */
+  function picture(id: string, w = 960) {
+    const c = document.createElement("canvas"), g = c.getContext("2d")!;
+    c.width = w; c.height = w * .625;
+    if (id === "s2") {
+      const box = document.createElement("div");
+      drawDemoDesktop(box);
+      g.drawImage(box.querySelector("canvas")!, 0, 0, c.width, c.height);
+      return c.toDataURL("image/jpeg", .85);
     }
-    return thumbnails.get(id)!;
+    g.scale(w / 320, w / 320);
+    const sky = g.createLinearGradient(0, 0, 300, 200);
+    sky.addColorStop(0, "#145e98");
+    sky.addColorStop(1, "#65c3cc");
+    g.fillStyle = sky;
+    g.fillRect(0, 0, 320, 200);
+    g.fillStyle = "#ffde87";
+    g.beginPath();
+    g.arc(250, 60, 30, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = "#fff";
+    g.font = "48px system-ui";
+    g.fillText("26°", 22, 78);
+    for (let i = 0; i < 7; i++) {
+      g.fillStyle = "#ffffff30";
+      g.fillRect(16 + i * 42, 130, 36, 54);
+      g.fillStyle = "#fff";
+      g.font = "14px system-ui";
+      g.fillText((24 + i % 4) + "°", 23 + i * 42, 162);
+    }
+    return c.toDataURL("image/jpeg", .85);
   }
+  const start = Date.now();
+  let shelf: TrayItem[] | undefined;
+  // 演示用的语言建好以后才定，头一次要的时候再填
+  const stored = () => shelf ??= q.get("shelf") === "empty" ? [] : ([
+    ["s1", "text", t("首页太挤了，重新排一下，先看重点"), 3, "mac", 48],
+    ["s2", "image", "desktop.jpg", 11, "mac", 1468006],
+    ["s3", "image", "week-card.jpg", 42, "iPhone", 2411724],
+    ["s4", "file", "forecast.zip", 190, "iPad", 38587597],
+  ] as const).map(([id, kind, name, ago, from, size]): TrayItem => ({ id, kind, name, size, at: start - ago * 60000, from: from === "mac" ? { id: "mac", name: "MacBook Pro", kind: "mac" } : { id: from, name: from, kind: "phone" }, ...(kind === "text" ? { text: name } : {}) }));
   const update = (talk: DeskTalk) => push({ t: "talk", talk });
   async function respond(m: CallMsg) {
     const at = Date.now();
@@ -175,26 +169,21 @@ export function simulator(push: (p: DeskPush) => void): RemoteClient["call"] {
         if (m.arg.gone)
           push({ t: "talk-gone", id: m.arg.id });
         return {};
-      case "windows.list": return { list: ["Shoal", "Safari", "Terminal"].map((app, i) => ({ app, title: i === 1 ? t("天气应用") : "", id: i + 1 })) };
-      case "windows.thumb": return { image: thumbnail(m.arg.id).toDataURL("image/jpeg", .9).split(",")[1] };
-      case "windows.focus":
-      case "windows.fit":
-      case "windows.back": {
-        const c = document.querySelector<HTMLCanvasElement>("[data-wall]")!;
-        c.getContext("2d")?.drawImage(thumbnail(m.do === "windows.back" ? 1 : m.arg.id), 0, 0, c.width, c.height);
-        push({ t: "view", window: m.do === "windows.back" ? undefined : { id: m.arg.id, app: ["Shoal", "Safari", "Terminal"][m.arg.id - 1], title: "" } });
-        return m.arg;
-      }
-      case "power.state": return { battery: { left: 86 }, ac: true, up: at - 23220000, vault: true, timer: true, allowed: true, awake, plan, nets: [] };
+      case "power.state": return { battery: { left: 86 }, ac: true, up: at - 23220000, vault: true, allowed: q.get("off") !== "ask", awake, nets: [] };
       case "power.awake":
         awake = m.arg.on;
         return {};
-      case "power.plan":
-        plan = m.arg.at ? m.arg : undefined;
+      case "power.do": {
+        const { dark, locked } = mac(), what = m.arg.do;
+        // 先回话，新样子稍后才推过来，和真电脑一样
+        if (what !== "off") setTimeout(() => push({ t: "mac", dark: what === "dark" || what === "lock" && dark, locked: what === "lock" || locked }), 500);
         return {};
-      case "power.night":
-        night = m.arg.on ?? night;
-        return { on: night };
+      }
+      case "power.unlock":
+        await new Promise(ok => setTimeout(ok, 700));
+        if (m.arg.pass !== "demo") throw Error(t("密码不对"));
+        push({ t: "mac", dark: false, locked: false });
+        return {};
       case "notify.state": return { on, way: web ? "web" : undefined };
       case "notify.set":
         on = m.arg.on;
@@ -203,9 +192,24 @@ export function simulator(push: (p: DeskPush) => void): RemoteClient["call"] {
       case "notify.off":
         web = m.do === "notify.web";
         return {};
-      case "clip.get": return files.has(clip) ? { files: [parcel(clip)] } : { text: clip };
-      case "clip.set":
-        clip = "text" in m.arg ? m.arg.text : m.arg.path;
+      case "tray.list": return { items: structuredClone(stored()) };
+      case "tray.thumb": return { image: picture(m.arg.id, 320).split(",")[1] };
+      case "tray.text": return { text: stored().find(x => x.id === m.arg.id)!.text };
+      case "tray.add": {
+        const a = m.arg, raw = "path" in a ? files.get(a.path) ?? "" : a.text, name = "path" in a ? a.path : a.text.split("\n")[0].slice(0, 80), id = "n" + at + stored().length;
+        const item: TrayItem = { id, name, at, size: "path" in a ? raw.length : new Blob([raw]).size, kind: "text" in a ? "text" : /\.(png|jpe?g|webp|gif)$/i.test(name) ? "image" : "file", from: { name: "iPhone", kind: "web" }, ...("text" in a ? { text: a.text } : {}) };
+        stored().unshift(item);
+        push({ t: "tray", item });
+        return { id };
+      }
+      case "tray.take": {
+        const x = stored().find(x => x.id === m.arg.id)!;
+        if (!files.has(x.name)) files.set(x.name, x.kind === "image" ? atob(picture(x.id).split(",")[1]) : "Shoal");
+        return parcel(x.name);
+      }
+      case "tray.drop":
+        stored().splice(stored().findIndex(x => x.id === m.arg.id), 1);
+        push({ t: "tray-gone", id: m.arg.id });
         return {};
       case "desk.jobs": return { jobs: (m.arg.talk === "real" ? crowd : undefined) ?? desk.talks.find(x => x.id === m.arg.talk)?.jobs ?? [] };
       case "desk.files": return { files: weather(lang).find(x => x.id === m.arg.talk)?.files.map(path => ({ path })) ?? [] };
@@ -213,19 +217,25 @@ export function simulator(push: (p: DeskPush) => void): RemoteClient["call"] {
       case "desk.put.drop": partial.delete(m.arg.id); return {};
       case "desk.put": {
         const a = m.arg, raw = (partial.get(a.id) ?? "").slice(0, a.from) + atob(a.data);
-        if (!a.last) { partial.set(a.id, raw); return {}; }
+        if (!a.last) {
+          partial.set(a.id, raw);
+          // ?crawl：传到一半就停住，好看清楚
+          if (q.has("crawl") && raw.length > a.size * .4) await new Promise(() => {});
+          return {};
+        }
         partial.delete(a.id);
         files.set(a.name, raw);
-        return { path: a.name, sum: await digest(Uint8Array.from(raw, c => c.charCodeAt(0)).buffer) };
+        return { path: a.name, sum: sum(raw) };
       }
       case "file.pick": return parcel(m.arg.path);
       case "file.get": {
-        const raw = files.get(m.arg.ref) ?? "Shoal", buf = Uint8Array.from(raw, c => c.charCodeAt(0));
-        return { data: btoa(raw.slice(m.arg.from)), last: true, sum: await digest(buf.buffer) };
+        const raw = files.get(m.arg.ref) ?? "Shoal", end = m.arg.from + 180 * 1024;
+        return { data: btoa(raw.slice(m.arg.from, end)), ...(end >= raw.length ? { last: true, sum: sum(raw) } : {}) };
       }
       default: return {};
     }
   }
+  function sum(raw: string) { return new Sha256().update(Uint8Array.from(raw, c => c.charCodeAt(0))).hex(); }
   function parcel(name: string) { return { name, ref: name, size: (files.get(name) ?? "Shoal").length }; }
   return ((op, arg) => respond({ do: op, arg } as CallMsg)) as RemoteClient["call"];
 }

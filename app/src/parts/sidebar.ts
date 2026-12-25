@@ -1,5 +1,6 @@
 import { switchMac } from "../connect";
-import { t as tr } from "../../../product/i18n";
+import { trayEntry } from "../tray";
+import { lang, t as tr } from "../../../product/i18n";
 import { esc, ic, $, finMark, mark, logo, brk, $$ } from "../bits";
 import { project, EFFORT, S, stateOf, board, runs, talk } from "../state";
 import {
@@ -169,13 +170,16 @@ export function drawSide() {
     };
     const main = live(f, 10),
       n = main.n;
+    const held = x.memo.length ? kb(a.notes, a.files) || tr("均未启用") : tr("空");
+    // 英文「Shared memory」长，后面只放得下件数，几条几个文件放上去看
+    const short = lang() === "en" && a.notes + a.files ? a.notes + a.files : held;
     return (
       `<h2>${tr("对话")}<small>${n ? tr("{n} 段", { n }) : ""}</small>` +
       `<button class="ib" type="button" data-act="new" aria-label="${tr("新建主对话")}" title="` +
       `${tr("新建主对话")}">${ic("plus")}</button></h2>
       <div class="scroll"><button type="button" class="chief mem-in${S.page === "memo" ? " on" : ""}` +
       `" data-act="page" data-id="memo">${ic("book")}<span>${tr("共同记忆")}` +
-      `</span><small>${x.memo.length ? kb(a.notes, a.files) || tr("均未启用") : tr("空")}` +
+      `</span><small title="${esc(held)}" aria-label="${esc(held)}">${short}` +
       `</small></button>
       <ul class="ts">${main.html || `<li class="none">${tr("暂无对话")}</li>`}` +
       `</ul>
@@ -257,7 +261,7 @@ export function drawSide() {
     `${showQuiet ? quiet.map(prow).join("") : ""}</ul>
     </div></section>
     ${p.id ? `<section class="zone talks" aria-label="${esc(tr("对话"))}">${tree(p)}</section>` : `<span class="grow"></span>`}
-    <footer><button type="button" class="fuel${S.page === "quota" ? " on" : ""}"` +
+    <footer>${trayEntry()}<button type="button" class="fuel${S.page === "quota" ? " on" : ""}"` +
     ` data-act="page" data-id="quota"><b>${tr("额度")}</b>${known
       .map(
         (id) =>
@@ -277,7 +281,7 @@ export function drawSide() {
       )
         .map(
           ([page, name, image]) =>
-            `<button type="button" class="pk${S.page === page ? " on" : ""}${page === "pair" && A.remote.stage === "live" ? " lit" : ""}` +
+            `<button type="button" class="pk${S.page === page ? " on" : ""}${page === "pair" && (A.remote.stage === "live" || A.remote.codes) ? " lit" : ""}` +
             `" data-act="page" data-id="${page}" aria-pressed="${S.page === page}" title="` +
             `${esc(name)}">${ic(image)}<span>${esc(name)}</span></button>`,
         )

@@ -23,6 +23,7 @@ import {
 } from "../../shared/secure";
 import { isWater, type Water } from "../../shared/waters";
 import type { Lang } from "./text";
+import { askPx, Asker } from "./crisp";
 
 export type ClientPhase =
   /** 没有钥匙，屏幕上显示配对码。 */
@@ -101,6 +102,10 @@ const KEY_DEVICE = "sp_remote_device";
 const RELAY_TIMEOUT_MS = 800;
 const FIRST_RETRY_MS = 450;
 const PING_INTERVAL_MS = 3000;
+/** 三次心跳都没回音就当断了。 */
+const SILENT_MS = 3 * PING_INTERVAL_MS;
+/** 电脑按实测网速算过，一张图最多走 0.9 秒、4 MB；网突然变慢时会超一些，这期间心跳排在它后面到不了，所以比平时多等一会儿。 */
+const HEAVY_MS = 15_000;
 const MAX_BACKOFF_MS = 10_000;
 /** 电脑等人点「允许」最多 60 秒。这期间它什么都不回（没允许之前不理手机），不能拿平时的 2 秒当断线。 */
 const WAIT_MS = 65_000;
@@ -243,6 +248,8 @@ export class RemoteClient {
   private sleeping = false;
   private deadline:number | null = null;
   private lastPicture = 0;
+  /** 要了画面，第一张还没到。 */
+  private awaiting = false;
   private sentAnswers = new Set<string>();
   private watchingTalkId: string | null = null;
 
@@ -345,10 +352,21 @@ export class RemoteClient {
     } else if (!first) {
       this.lastPicture = Date.now();
       this.armRelayFallback();
+      this.asker.repeat();
     }
   }
 
   releaseKeys?: () => void;
+
+  /** 这台设备上选过的清晰度，连哪台电脑都用它。 */
+  prefer: Quality = "auto";
+  private readonly asker = new Asker((px, again) => {
+    if (this.snap.phase === "live" && !this.sleeping && this.crisp)
+      this.sendJson({ t: "fit", ...(px ? { px } : {}), ...(again ? { quality: this.snap.quality } : {}) });
+  });
+  private get crisp(): boolean { return this.snap.can?.includes("crisp") === true; }
+  /** 画面页排好版、放大、转屏以后，说现在占多少个物理像素。 */
+  fit(w: number, h: number): void { this.asker.want(askPx(w, h)); }
 
   sendInput(e: LocalInput): void {
     if (e.k === "raw" && !this.snap.can?.includes("keys")) return;
@@ -377,11 +395,22 @@ export class RemoteClient {
     this.setSnap({ display: displayId });
     this.sendJson({ t: "look", display: displayId, quality: this.snap.quality });
     this.armRelayFallback();
+    this.asker.repeat();
   }
 
   setQuality(quality: Quality): void {
+    this.prefer = quality;
+    if (this.snap.quality === quality) return;
+    // 断着的时候先记下，接上时一起说
+    if (this.snap.phase !== "live") return this.setSnap({ quality });
+    if (this.crisp) {
+      // 采集不重开，画面、放大的位置、按着的键都不动
+      this.setSnap({ quality });
+      const px = this.asker.now;
+      this.sendJson({ t: "fit", ...(px ? { px } : {}), quality });
+      return this.asker.told();
+    }
     if (quality === "auto" && !this.point) return;
-    if (this.snap.phase !== "live" || this.snap.quality === quality) return;
     this.cb.onSwap?.();
     pointer.begin("",0,false);
     this.setSnap({ quality });
@@ -584,6 +613,7 @@ export class RemoteClient {
       this.armRelayFallback();
       this.sendJson({ t: "look", quality:this.snap.quality });
       if (this.watching === false) this.sendJson({ t: "eyes", on: false });
+      this.asker.repeat();
     } else if (this.snap.phase === "wait") {
       return this.armDeadline(ws, WAIT_MS);
     } else this.sendJson({ t: "ping", at: Date.now() });
@@ -769,6 +799,7 @@ export class RemoteClient {
         if (this.snap.phase === "live") this.settled();
       } else if (opened.kind === FRAME.jpeg) {
         this.lastPicture = Date.now();
+        this.awaiting = false;
         const n = ++this.jpegSeq;
         if (this.sleeping) return;
         if (this.snap.link !== "relay") {
@@ -952,9 +983,13 @@ export class RemoteClient {
         this.relayRequested = false;
         this.jpegSeq = 0;
         const active = msg.displays.find((d) => d.id === msg.display) ?? msg.displays[0];
+        // 老电脑一连上就是 usual 那一档；要别的，趁采集还没开先说
+        const crisp = msg.can?.includes("crisp") === true, usual: Quality = this.point ? "auto" : "sharp";
+        const quality = this.prefer === "auto" && !crisp ? usual : this.prefer;
+        if (!crisp && quality !== usual && !this.sleeping && !document.hidden) this.sendJson({ t: "look", quality });
         this.setSnap({
           phase: "live", can:msg.can??[], away:undefined, pair:undefined, forgotten:false, held:true, me:this.deviceId??undefined,
-          quality: this.point ? "auto" : "sharp",
+          quality,
           stuck: false,
           // 断线前那几条不算数了，等电脑重新给；免得对着已经处理过的按下去
           asks: [],
@@ -975,6 +1010,7 @@ export class RemoteClient {
         }
         this.startPing();
         this.armRelayFallback();
+        if (crisp) this.asker.repeat();
         if (this.watchingTalkId !== null) {
           this.sendJson({ t: "watch", talk: this.watchingTalkId });
         }
@@ -1020,6 +1056,7 @@ export class RemoteClient {
       case "look": {
         if (this.point) {
           if (msg.display !== this.snap.display || !msg.epoch || msg.epoch < pointer.epoch) return;
+          if (pointer.epoch !== msg.epoch) { this.awaiting = true; this.lastPicture = Date.now(); }
           if (pointer.epoch && pointer.epoch !== msg.epoch) this.cb.onSwap?.();
           pointer.begin(msg.display, msg.epoch, msg.local === true, this.snap.displays.find(d=>d.id === msg.display));
         }
@@ -1208,6 +1245,7 @@ export class RemoteClient {
     if (this.snap.phase !== "live" || this.sleeping || this.relayRequested || this.watching === false) return;
     this.relayRequested = true;
     this.lastPicture = Date.now();
+    this.awaiting = true;
     this.clearRelayTimer();
     this.sendJson({ t: "relay" });
   }
@@ -1218,16 +1256,21 @@ export class RemoteClient {
     const doPing = () => {
       if (this.ws && this.ws.readyState === WebSocket.OPEN && this.handshaked) {
         if (document.hidden || this.sleeping) return;
-        if (Date.now() - this.lastMessage > 3 * PING_INTERVAL_MS) {
+        const silent = Date.now() - this.lastMessage;
+        if (silent > (this.crisp && this.snap.link === "relay" && this.snap.quality !== "smooth" ? HEAVY_MS : SILENT_MS)) {
           this.retryConnection(); return;
         }
+        // 也可能真断了：不急着重连，先说一声
+        if (silent > SILENT_MS) this.doubt();
         // 熄着、断了的时候电脑自己在重试，不用催
-        if (this.watching !== false && !this.snap.screen?.dark && !this.snap.screen?.lost && this.snap.perms.screen && (this.snap.link === "relay" || this.relayRequested) && Date.now() - this.lastPicture > 6600) {
-          // 静止桌面也定期补帧。信令仍在但没有图像时，只重开采集。
+        if (this.watching !== false && (this.awaiting || !this.crisp) && !this.snap.screen?.dark && !this.snap.screen?.lost && this.snap.perms.screen && (this.snap.link === "relay" || this.relayRequested) && Date.now() - this.lastPicture > 6600 && silent <= PING_INTERVAL_MS) {
+          // 信令仍在但没有图像时，只重开采集；心跳也没回来，多半是一张大图正在路上，等它。
+          // 老电脑静止时也定期补帧，久没有图就是断了；会 fit 的画面没变就不发，只有头一张等不来才算。
           this.lastPicture = Date.now();
           this.cb.onSwap?.();
           this.sendJson({ t:"look", quality:this.snap.quality });
           this.armRelayFallback();
+          this.asker.repeat();
         }
         this.sendJson({ t: "ping", at: Date.now() });
       }
@@ -1318,6 +1361,7 @@ export class RemoteClient {
   }
 
   private clearAllTimers(): void {
+    this.asker.stop();
     this.clearDeadline();
     this.clearRelayTimer();
     this.clearDisconnectFallback();

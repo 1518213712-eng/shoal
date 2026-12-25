@@ -1,5 +1,5 @@
 // 起一台真后台给手机连：tools/try/stage.ts --door，数据是编的，后台、配对、隧道那一层都是真的。
-// 测试从 /ctl 指挥它。主目录和数据目录都是临时的，用完就删。密码和配对码不往外打印。
+// 看画面的那几条再给它接上测试画面和真的采集页（eye.ts）。测试从 /ctl 指挥它。主目录和数据目录都是临时的，用完就删。密码和配对码不往外打印。
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -7,6 +7,7 @@ import http from "node:http";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { WebSocket } from "ws";
+import { eye } from "./eye";
 
 type Msg = Record<string, any>;
 const repo = path.resolve(import.meta.dirname, "../.."), home = mkdtempSync(path.join(tmpdir(), "shoal-real-"));
@@ -21,6 +22,7 @@ const up = new Promise<void>(r => { ready = r; });
 for (const s of [hub.stdout, hub.stderr]) s.on("data", (d: Buffer) => { said = (said + d).slice(-20000); data ||= /\S+shark-stage-\w+/.exec(said)?.[0] ?? ""; if (/\?demo#key=/.test(said)) ready(); });
 const quit = () => {
   if (gone) return; gone = true;
+  void look?.quit();
   try { process.kill(-hub.pid!, "SIGTERM"); } catch { /* 已经退了 */ }
   setTimeout(() => { try { process.kill(-hub.pid!, "SIGKILL"); } catch { /* 已经退了 */ } rmSync(home, { recursive: true, force: true }); process.exit(0); }, 4000);
 };
@@ -42,6 +44,7 @@ const api = async (name: string, arg: unknown = {}) => {
   const body = await r.json() as Msg;
   return r.ok ? body : { error: body.error ?? r.status };
 };
+let look: Awaited<ReturnType<typeof eye>> | undefined;
 const hash = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 /** 后台存在盘上的每个文件的指纹。不经过它自己的接口，免得它说什么是什么。 */
 const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(e => {
@@ -65,6 +68,15 @@ const server = http.createServer(async (req, res) => {
       case "pb": execFileSync("xcrun", ["simctl", "pbcopy", process.env.SHOAL_SIM!], { input: get("text") }); break;
       case "has": out = { yes: files(path.join(data, "tray")).includes(get("hash")) }; break;
       case "album": out = { yes: files(path.join(homedir(), "Library/Developer/CoreSimulator/Devices", process.env.SHOAL_SIM!, "data/Media/DCIM")).includes(get("hash")) }; break;
+      // 看画面。后台自己的端口是演示那个加一，图是整块的二进制，不从演示的转发那里过
+      case "eye": if (get("on") === "1") { look ??= await eye(port + 1, key, data, home); await look.cut(get("cut") === "1"); look.want("still"); look.blink(false); } else { await look?.quit(); look = undefined; } break;
+      case "want": look!.want(get("v")); break;
+      case "blink": look!.blink(get("on") === "1"); break;
+      case "trace": out = { trace: look!.trace(Number(get("from")) || 0), feed: look!.feed(), now: Date.now() }; break;
+      case "encoder": out = await look!.encoder(); break;
+      case "shot": look!.shot(get("name")); break;
+      case "roll": await look!.roll(); break;
+      case "dark": out = await look!.dark(get("area")); break;
       // 主目录、口令一类的不往外给
       default: out = { remote: { stage: state.remote?.stage, phone: state.remote?.phone, devices: state.remote?.devices, codes: state.remote?.codes }, talks: (state.talks ?? []).map((t: Msg) => ({ id: t.id, title: t.title, state: t.state, project: t.project, gone: t.gone })) };
     }

@@ -88,6 +88,7 @@ tell(); setInterval(tell,10);
 require("readline").createInterface({input:process.stdin}).on("line",l=>{
   const m=JSON.parse(l); fs.appendFileSync(d+"lines",m.k+"\\n");
   if(m.k==="raw"||m.k==="release") fs.appendFileSync(d+"keyboard",l+"\\n");
+  if(["display","fit","pace"].includes(m.k)) fs.appendFileSync(d+"frames",l+"\\n");
   if(m.k==="status") out({k:"status",input:true,screen:true,keys:true});
   if(m.k==="light") { if(fs.existsSync(d+"stuck")) return out({k:"lit",ok:false}); set({dark:false}); tell(); out({k:"lit",ok:true}); }
   if(m.k==="lock") { if(fs.existsSync(d+"stuck")) return out({k:"locked",ok:false}); set({locked:true}); tell(); out({k:"locked",ok:true}); }
@@ -950,3 +951,62 @@ it("局域网记住、换网关和地址、与固定入口互让，拒绝未授�
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }, 45000);
+
+it("手机说要多细的画面：不重开采集；每块屏、每台设备各记各的，停了再看还在；老客户端照旧", async () => {
+  const s = await stand();
+  try {
+    const told: ToCapture[] = [];
+    s.eye.ws!.on("message", d => told.push(JSON.parse(d.toString())));
+    const last = () => { const m = told.filter(m => m.t === "start" || m.t === "fit").at(-1) as { t: string; still?: number; quality: string; display?: string }; return [m.t, m.quality, m.still]; };
+    const helper = () => { const m = fs.readFileSync(join(s.dir, "frames"), "utf8").trim().split("\n").map(l => JSON.parse(l)).filter(m => m.k !== "pace").at(-1); return [m.k, m.quality, m.still]; };
+    const both = (...want: unknown[]) => until(() => JSON.stringify(last()) === JSON.stringify(want) && JSON.stringify(helper()) === JSON.stringify([want[0] === "start" ? "display" : "fit", ...want.slice(1)]));
+    s.eye.ws!.send(JSON.stringify({ t: "ready", displays: [...s.screens, { id: "2", name: "Two", w: 1000, h: 600 }] }));
+    let p = await s.phone();
+    await until(() => p.messages.some(m => m.t === "look"));
+    expect((p.messages.find(m => m.t === "ok") as { can: string[] }).can).toEqual(expect.arrayContaining(["point", "crisp"]));
+    // 没说过 fit：采集窗口收到的和从前一字不差
+    expect(told.find(m => m.t === "start")).toEqual({ t: "start", display: "1", quality: "auto", ice: expect.anything(), epoch: expect.any(Number) });
+    expect(helper()).toEqual(["display", "auto", 1920]);
+
+    const starts = s.eye.starts, looks = p.messages.filter(m => m.t === "look").length, epoch = (told.find(m => m.t === "start") as { epoch: number }).epoch;
+    p.send({ t: "input", e: { k: "raw", code: "ShiftLeft", down: true } });
+    p.send({ t: "fit", px: 2556 });
+    await both("fit", "auto", 3200);
+    for (const [px, still] of [[320, 1280], [1024, 1280], [1025, 1344], [1536, 1920], [3276, 4096], [16384, 4096]]) { p.send({ t: "fit", px }); await both("fit", "auto", still); }
+    p.send({ t: "fit", quality: "sharp" }); await both("fit", "sharp", 4096);
+    p.send({ t: "fit", quality: "smooth" }); await both("fit", "smooth", 1280);
+    p.send({ t: "fit", px: 2000, quality: "auto" }); await both("fit", "auto", 2560);
+    // 认不得的整句丢掉，一样的不用再说一遍
+    const n = told.length;
+    for (const bad of [{ px: 319 }, { px: 16385 }, { px: 1000.5 }, { px: "2000" }, { px: null }, { quality: "best" }, { px: 900, epoch }, { px: 2000 }]) p.send({ t: "fit", ...bad });
+    await p.call("talk.stop", { talk: "x" });
+    expect(told.length).toBe(n);
+    expect([s.eye.starts, p.messages.filter(m => m.t === "look").length]).toEqual([starts, looks]);
+    // 正按着的键没被松开，坐标还是这一轮的
+    expect(fs.readFileSync(join(s.dir, "keyboard"), "utf8").trim().split("\n").at(-1)).toContain("ShiftLeft");
+    expect(fs.readFileSync(join(s.dir, "frames"), "utf8").trim().split("\n").map(l => JSON.parse(l)).every(m => m.epoch === epoch || m.k === "display")).toBe(true);
+
+    // 换屏：还没说过的先用刚才那个，说了就各是各的
+    p.send({ t: "look", display: "2" }); await both("start", "auto", 2560);
+    p.send({ t: "fit", px: 1200 }); await both("fit", "auto", 1536);
+    p.send({ t: "look", display: "1" }); await both("start", "auto", 2560);
+    p.send({ t: "look", display: "2" }); await both("start", "auto", 1536);
+
+    // 不看的时候说的先记着，不去吵采集窗口；回来看一起带上
+    p.send({ t: "eyes", on: false }); await until(() => told.at(-1)!.t === "stop");
+    p.send({ t: "fit", px: 1600, quality: "auto" });
+    await p.call("talk.stop", { talk: "x" });
+    expect(told.at(-1)!.t).toBe("stop");
+    p.send({ t: "eyes", on: true }); await both("start", "auto", 2048);
+    p.send({ t: "rest", tell: true }); await until(() => told.at(-1)!.t === "stop");
+    p.send({ t: "look" }); await both("start", "auto", 2048);
+
+    // 换一台来：它没说过，就还是老样子
+    p.send({ t: "rest", tell: true }); await until(() => told.at(-1)!.t === "stop");
+    p = await s.phone(1);
+    await until(() => p.messages.some(m => m.t === "look"));
+    await until(() => told.at(-1)!.t === "start" && helper()[0] === "display");
+    expect(told.filter(m => m.t === "start").at(-1)).not.toHaveProperty("still");
+    expect(helper()[2]).toBe(1920);
+  } finally { await s.close(); }
+}, 30000);

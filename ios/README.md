@@ -50,8 +50,8 @@
 
 ```
 ios/build-ipa.sh               # 两份没用证书签过的：
-                               #   dist/ios/Shoal-0.3.0-unsigned.ipa            带小组件
-                               #   dist/ios/Shoal-0.3.0-no-widget-unsigned.ipa  不带，别的都一样
+                               #   dist/ios/Shoal-0.3.1-unsigned.ipa            带小组件
+                               #   dist/ios/Shoal-0.3.1-no-widget-unsigned.ipa  不带，别的都一样
 ios/build-ipa.sh ABCDE12345    # 用这个团队签名。要先在 Xcode 里登录过账号，并用它装过一次
 ```
 
@@ -66,6 +66,7 @@ ios/test.sh picture    # 联调：画面和操作
 ios/test.sh stay       # 联调：断线、后台、记住的电脑、批准
 ios/test.sh far        # 联调：配对码、回来不换页、点亮和解锁、中转站、剪贴板、提醒
 ios/test.sh real       # 对着真后台再走一遍，数据是编的
+ios/test.sh crisp      # 联调：清晰度三档、放大、转屏，直连和中转各一遍
 ```
 
 要先在仓库根目录装好依赖，并且电脑上有 Chrome、`shell/capture/dist/capture.js` 已经构建过。它自己建一台名字带 `shoal-test` 的模拟器，用完删掉；新模拟器头几分钟会拖慢电脑，脚本等它缓下来才开测，全部跑完大约十五分钟；端口随机，不碰正式的后台。
@@ -73,7 +74,9 @@ ios/test.sh real       # 对着真后台再走一遍，数据是编的
 - 单元测试对着电脑端正在用的 `shared/secure.ts`、`validate.ts`、`waters.ts` 核对，不是对着抄来的答案。直接在 Xcode 里跑时没有对照端，这几条会跳过。
 - 联调用 `tests/gateway.ts` 当假电脑，画面来自真的采集窗口代码，直连也是真的 WebRTC。
 - `far` 用 `tests/far-gateway.ts`：配对、握手和对话的读法都是真的，画面是一张固定的图，能随时让它断开、熄屏、推提醒。
+- `crisp` 用同一台假电脑加 `--crisp`：画面是 1 像素细线加小字的测试图，直连和中转都是真的。`SHOAL_SHOTS=目录` 把每一步拍下来看。
 - `real` 用 `tests/real-hub.ts` 起一台真后台（`tools/try/stage.ts --door`）：配对、隧道进门、断线、中转站、提醒都走真的那一套，账号、引擎和屏幕是假的，主目录是临时的。
+  其中 `testClarityDirect`、`testClarityRelay` 查清晰度：`tests/eye.ts` 用 `native/input/tests/feeder.mjs` 出 3024×1964 的测试画面，走真的发送规则、现编的采集页，手机端收到的每一张记在 `trace.txt` 里（只有模拟器调试版加了 `-trace` 才记）。有没有黑帧看模拟器的录像，要装 `ffmpeg`。只跑这两条：`ios/test.sh real testClarityDirect testClarityRelay`。
 
 截图：先把调试版装进模拟器，再 `ios/tools/look.sh <模拟器> <目录> asks:zh:dark:abyss home:en:light:reef:side …`。演示模式的启动参数是 `-demo <哪一屏> -water <水色>`，数据都是写死的，哪一屏有哪些看 `Shoal/Core/Demo.swift`。
 
@@ -108,11 +111,21 @@ ios/test.sh real       # 对着真后台再走一遍，数据是编的
 
 切去别的应用时，页面会糊一层再让系统拍切换器里那张图，字认不出来。开了「打开时要面容解锁」，或者正在扫码、配对，就整页盖住。
 
+## 清晰度
+
+电脑屏幕页 →「…」→「清晰度」，三档：自动、流畅、清晰。选过的存在手机上，连哪台电脑都照用。
+
+- 电脑报了 `crisp`：连上、换屏、回来、转屏、双指停下 150 毫秒后发一句 `fit`，说整块画面的长边占多少物理像素。和上次差不到 8% 不发。换档也走这句，画面不断。
+- 0.3.0 和更早的电脑不认 `fit`，换档还是重开一次采集。没有 `point` 的那版只认得两档，「自动」按「清晰」告诉它。
+- 旧版把「清晰」当默认值存过，分不出是不是人选的，升级后一律算「自动」。选过「流畅」的留着。
+
+收到的图比屏幕上占的大，就按屏幕像素缩好再贴，两条路都是。双指还在动时直接贴源图，停稳了再缩。
+
+走中转时，新电脑只在画面变了才发图（`look` 里带 `local`）。收到过第一张以后，没有新图就是没变，不去重开采集，断没断看心跳。
+
 ## 后台和提醒
 
 打开「有事弹提醒」以后，应用放到后台会播一段没有声音的音频，让系统不停掉它，连接就一直在，提醒由应用自己弹，不经过别人的服务器。没打开、没有记住的电脑，或者应用在前台时都不播。划掉应用、重启手机以后收不到，再打开一次就好。这种做法上架审核多半过不去，自己装没有问题。
-
-[各轮的协议覆盖、画面对照与验收说明](验收.md)
 
 ## 装上真机以后试
 

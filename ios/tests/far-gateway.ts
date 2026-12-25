@@ -1,5 +1,6 @@
 // 最小的一台假电脑，专门看断线：真的配对码、真的握手加密、真的对话读法（hub 的 DeskSession），画面是一张固定的图。
 // 测试从 /ctl 指挥它：输配对码、断开、关机再开、推屏幕状态、提醒、剪贴板。只听本机随机端口。
+// --crisp：报 crisp，收 fit，画面换成 crisp.ts 里那张测试图。
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -33,8 +34,9 @@ const s = {
   calls: [] as string[], wrong: [] as string[], dark: false, locked: false, lost: false, pass: "swordfish", stamp: 1, clip: "电脑上刚复制的", copied: at,
   tray: [] as { item: Msg; file?: string }[], looks: 0,
 };
-interface Conn { ws: WebSocket; send(m: unknown): void; image(): void }
+interface Conn { ws: WebSocket; send(m: unknown): void; image(): void; jpeg(b: Buffer): void }
 let phone: Conn | undefined;
+const crisp = process.argv.includes("--crisp") ? await (await import("./crisp")).screen(m => phone?.send(m), b => phone?.jpeg(b)) : undefined;
 /** 正显示着配对码、等人输的那条连接。 */
 let waiting: { code: string; ok(): void } | undefined;
 const push = (p: Msg) => phone?.send({ t: "push", p });
@@ -51,14 +53,15 @@ function connection(ws: WebSocket) {
     state: () => state, thread: id => rows[id] ?? [], root: () => home, home, owner: "test", uploads, calls: {} as DeskOptions["calls"],
     mac: { name: "测试的 Mac", os: "mac", app: "test" }, log: () => {}, now: Date.now, subscribe: () => () => {}, push: p => send(p),
   });
-  const me: Conn = { ws, send, image() {
+  const me: Conn = { ws, send, jpeg(b) { if (ch && ws.readyState === WebSocket.OPEN) ws.send(ch.seal(1, new Uint8Array(b))); }, image() {
     clearInterval(shots);
+    if (crisp) return crisp.relay();
     if (s.dark || s.locked || s.lost) return;
     send({ t: "look", display: "1", w: 960, h: 600, link: "relay", epoch: 1, local: true });
     const one = () => { if (ch && ws.readyState === WebSocket.OPEN) ws.send(ch.seal(1, shot)); };
     one(); shots = setInterval(one, 2000);
   } };
-  ws.on("close", () => { closed = true; clearInterval(shots); files.close(); void desk.close(); if (phone === me) phone = undefined; if (waiting?.ok === match) waiting = undefined; });
+  ws.on("close", () => { closed = true; clearInterval(shots); files.close(); void desk.close(); if (phone === me) { phone = undefined; crisp?.stop(); } if (waiting?.ok === match) waiting = undefined; });
   const match = () => { raw({ pair: 1, ok: true }); };
   ws.on("message", async (data, binary) => {
     if (closed) return;
@@ -93,11 +96,20 @@ function connection(ws: WebSocket) {
       const old = phone; phone = me; old?.ws.terminate();
       const fresh = !device && !body.token;
       if (fresh) s.keep = { id: b64(randomBytes(8)), key: b64(randomBytes(32)) };
-      send({ t: "ok", token: s.token, mac: "测试的 Mac", lang: "zh", water: "abyss", display: "1", displays: [{ id: "1", name: "内建", w: 960, h: 600 }], ice: [], near,
-        can: ["desk", "files", "point", "power", "unlock", "tray", "notify"], ...(fresh && { keep: s.keep }) });
+      send({ t: "ok", token: s.token, mac: "测试的 Mac", lang: "zh", water: "abyss", display: "1", displays: [{ id: "1", name: "内建", ...(crisp ? { w: 1512, h: 982 } : { w: 960, h: 600 }) }], ice: [], near,
+        can: ["desk", "files", "point", "power", "unlock", "tray", "notify", ...(crisp ? ["crisp"] : [])], ...(fresh && { keep: s.keep }) });
       mac();
     }
     if (m.t === "ping") return send({ t: "pong", at: m.at });
+    if (crisp) {
+      if (m.t === "fit") return crisp.fit(m);
+      if (m.t === "rtc") return crisp.rtc(m);
+      if (m.t === "ack") { crisp.s.acked = m.n; return; }
+      if (m.t === "input") { crisp.s.inputs.push({ via: "ws", ...m.e }); return; }
+      if (m.t === "look") { if (m.quality) crisp.s.quality = m.quality; s.looks++; return crisp.start(); }
+      if (m.t === "rest" || m.t === "eyes" && !m.on) crisp.stop();
+      if (m.t === "eyes" && m.on) crisp.start();
+    }
     if (m.t === "rest") { s.rests.push(m.tell ?? false); clearInterval(shots); return; }
     if (m.t === "eyes") { s.eyes.push(m.on); if (!m.on) clearInterval(shots); return; }
     if (m.t === "look") { s.looks++; return; }
@@ -147,7 +159,11 @@ const server = http.createServer((req, res) => {
     // 测试程序在后台写不了系统剪贴板，从模拟器外面放
     case "pb": execFileSync("xcrun", ["simctl", "pbcopy", process.env.SHOAL_SIM!], { input: q.get("text")! }); break;
     // 每条测试从头来：配过的、放过的都不算
-    case "new": phone?.ws.terminate(); Object.assign(s, { keep: undefined, down: false, dark: false, locked: false, lost: false, tray: [], calls: [], wrong: [], rests: [], eyes: [] }); break;
+    case "new": phone?.ws.terminate(); Object.assign(s, { keep: undefined, down: false, dark: false, locked: false, lost: false, tray: [], calls: [], wrong: [], rests: [], eyes: [], looks: 0 }); if (crisp) Object.assign(crisp.s, { block: on("block"), px: 1206, quality: "auto", link: "", fits: [], relays: 0, starts: 0, inputs: [], sent: 0, acked: 0, big: 0 }); break;
+    // 从模拟器外面拍，一个像素不差。没给放哪儿就不拍
+    case "shot": if (process.env.SHOAL_SHOTS) execFileSync("xcrun", ["simctl", "io", process.env.SHOAL_SIM!, "screenshot", "--type=png", path.join(process.env.SHOAL_SHOTS, q.get("name") + ".png")], { stdio: "ignore" }); break;
+    case "block": crisp!.s.block = on("on"); break;
+    case "big": void crisp!.big(Number(q.get("n"))); break;
     case "forget": s.keep = undefined; phone?.ws.terminate(); break;
     case "close": phone?.send({ t: "no", why: "closed" }); phone?.ws.close(); break;
     case "mac": s.dark = on("dark"); s.locked = on("locked"); s.lost = on("lost"); mac(); if (!s.dark && !s.locked && !s.lost) phone?.image(); break;
@@ -160,12 +176,12 @@ const server = http.createServer((req, res) => {
       const item = { id, kind: /\.jpg$/.test(name) ? "image" : "file", name, size: statSync(file).size, at: Date.now(), from: { id: "mac", name: "测试的 Mac", kind: "mac" } };
       s.tray.unshift({ item, file }); push({ t: "tray", item }); break;
     }
-    default: out = { connections: s.connections, online: !!phone, code: !!waiting, rests: s.rests, eyes: s.eyes, calls: s.calls, wrong: s.wrong, clip: s.clip, dark: s.dark, locked: s.locked, tray: s.tray.map(x => x.item), looks: s.looks };
+    default: out = { connections: s.connections, online: !!phone, code: !!waiting, rests: s.rests, eyes: s.eyes, calls: s.calls, wrong: s.wrong, clip: s.clip, dark: s.dark, locked: s.locked, tray: s.tray.map(x => x.item), looks: s.looks, ...crisp?.s };
   }
   res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(out));
 });
 new WebSocketServer({ server, path: "/p", maxPayload: 1 << 20 }).on("connection", connection);
 server.listen(0, "127.0.0.1", () => console.log("http://127.0.0.1:" + (server.address() as { port: number }).port));
-const quit = () => { uploads.close(); rmSync(home, { recursive: true, force: true }); process.exit(0); };
+const quit = async () => { await crisp?.quit(); uploads.close(); rmSync(home, { recursive: true, force: true }); process.exit(0); };
 process.stdin.resume().on("end", quit);
 process.on("SIGTERM", quit);

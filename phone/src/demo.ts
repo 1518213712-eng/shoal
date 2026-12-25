@@ -2,7 +2,7 @@ import { remote, ui } from "./gen";
 import type { DeskTalk } from "../../product/desk";
 import type { LocalInput } from "./pointer";
 import type { PhoneStep } from "../../shared/remote";
-import type { MobileReview } from "../../product/phone";
+import type { MobileReview, Quality } from "../../product/phone";
 import { isWater } from "../../shared/waters";
 import type { ClientSnapshot } from "./client";
 import type { Lang } from "./text";
@@ -19,7 +19,11 @@ export interface ClientLike {
   releaseKeys?: () => void;
   sendInput(e: LocalInput): void;
   selectDisplay(displayId: string): void;
-  setQuality(quality: "smooth" | "sharp" | "auto"): void;
+  prefer: Quality;
+  setQuality(quality: Quality): void;
+  fit(w: number, h: number): void;
+  /** 实际收到的画面多大。只有演示自己报，真连着的看视频和图。 */
+  size?(): [number, number];
   answerAsk(id: string, ok: boolean, picks?: string[]): void;
   watchTalk(talkId: string | null): void;
   reconnectNow(): void;
@@ -173,7 +177,7 @@ export class DemoClient implements ClientLike {
       pair: state === "pair" ? { code: "122315" } : { why: ({ "pair-off": "off", "pair-busy": "busy", "pair-net": "net" } as const)[state ?? ""] },
       forgotten: q.has("forgotten"), held: q.has("slow"), slow: q.has("slow"), stale: q.get("slow") === "stale",
       screen: ((m: string) => ({ dark: m.includes("dark"), locked: m.includes("locked"), lost: m.includes("lost") }))(q.get("mac") ?? ""),
-      can: q.has("old") ? ["desk", "files", "point", "power", "notify"] : ["desk", "files", "point", "power", "unlock", "tray", "notify"], home:true, usingDevice: !state || state === "flow", mac: "MacBook Pro", lang: q.get("lang") === "en" ? "en" : "zh",
+      can: q.has("old") ? ["desk", "files", "point", "power", "notify"] : ["desk", "files", "point", "power", "unlock", "tray", "notify", "crisp"], home:true, usingDevice: !state || state === "flow", mac: "MacBook Pro", lang: q.get("lang") === "en" ? "en" : "zh",
       water: isWater(water) ? water : "reef", displays: [{ id: "1", name: "MacBook Pro", w: 1440, h: 900 }, { id: "2", name: "Studio Display", w: 2560, h: 1440 }],
       display: "1", screenW: 1440, screenH: 900, link: "direct", rttMs: 14, quality: "auto",
       perms: { screen: !q.has("noScreen"), input: !q.has("noInput") }, asks: [], talks: [], detail: null,
@@ -205,6 +209,7 @@ export class DemoClient implements ClientLike {
   }
   private update(patch: Partial<ClientSnapshot>) { this.emit(this.snap = { ...this.snap, ...patch }); }
   start() {
+    this.snap = { ...this.snap, quality: this.prefer };
     this.emit(this.snap);
     if (this.query.has("slow")) {
       // 先连上再断：要看的就是断着的时候，原来那一页还在
@@ -234,7 +239,16 @@ export class DemoClient implements ClientLike {
       this.update({ display: id, screenW: d.w, screenH: d.h });
     }
   }
-  setQuality(quality: ClientSnapshot["quality"]) { this.update({ quality }); }
+  prefer: Quality = "auto";
+  private px = 0;
+  setQuality(quality: Quality) { this.prefer = quality; this.update({ quality }); }
+  fit(w: number, h: number) { this.px = Math.max(w, h); }
+  size(): [number, number] {
+    const { screenW: w, screenH: h, quality } = this.snap, long = Math.max(w, h);
+    // 和真的一样：清晰是视网膜屏的全部像素，流畅是小图，自动跟着屏幕要，不超过原图
+    const scale = Math.min(2, (quality === "sharp" ? 2 * long : quality === "smooth" ? 1280 : this.px || long) / long);
+    return [Math.round(w * scale), Math.round(h * scale)];
+  }
   answerAsk(id: string, ok: boolean) {
     this.decisions.add(id);
     const asks = this.snap.asks.filter(a => a.id !== id);

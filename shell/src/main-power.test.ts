@@ -16,7 +16,7 @@ test.each([false, true])("主窗口核验、电源重连和采集窗口重建，
   const handlers = new Map<string, (event: unknown) => unknown>();
   const app = Object.assign(new EventEmitter(), {
     setName() {}, setPath() {}, getPath: () => home, requestSingleInstanceLock: () => true,
-    whenReady: () => Promise.resolve(), getPreferredSystemLanguages: () => ["zh"],
+    whenReady: () => Promise.resolve(), getPreferredSystemLanguages: () => ["zh"], commandLine: { appendSwitch() {} },
   });
   vi.useFakeTimers();
   // 不让测试的接管消息进入 Vitest 自己的进程通道。

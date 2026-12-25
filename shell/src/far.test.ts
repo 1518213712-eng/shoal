@@ -152,3 +152,20 @@ test("编号和钥匙一起密封，重启可找，失效后不找", () => {
   restored.stage(id, "lost");
   expect(new FarBook(home, storage).locators()).toEqual([]);
 });
+test("清晰度所有 Mac 共用一个，默认自动，只收三种，重启和忘掉电脑以后都还在", () => {
+  const dir = temp(), file = path.join(dir, "far-view.json"), book = new FarBook(dir, storage);
+  expect(book.quality).toBe("auto");
+  for (const bad of ["", "4k", null, 1, {}, ["sharp"], "__proto__"]) book.keepQuality(bad);
+  expect(book.quality).toBe("auto");
+  expect(fs.existsSync(file)).toBe(false);
+  book.keepQuality("sharp");
+  expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+  const next = new FarBook(dir, storage);
+  expect(next.quality).toBe("sharp");
+  next.forget(next.add(base).id);
+  expect(new FarBook(dir, storage).quality).toBe("sharp");
+  for (const bad of ["{", "null", "[]", '{"quality":"4k"}', '{"quality":["auto"]}']) {
+    fs.writeFileSync(file, bad);
+    expect(new FarBook(dir, storage).quality).toBe("auto");
+  }
+});

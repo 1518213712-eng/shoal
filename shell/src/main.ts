@@ -32,6 +32,9 @@ registerFar();
 if (!process.env.SHARK_HOME) app.setPath("userData", path.join(app.getPath("appData"), "Shark Pool"));
 // 测试时窗口的记录也跟着临时目录走，不碰正式的
 if (process.env.SHARK_HOME) app.setPath("userData", path.join(HOME, "shell"));
+// 手机看画面要跟手：让对方收到一帧就放，不为了匀速再攒几十毫秒。停下来补的那张原画很大，攒法会被它带偏，之后每次点击都跟着慢。
+// 对方那头不用改，网页和 App 都认。量法见 tools/try/crisp.mjs，加 --plain 就是不带这一条
+app.commandLine.appendSwitch("force-fieldtrials", "WebRTC-ForceSendPlayoutDelay/min_ms:0,max_ms:0/");
 // 装好的应用不许带调试口打开：连上调试口就能拿到窗口里的口令，替用户点「允许」
 if (app.isPackaged && process.argv.some((a) => /^--(remote-debugging|inspect|js-flags)/.test(a))) app.exit(1);
 /** 这一个是还在干活的后台拉起来的（hub/src/index.ts）：人打开的那一个要退掉，锁可能晚一点才放。 */

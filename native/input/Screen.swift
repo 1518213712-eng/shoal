@@ -1,29 +1,19 @@
 import Foundation
 import ScreenCaptureKit
-import CoreImage
 import IOKit.pwr_mgt
 
 // 旧网页和 iPhone 仍用 Electron 的流。无光标流单独走 fd 3，避免大帧堵住输入回执。
 @available(macOS 12.3, *)
 final class Screen: NSObject, SCStreamOutput, SCStreamDelegate {
-    private let queue = DispatchQueue(label: "screen.jpeg", qos: .userInteractive)
-    private let context = CIContext(options: [.cacheIntermediates: false])
     private let epoch: UInt32
     private var stream: SCStream?
     private var stopped = false
-    private var last = Date.distantPast
-    private let quality: String
-    private let automatic: Bool
-    /// 只在 queue 上读写：停了以后排着队的尾帧不再送。
-    private var ended = false
     private var hold: IOPMAssertionID = 0
-    private var finish: DispatchWorkItem?
-    private var latest: CIImage?
+    let frames: Frames
 
-    init(_ id: CGDirectDisplayID, _ generation: UInt32, _ quality: String) {
+    init(_ id: CGDirectDisplayID, _ generation: UInt32, _ quality: String, _ still: Int) {
         epoch = generation
-        self.quality = quality
-        automatic = quality == "auto"
+        frames = Frames(generation, quality, still) { try? FileHandle(fileDescriptor: 3, closeOnDealloc: false).write(contentsOf: $0) }
         super.init()
         // 有人在看，屏幕才不自己黑。没人看就由它黑，不替用户亮着。
         IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleDisplaySleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn), "Shoal screen" as CFString, &hold)
@@ -33,8 +23,8 @@ final class Screen: NSObject, SCStreamOutput, SCStreamDelegate {
                 guard let self, !self.stopped else { return }
                 // 屏幕黑着时常常列不出来或者起不来。悄悄收好就行：采集窗口等不到画面会自己报，下一句 display 从头再来。
                 guard let target else { return self.stop() }
-                let capture = SCStream(filter: SCContentFilter(display: target, excludingWindows: []), configuration: self.configuration(), delegate: self)
-                do { try capture.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.queue) }
+                let capture = SCStream(filter: SCContentFilter(display: target, excludingWindows: []), configuration: self.configuration(id), delegate: self)
+                do { try capture.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.frames.queue) }
                 catch { return self.stop() }
                 self.stream = capture
                 capture.startCapture { [weak self] error in
@@ -44,16 +34,21 @@ final class Screen: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    private func configuration() -> SCStreamConfiguration {
+    private func configuration(_ id: CGDirectDisplayID) -> SCStreamConfiguration {
         let config = SCStreamConfiguration()
         config.showsCursor = false
-        config.minimumFrameInterval = CMTime(value: 1, timescale: quality == "sharp" ? 30 : 60)
-        config.queueDepth = 3
-        let screen = bounds()
-        let edge: CGFloat = quality == "smooth" ? 1280 : 1920
-        let ratio = edge / max(screen.width, screen.height)
-        config.width = max(2, Int(screen.width * ratio) & ~1)
-        config.height = max(2, Int(screen.height * ratio) & ~1)
+        config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+        // Frames 会留着两张（最后一张、对方手里那张），系统手里仍要有三张能轮换。
+        config.queueDepth = 5
+        // Frames 要逐行比哪里变了，只认这种排法
+        config.pixelFormat = kCVPixelFormatType_32BGRA
+        // 一直按原生像素抓，发多大由 Frames 缩。这样手机放大、换清晰度都不用重开，静止时也补得出来。
+        // 竖着摆的屏幕，mode 说的宽高还是横的，只拿它算一个点有几个像素。
+        let mode = CGDisplayCopyDisplayMode(id), screen = bounds()
+        let dots = mode.map { Double($0.pixelWidth) / Double(max(1, $0.width)) } ?? 2
+        let size = Frames.size(Int((screen.width * dots).rounded()), Int((screen.height * dots).rounded()), 4096)
+        config.width = size.0
+        config.height = size.1
         return config
     }
 
@@ -70,7 +65,7 @@ final class Screen: NSObject, SCStreamOutput, SCStreamDelegate {
         IOPMAssertionRelease(hold)
         stream?.stopCapture { _ in }
         stream = nil
-        queue.async { self.ended = true; self.finish?.cancel(); self.finish = nil; self.latest = nil }
+        frames.end()
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
@@ -78,37 +73,10 @@ final class Screen: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard !ended, let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo:Any]])?.first,
+        guard let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo:Any]])?.first,
               info[.status] as? Int == SCFrameStatus.complete.rawValue,
               let buffer = sample.imageBuffer else { return }
-        let image = CIImage(cvPixelBuffer: buffer)
-        let moving = automatic && Date().timeIntervalSince(last) < 0.14
-        last = Date()
-        finish?.cancel()
-        // 已取消的延时任务也会留到原定期限，不能让闭包各自扣住一块系统帧缓冲。
-        latest = moving ? image : nil
-        send(image, moving)
-        if moving {
-            // 留住原像素。停下以后系统不会再给一帧，不能把低分辨率图放大充数。
-            let item = DispatchWorkItem { [weak self] in
-                guard let self = self, let frame = self.latest else { return }
-                self.send(frame, false)
-                self.latest = nil
-                self.finish = nil
-            }
-            finish = item
-            queue.asyncAfter(deadline: .now() + .milliseconds(110), execute: item)
-        }
-    }
-
-    private func send(_ image: CIImage, _ moving: Bool) {
-        let scale = moving ? min(1, 1280 / max(image.extent.width, image.extent.height)) : 1
-        let frame = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        guard let jpeg = context.jpegRepresentation(of: frame, colorSpace: CGColorSpaceCreateDeviceRGB(),
-             options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): moving ? 0.72 : 0.94]) else { return }
-        var data = [epoch.bigEndian, UInt32(jpeg.count).bigEndian].withUnsafeBytes { Data($0) }
-        data.append(jpeg)
-        try? FileHandle(fileDescriptor: 3, closeOnDealloc: false).write(contentsOf: data)
+        frames.take(buffer)
     }
 }
 
@@ -117,9 +85,18 @@ func stopFrames() {
     if #available(macOS 12.3, *) { (screen as? Screen)?.stop() }
     screen = nil
 }
-func startFrames(_ quality: String) {
+func startFrames(_ quality: String, _ still: Int) {
     stopFrames()
     if #available(macOS 12.3, *), !dry, epoch > 0, CGPreflightScreenCaptureAccess() {
-        screen = Screen(display, UInt32(epoch), quality)
+        screen = Screen(display, UInt32(epoch), quality, still)
     }
+}
+/// 手机要的清晰度变了，或者动的时候该发多大变了。不重开采集。
+func adjustFrames(_ msg: Message) {
+    guard msg["epoch"] as? Int == epoch else { return }
+    let fit = (msg["quality"] as? String).flatMap { q in (msg["still"] as? Int).map { (q, $0) } }, edge = msg["edge"] as? Int
+    if dry { return emit(["k":"frames", "quality":fit?.0 ?? "", "still":fit?.1 ?? 0, "edge":edge ?? 0, "gap":msg["gap"] as? Int ?? 0]) }
+    guard #available(macOS 12.3, *), let frames = (screen as? Screen)?.frames else { return }
+    if let fit { frames.fit(fit.0, fit.1) }
+    if let edge { frames.pace(edge, msg["gap"] as? Int ?? 0) }
 }

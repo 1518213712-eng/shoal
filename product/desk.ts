@@ -9,7 +9,7 @@ import type { Clip, TrayItem } from "./tray";
 import type { Trail } from "./trail";
 
 /** 电脑在 ok 里报自己会什么。没报的是老版本：客户端把那个入口藏起来，不报错。 */
-export type Can = "desk" | "files" | "point" | "power" | "wake" | /** 收得下实体键盘的按下和抬起。 */ "keys" | /** 点得亮、解得开锁，会推 mac。没有它是老版本。 */ "unlock" | ExtraCan;
+export type Can = "desk" | "files" | "point" | "power" | "wake" | /** 收得下实体键盘的按下和抬起。 */ "keys" | /** 点得亮、解得开锁，会推 mac。没有它是老版本。 */ "unlock" | /** 收得下 fit，能一直传到电脑原来的像素。没有它是老版本。 */ "crisp" | ExtraCan;
 
 /** 桌面端已有、参数和返回原样沿用的。不在这里的一律拒绝。 */
 export const OPEN = [

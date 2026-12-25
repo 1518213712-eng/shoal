@@ -1,7 +1,7 @@
 #if targetEnvironment(simulator)
 import XCTest
 
-/** 对着真后台（tools/try/stage.ts --door）走一遍：配对、断线、点亮解锁、中转站、断开和移除、提醒。用 ios/test.sh real 跑。 */
+/** 对着真后台（tools/try/stage.ts --door）走一遍：配对、断线、点亮解锁、中转站、断开和移除、提醒、清晰度。用 ios/test.sh real 跑。 */
 final class RealFlow: PhoneCase {
     override class var env: String { "SHOAL_REAL" }
     override var address: String { ProcessInfo.processInfo.environment["SHOAL_REAL_DOOR"]! }
@@ -20,7 +20,7 @@ final class RealFlow: PhoneCase {
         for d in devices() { _ = api("remote.forget", ["id": d["id"] as! String]) }
         super.pair()
     }
-    override func tearDown() { door("on"); screen("on"); super.tearDown() }
+    override func tearDown() { door("on"); screen("on"); if eyed { ctl("eye", ["on": "0"]) }; super.tearDown() }
 
     // MARK: 1、2 配对，切走和断线都不换页
 
@@ -131,6 +131,84 @@ final class RealFlow: PhoneCase {
         see(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '小卡片放哪儿，问我'")).firstMatch)
         XCTAssertFalse(item("arriving").exists)
     }
+
+    // MARK: 7 清晰度：测试画面从真的发送规则、真的采集页来，手机收到什么从它自己的记录里读
+
+    private struct Note { let t: Int, what: String, a: [String]; var size: [Int] { a.compactMap(Int.init) }; var frame: Bool { what == "video" || what == "jpeg" } }
+    private static let native = [3024, 1964]
+    private var eyed: Bool { app?.launchArguments.contains("-trace") == true }
+    private func look(_ from: Int = 0) -> (notes: [Note], feed: [Note], now: Int) {
+        let r = ctl("trace", ["from": "\(from)"]), read = { (k: String) in (r[k] as? [[String: Any]] ?? []).map { Note(t: $0["t"] as? Int ?? 0, what: $0["what"] as? String ?? "", a: $0["a"] as? [String] ?? []) } }
+        return (read("trace"), read("feed").filter { $0.t >= from }, r["now"] as? Int ?? 0)
+    }
+    @discardableResult private func waitFrame(_ what: String, from: Int, _ seconds: Double = 12, _ ok: (Note) -> Bool) -> Note? {
+        let began = Date()
+        while Date().timeIntervalSince(began) < seconds { if let n = look(from).notes.first(where: { $0.frame && ok($0) }) { return n }; usleep(100_000) }
+        XCTFail("没等到：\(what)，收到过 \(Set(look(from).notes.filter(\.frame).map(\.size)))，那头在发 \(ctl("encoder"))"); return nil
+    }
+    private func pick(_ name: String) { tap("more"); tap("清晰度"); see(item("live")); tap(name); XCTAssertTrue(item("live").waitForNonExistence(timeout: 4)) }
+    private func clarity(relay: Bool) {
+        let way = relay ? "中转" : "直连", kind = relay ? "jpeg" : "video", native = Self.native
+        app.launchArguments += ["-trace", "-clarity", "auto"]; ctl("eye", ["on": "1", "cut": relay ? "1" : "0"])
+        pair(); tap("screen"); see(item("chat"))
+        until("\(way)有画面", 25) { _ in (self.remote()["phone"] as? [String: Any])?["link"] as? String == (relay ? "relay" : "direct") }
+        waitFrame("第一张", from: 0) { $0.what == kind }; sleep(3)
+        let opened = look().notes, fit = opened.last { $0.what == "fit" }, last = opened.last(where: \.frame)
+        XCTAssertNotNil(fit, "连上没发 fit"); let px = Int(fit?.a.first ?? "") ?? 0
+        XCTAssertEqual(px, Int((app.frame.width * UIScreen.main.scale).rounded()), accuracy: 1)
+        // 后台按 fit 算：留四分之一余量，取到 64 的倍数。fit 到之前已经发了 1920 的，眼前那张更清楚，电脑不重发
+        XCTAssertTrue(look().feed.contains { $0.what == "fit" }, "后台没把 fit 交给助手")
+        XCTAssertTrue([1920, max(1280, (px * 5 / 4 + 63) / 64 * 64)].contains(last?.size.first ?? 0), "后台没按 fit 给")
+        print("清晰度：\(way)连上 → fit \(fit?.a.joined(separator: " ") ?? "")，收到 \(last?.a.joined(separator: "×") ?? "")")
+
+        // 触屏模式整块都是画面，两根手指才都落在上面
+        tap("mode"); usleep(800_000); var from = look().now
+        for _ in 0..<6 {
+            let now = look().notes.last { $0.what == "fit" }.flatMap { $0.size.first } ?? px
+            if now >= px * 27 / 10 { break }
+            app.pinch(withScale: max(2, 3 / (CGFloat(now) / CGFloat(px)) / 0.55), velocity: 3); usleep(500_000)
+        }
+        let full = waitFrame("放大后原生尺寸", from: from) { $0.size == native }
+        let asked = look(from).notes.first { $0.what == "fit" && ($0.size.first ?? 0) * 5 / 4 >= native[0] }, big = look(from).notes.last { $0.what == "fit" }?.size.first ?? 0
+        // 手指停稳 150 毫秒才说，等的这一下也算进去
+        let took = (full?.t ?? .max / 2) - (asked?.t ?? 0) + 150
+        print("清晰度：\(way)放大 \(String(format: "%.1f", Double(big) / Double(px))) 倍（fit \(big)）→ 停手 \(took) 毫秒后收到 3024×1964"); XCTAssertLessThan(took, 1500)
+
+        sleep(1); from = look().now; ctl("blink", ["on": "1"]); usleep(3_300_000); ctl("blink", ["on": "0"])
+        let blinks = look(from).notes.filter(\.frame)
+        print("清晰度：\(way)光标闪 3 秒 → 收到 \(blinks.count) 张，尺寸 \(Set(blinks.map { $0.a.joined(separator: "×") }).sorted())")
+        XCTAssertGreaterThanOrEqual(blinks.count, 4); XCTAssertTrue(blinks.allSatisfy { $0.size == native })
+
+        sleep(1); from = look().now; ctl("want", ["v": "scroll"]); sleep(3); ctl("want", ["v": "still"]); sleep(3)
+        let rolled = look(from), stop = rolled.feed.last { $0.what == "still" }?.t ?? 0, moving = rolled.notes.filter { $0.frame && $0.t < stop }
+        let sharp = rolled.notes.first { $0.frame && $0.t >= stop && $0.size == native }
+        print("清晰度：\(way)滚动 3 秒收到 \(moving.count) 张，尺寸 \(Set(moving.map { $0.a.joined(separator: "×") }).sorted()) → 停下 \((sharp?.t ?? 0) - stop) 毫秒后回到 3024×1964")
+        XCTAssertGreaterThan(moving.count, 10); XCTAssertNotNil(sharp, "停下没回到原生"); XCTAssertEqual(rolled.notes.last(where: \.frame)?.size, native)
+
+        // 桌面一动不动时电脑一张图都不发，不能当成画面停了去重开
+        from = look().now; sleep(24); var quiet = look(from)
+        print("清晰度：\(way)静止 24 秒 → 收到 \(quiet.notes.filter(\.frame).count) 张，重开采集 \(quiet.feed.filter { $0.what == "start" }.count) 次，手机要求重开 \(quiet.notes.filter { $0.what == "look" }.count) 次")
+        XCTAssertEqual(quiet.feed.filter { $0.what == "start" }.count, 0, "静止时重开了采集")
+
+        from = look().now; let place = look().notes.last { $0.what == "at" }?.a; ctl("roll")
+        for (name, word, size) in [("流畅", "smooth", relay ? [1100, 820] : [1280]), ("清晰", "sharp", [3024]), ("自动", "auto", [3024])] {
+            let at = look().now; pick(name)
+            // 自动和清晰这时一样大，画面没变就不再发，看最后那张就行
+            if word != "auto" { waitFrame("换成\(name)", from: at) { size.contains($0.size[0]) } }; sleep(1)
+            let notes = look().notes, got = notes.last(where: \.frame)!; XCTAssertTrue(size.contains(got.size[0]), "\(name) \(got.size)")
+            tap("more"); tap("清晰度"); let line = item("live"); see(line); let words = line.label
+            ctl("shot", ["name": "real-\(kind)-\(word)"]); app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap(); usleep(500_000)
+            print("清晰度：\(way)换成\(name) → \(notes.last { $0.what == "fit" }!.a.joined(separator: " "))，收到 \(got.a.joined(separator: "×"))，菜单写着「\(words)」")
+            XCTAssertTrue(words.contains("\(got.size[0]) × \(got.size[1])"), words)
+            XCTAssertEqual(notes.last { $0.what == "fit" }?.a, ["\(big)", word]); XCTAssertEqual(notes.last { $0.what == "at" }?.a, place, "放大的位置动了")
+        }
+        let s = UIScreen.main.scale, dark = ctl("dark", ["area": "\(Int(app.frame.width * s)):\(Int(100 * s)):0:\(Int(130 * s))"]), low = dark["darkest"] as? Double ?? 0, high = dark["brightest"] as? Double ?? 255
+        quiet = look(from); let starts = quiet.feed.filter { $0.what == "start" }.count
+        print("清晰度：\(way)换三档录了 \(dark["frames"] ?? 0) 帧，最暗 \(low)、最亮 \(high)，重开采集 \(starts) 次，位置 \(place ?? [])")
+        XCTAssertGreaterThan(dark["frames"] as? Int ?? 0, 5); XCTAssertGreaterThan(low, high * 0.8, "有黑帧"); XCTAssertEqual(starts, 0); XCTAssertEqual(quiet.notes.filter { $0.what == "look" }.count, 0)
+    }
+    func testClarityDirect() { clarity(relay: false) }
+    func testClarityRelay() { clarity(relay: true) }
 
     // MARK: 小组件：数对得上，应用没开着点进去也落到对应页
 

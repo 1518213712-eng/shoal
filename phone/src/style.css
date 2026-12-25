@@ -55,6 +55,8 @@ button { appearance: none; margin: 0; padding: 0; border: 0; border-radius: 0; b
 #app[data-mode="trackpad"] #stage { flex: none; height: min(calc(100vw / var(--screen-ratio, 1.6)), calc(var(--app-h, 100vh) * .56)); }
 #surface { position: absolute; left: 0; top: 0; transform-origin: 0 0; background: #000; }
 #surface > * { display: block; width: 100%; height: 100%; object-fit: fill; pointer-events: none; }
+/* 按屏幕的点数缩好的那一张，盖在原图上面 */
+#fine-canvas { position: absolute; inset: 0; }
 /* 换画面源时垫着的上一帧 */
 #hold-canvas { position: absolute; inset: 0; object-fit: contain; }
 /* 估出来的鼠标位置：滑动时先到，画面里的鼠标随后跟上 */
@@ -590,7 +592,7 @@ h1,h2,h3,.task,.ask-title,.side-item b,.status-title {text-wrap:balance}
   #app[data-layout] #screen .bottombar {flex-flow:row;justify-content:center;gap:4px;width:100%;max-width:none;height:auto;padding:2px 8px 6px;margin:0;border-bottom:1px solid var(--line)}
   #app[data-layout] #screen .dock-btn {flex:0 1 54px;border-radius:14px;background:var(--fill);height:44px}
   #app[data-layout] #screen .keybar {order:2}
-  #app[data-layout] .menu {top:calc(var(--start) + 102px);bottom:auto;right:12px;max-height:calc(100% - var(--start) - 116px)}
+  #app[data-layout] .menu,#app[data-demo][data-layout][data-side] .menu {top:calc(var(--start) + 102px);bottom:auto;right:12px;max-height:calc(100% - var(--start) - 116px)}
   #app[data-layout] #sample {left:calc(var(--left-pane)/2)}
   #app[data-layout=full] #sample {left:50%}
   #app[data-layout]:not([data-layout=full]) .ask-bar {left:var(--left-pane);width:var(--middle);right:auto}
@@ -601,7 +603,7 @@ h1,h2,h3,.task,.ask-title,.side-item b,.status-title {text-wrap:balance}
   #app[data-layout=full] #screen .dock-btn {width:48px}
   #app[data-layout=full] #stage {flex:0 0 100%;height:calc(100% - var(--start) - 54px)}
   #app[data-layout=full][data-kb=true] #stage {height:calc(100% - var(--start) - 112px)}
-  #app[data-layout=full] .menu {top:calc(var(--start) + 56px)}
+  #app[data-layout=full] .menu,#app[data-demo][data-layout=full][data-side] .menu {top:calc(var(--start) + 56px)}
   #app[data-layout=full] .expand {background:var(--w-accent);color:var(--w-on)}
   #app[data-layout=full] .link-meta {display:block;margin-left:6px}
   #app[data-layout] button:hover {box-shadow:inset 0 0 0 1.5px var(--w-accent)}

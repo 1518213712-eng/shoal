@@ -141,7 +141,7 @@ export function setupFar(options: Options) {
     c.ipc.on("far:init", e => {
       reloading = false;
       if (!mine(e)) { e.returnValue = null; return; }
-      e.returnValue = { id, name: m.name, base: m.base, secret, device: secret ? undefined : m.device, look: options.look(), clip: clips.on };
+      e.returnValue = { id, name: m.name, base: m.base, secret, device: secret ? undefined : m.device, look: options.look(), quality: book.quality, clip: clips.on };
       secret = undefined;
     });
     c.ipc.handle("far:remote-wake", e => mine(e) ? wake(id) : { sent: 0 });
@@ -159,6 +159,7 @@ export function setupFar(options: Options) {
       switch (op) {
         case "keys": c.setIgnoreMenuShortcuts(value === true && w.isFocused()); return;
         case "full": if (typeof value === "boolean") w.setFullScreen(value); return;
+        case "quality": book.keepQuality(value); return;
         case "keep": book.keep(id, value?.device, value?.near); pairingNow = false; watch(); break;
         case "lost": book.stage(id, "lost"); watch(); break;
         case "nets": book.nets(id, value); break;

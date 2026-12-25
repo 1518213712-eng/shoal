@@ -168,10 +168,16 @@ const tests = {
     return `1.5 MB 传到一半断开，从断的地方接着传（共 ${mac.puts.length} 块，只有一块从 0 开始）；粘贴、点开、删掉、数字都对`;
   },
   async far() {
-    const stub = (theme) => `;window.log = []; window.wrote = []; window.shoalFar = { id: "f", name: "Mac mini", base: "${mac.base}", look: { lang: "zh", night: ${theme === "dark"} }, onLook() {}, keep() { log.push("keep"); }, keys() {}, full() {}, nets() {}, lost() { log.push("lost"); }, stage: x => log.push(x), wake: async () => ({ sent: 1 }), clip: { onCopy: fn => window.copy = fn, write: async c => { wrote.push(c); return true; } } };`;
+    const stub = (theme) => `;window.log = []; window.wrote = []; window.kept = []; window.shoalFar = { id: "f", name: "Mac mini", quality: "smooth", keepQuality: x => kept.push(x), base: "${mac.base}", look: { lang: "zh", night: ${theme === "dark"} }, onLook() {}, keep() { log.push("keep"); }, keys() {}, full() {}, nets() {}, lost() { log.push("lost"); }, stage: x => log.push(x), wake: async () => ({ sent: 1 }), clip: { onCopy: fn => window.copy = fn, write: async c => { wrote.push(c); return true; } } };`;
+    const fits = [], can = mac.can; mac.can = [...can, "crisp"]; mac.got = (m) => { if (m.t === "fit") fits.push(m); };
     await open({ context: await fresh(), w: 1180, h: 760, mobile: false, before: stub("dark") });
     await code(); await sleep(500); await shot("Mac窗口-配对码"); mac.accept();
     await until("进到对话", chat); await sleep(800);
+    assert.equal(fits.at(-1)?.quality, "smooth", "外壳记着的清晰度一连上就用");
+    await js(`document.getElementById("btn-more").click(), document.getElementById("btn-quality").click()`);
+    await until("面板选着流畅", `document.querySelector("#pocket-layer .choice[aria-pressed=true]")?.getAttribute("aria-label") === "流畅"`);
+    await js(`document.querySelectorAll("#pocket-layer .choice")[2].click()`); await waitFor("换到清晰", () => fits.at(-1).quality === "sharp", 3000);
+    assert.deepEqual(await js(`window.kept`), ["sharp"], "换了就告诉外壳"); mac.can = can; mac.got = undefined;
     await js(`window.copy({ text: "这边复制的" })`); await waitFor("送过去", () => mac.put, 3000);
     assert.equal(mac.put.text, "这边复制的");
     const puts = mac.calls.filter((x) => x === "clip.put").length;
@@ -184,7 +190,7 @@ const tests = {
     await js(`document.body.dispatchEvent(new DragEvent("drop", { dataTransfer: window.d, bubbles: true, cancelable: true }))`);
     await waitFor("放进中转站", () => mac.calls.filter((x) => x === "tray.add").length > adds, 5000);
     if (process.env.SHOTS) await far_shots();
-    return "配对码、两边剪贴板、拖文件都对；写进来的没有倒回去";
+    return "配对码、记住的清晰度、两边剪贴板、拖文件都对；写进来的没有倒回去";
   },
 };
 async function far_shots() {

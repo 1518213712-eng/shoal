@@ -91,9 +91,6 @@
 "live.displays" = "Displays";
 "live.progress" = "Progress";
 "live.more" = "More";
-"live.quality" = "Quality";
-"live.sharp" = "Sharp, best for text";
-"live.smooth" = "Smooth, best for motion";
 "live.resetZoom" = "Fit whole screen";
 "live.gestures" = "Gesture guide";
 "live.disconnect" = "Disconnect";

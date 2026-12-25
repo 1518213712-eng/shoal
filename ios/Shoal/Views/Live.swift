@@ -58,7 +58,8 @@ struct Live: View {
             if !f.side && !held && !board.active { hint }
             // 输密码时让开，免得两张卡叠着
             if !m.unlocking.open { veil }
-            top
+            // 特大字号时菜单会顶到最上面，玻璃又透，两处字会叠在一起
+            if !(board.active && size.isAccessibilitySize) { top }
             if m.screenOpen, !m.snap.asks.isEmpty, !held { asks }
             if m.typing { strip }
             if !m.typing && !board.active { if f.side { column } else { bar } }
@@ -78,10 +79,11 @@ struct Live: View {
         .statusBarHidden(f.side)
         .onAppear { DispatchQueue.main.async { m.hardwareKeys() } }
         .task {
-            guard m.demo?.shot == .more || m.demo?.shot == .moreDark else { return }
+            guard let shot = m.demo?.shot, [.more, .moreDark, .clarity].contains(shot) else { return }
             try? await Task.sleep(for: .milliseconds(600))
             board.heading = m.snap.mac + " · " + link
             board.open("more", actions)
+            if shot == .clarity, let i = actions.firstIndex(where: { $0.name == T("清晰度") }) { board.choose(i) }
         }
     }
 
@@ -228,11 +230,14 @@ struct Live: View {
                 Option(d.name, "display", current: m.snap.display == d.id) { m.show(d) }
             }))
         }
-        if !m.snap.can.contains(.point) {
-            rows.append(Option(L("live.quality"), "bars", children: [Quality.sharp, .smooth].map { q in
-                Option(L(q == .sharp ? "live.sharp" : "live.smooth"), "bars", current: m.settings.quality == q) { m.use(q) }
-            }))
-        }
+        let kinds: [(Quality, String, String)] = [(.auto, "自动", "动起来先求顺，停下来补成原画"), (.smooth, "流畅", "省流量，字会糊一点"), (.sharp, "清晰", "一直传电脑原来的像素，更费流量")]
+        rows.append(Option(T("清晰度"), "bars", T(kinds.first { $0.0 == m.settings.quality }!.1), children: kinds.map { q, name, note in
+            Option(T(name), "", note: T(note), current: m.settings.quality == q) { m.use(q) }
+        } + [Option(live: {
+            // 断着、垫着旧图时没有在传
+            guard m.live, m.picture.visible, !m.picture.held, m.picture.size != .zero else { return "" }
+            return phrase("正在传 {size}", ["size": "\(Int(m.picture.size.width)) × \(Int(m.picture.size.height))"])
+        })]))
         rows.append(Option(L("live.gestures"), "pad") { m.panel = .guide })
         rows.append(Option(L("settings.title"), "gear") { m.panel = .settings })
         rows.append(Option(T("断开连接"), "leave") { m.leave() })

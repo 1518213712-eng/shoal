@@ -19,6 +19,7 @@ export interface MobileReview extends PhoneAsk {
 }
 
 export type Shape = "arrow" | "hand" | "text";
+/** auto 动的时候跟着网速走、停下来补原画；smooth 一直是省流量的小图；sharp 一直按电脑原来的像素传。 */
 export type Quality = "smooth" | "sharp" | "auto";
 export type Position = { x: number; y: number };
 export type Cursor = Position & { seq: number; epoch: number; shape: Shape };
@@ -46,6 +47,11 @@ export type FromPhone = Exclude<PhoneMsg, { t: "input" | "look" | "ping" | "rest
   | { t: "rest"; tell?: true }
   | { t: "input"; e: Control }
   | { t: "look"; display?: string; quality?: Quality }
+  /**
+   * 手机现在要多细的画面。电脑在 ok.can 里报了 crisp 才发；不重开采集，画面不断，epoch 不变。
+   * px：整块电脑画面的长边此刻在手机屏幕上占多少个物理像素，放大倍数算在内。换清晰度也走这句。
+   */
+  | { t: "fit"; px?: number; quality?: Quality }
   | { t: "ping"; at: number; point?: true }
   /** 人在不在看画面。false 停采集，连接、待确认、推送照旧，不算切到后台；true 接着传。连上后直接在对话页，就先发 false。 */
   | { t: "eyes"; on: boolean }
@@ -58,12 +64,25 @@ export type ToPhone = (Exclude<MacMsg, { t: "home" }> & { can?: Can[]; epoch?: n
   /** 另一台设备接手了：别自动连回去。只发给用过 desk.open 的，老客户端仍收 closed。 */
   | { t: "no"; why: "moved" };
 export type FromCapture = Exclude<HostOut, { t: "input" }>
-  & { epoch?: number; local?: boolean } | { t: "input"; e: Control };
-export type ToCapture = Exclude<HostIn, { t: "start" }>
-  | { t: "start"; display: string; quality: Quality; ice: { urls: string }[]; epoch?: number };
+  & { epoch?: number; local?: boolean } | { t: "input"; e: Control }
+  /** 动的时候长边该抓多大、两张至少隔多少毫秒。采集窗口看网速和编码定，后台转给输入助手。 */
+  | { t: "pace"; epoch: number; edge: number; gap: number };
+/**
+ * still 是停着不动时长边最多发多少像素，后台按手机的 fit 算好：留了余量，封顶 STILL_MAX，没算这块屏幕自己有多大。
+ * 有它就说明这次连接用过 fit。没有就是老客户端，按老尺寸发。
+ */
+export type ToCapture = Exclude<HostIn, { t: "start" | "ack" }>
+  /** lag：到手机一来一回最少多少毫秒，算吞吐时要扣掉。 */
+  | { t: "ack"; n: number; lag?: number }
+  | { t: "start"; display: string; quality: Quality; ice: { urls: string }[]; epoch?: number; still?: number }
+  | { t: "fit"; quality: Quality; still: number };
+export const STILL_MAX = 4096;
 /** 后台 → 输入助手，每行一句 JSON。 */
 export type ToHelper = HelperIn | PointInput
-  | { k: "display"; id: string; epoch?: number; quality: Quality }
+  | { k: "display"; id: string; epoch?: number; quality: Quality; still: number }
+  /** 不重开采集，只换发多大。 */
+  | { k: "fit"; epoch: number; quality: Quality; still: number }
+  | { k: "pace"; epoch: number; edge: number; gap: number }
   | { k: "stopFrames" }
   | { k: "media"; key: Media }
   | RawKey

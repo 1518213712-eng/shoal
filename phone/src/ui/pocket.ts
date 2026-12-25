@@ -52,7 +52,7 @@ export function pocket(client: ClientLike, settings: () => void, change: (page: 
     // 一个项目都没有也打开：缺什么写在对话的位置
     if (desk.projects.length < 2)
       return select("");
-    const d = menu(t("项目"));
+    const d = menu(t("项目"), undefined, { box: () => by("sidebar").querySelector(".side-heading .tool")?.getBoundingClientRect() });
     for (const p of desk.projects)
       d.append(button(p.name, () => { close(); show("", undefined, p.id); go(0); }, "choice"));
   }

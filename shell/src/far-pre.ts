@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type { Copied, Far, FarLook } from "../../product/far";
 
-const boot: Pick<Far, "id" | "name" | "base" | "device" | "secret" | "look"> & { clip: boolean } | null = ipcRenderer.sendSync("far:init");
+const boot: Pick<Far, "id" | "name" | "base" | "device" | "secret" | "look" | "quality"> & { clip: boolean } | null = ipcRenderer.sendSync("far:init");
 if (boot) {
   const send = (op: string, value?: unknown) => ipcRenderer.send("far:event", op, value);
   const { clip, ...rest } = boot;
@@ -15,6 +15,7 @@ if (boot) {
     stage: stage => send("stage", stage),
     full: on => send("full", on),
     keys: on => send("keys", on),
+    keepQuality: quality => send("quality", quality),
     ...(clip ? { clip: {
       onCopy: (fn: (c: Copied) => void) => { ipcRenderer.on("far:clip", (_, c: Copied) => fn(c)); },
       write: (c: Copied) => ipcRenderer.invoke("far:clip-write", c),

@@ -2,17 +2,18 @@ import { mountScene } from "../look/scene";
 import { isWater } from "../../../shared/waters";
 import { tokens } from "../gen";
 import { el, float, icon, language, layer, t as word, close } from "./base";
-import { prefs, settings } from "./settings";
+import { prefs, save, settings } from "./settings";
 import { computer } from "./computer";
 import {bind,can,run} from "./api";
 import { macChanged, now, power, powerRow } from "./power";
 import { forget, keep, kept, type Kept } from "./kept";
 import {onPushOpen,type PushRoute} from "../push";
-import {menu as choices,button,row,toast} from "./base";
+import {menu as choices,button,row,small,toast,type Word} from "./base";
 import { pointer } from "../pointer";
 import { hardware } from "./hardware";
 import { pocket } from "./pocket";
 import { FrameQueue } from "../frames";
+import { canvasSize, Fine, isQuality, patience, REST_MS } from "../crisp";
 import { Arrival } from "../arrive";
 import { AskDeck } from "../asks";
 import { RemoteClient, type ClientSnapshot } from "../client";
@@ -23,6 +24,7 @@ import { KeyboardController } from "../keyboard";
 import { Pop } from "../pop";
 import { ProgressController } from "../progress";
 import { findMatchingAsk } from "../review";
+import type { Quality } from "../../../product/phone";
 import { statusOf, staying, type Status } from "../status";
 import { TEXT, detectPhoneLang, type Lang, type TextPack } from "../text";
 import { calm, paintTheme } from "../theme";
@@ -54,6 +56,7 @@ const surfaceEl = byId("surface");
 const videoEl = byId<HTMLVideoElement>("video");
 const holdCanvas = byId<HTMLCanvasElement>("hold-canvas");
 const relayCanvas = byId<HTMLCanvasElement>("relay-canvas");
+const fine = new Fine(byId<HTMLCanvasElement>("fine-canvas"));
 const padEl = byId("pad");
 const padHintEl = byId("pad-hint");
 const pointerEl = byId("pointer");
@@ -73,6 +76,11 @@ const btnKb = byId<HTMLButtonElement>("btn-kb");
 const keybar = byId("keybar");
 const imeInput = byId<HTMLTextAreaElement>("ime-input");
 
+const TIERS: Record<Quality, [Word, Word]> = {
+  auto: ["自动", "动起来先求顺，停下来补成原画"],
+  smooth: ["流畅", "省流量，字会糊一点"],
+  sharp: ["清晰", "一直传电脑原来的像素，更费流量"],
+};
 const demoMode = isDemoMode();
 let page=-1, pages:ReturnType<typeof pocket>|undefined;
 const far=window.shoalFar;
@@ -115,6 +123,8 @@ let videoEpoch = 0, pendingFrame: number | undefined;
 function resetVideo(): number {
   if (pendingFrame !== undefined) videoEl.cancelVideoFrameCallback?.(pendingFrame);
   pendingFrame = undefined;
+  if (nextFrame !== undefined) videoEl.cancelVideoFrameCallback?.(nextFrame);
+  nextFrame = undefined;
   directReady = undefined;
   return ++videoEpoch;
 }
@@ -207,6 +217,40 @@ function relayShown(link: ClientSnapshot["link"]): boolean {
   return link === "relay" ? hasRelayFrame || !hasDirectFrame : hasRelayFrame && !(link === "direct" && hasDirectFrame);
 }
 
+/** 中转来的图原来有多大。画布可能小一点，见 canvasSize。 */
+let relayW = 0, relayH = 0;
+/** 整块电脑画面现在占多少个物理像素。 */
+let viewW = 0, viewH = 0;
+let viewTimer = 0, nextFrame: number | undefined;
+/** 收到的图比屏幕细，就按屏幕的点数重新缩一张盖上去。 */
+function refine(): void {
+  if (demoMode) return;
+  const relay = relayShown(latestSnap.link), from = relay ? relayCanvas : videoEl, w = relay ? relayCanvas.width : videoEl.videoWidth, h = relay ? relayCanvas.height : videoEl.videoHeight;
+  // 视频没有逐帧通知就跟不上，那几个老浏览器照旧直接看
+  const ok = relay ? hasRelayFrame : hasDirectFrame && typeof videoEl.requestVideoFrameCallback === "function";
+  if (!ok || !viewW || w <= viewW * 1.02) return fine.hide();
+  fine.paint(from, w, h, viewW, viewH);
+}
+function followVideo(): void {
+  if (nextFrame !== undefined || typeof videoEl.requestVideoFrameCallback !== "function") return;
+  nextFrame = videoEl.requestVideoFrameCallback(() => { nextFrame = undefined; followVideo(); if (!relayShown(latestSnap.link)) refine(); });
+}
+function viewChanged(w: number, h: number): void {
+  // 正在放大：缩好的那张不够细了，先看原图，停下再重新缩
+  if (w > viewW * 1.02) fine.hide();
+  viewW = w; viewH = h;
+  client.fit(w, h);
+  window.clearTimeout(viewTimer);
+  viewTimer = window.setTimeout(refine, REST_MS);
+}
+/** 实际收到的画面多大。 */
+function incoming(): string {
+  const [w, h] = client.size?.() ?? (relayShown(latestSnap.link) ? [relayW, relayH] : [videoEl.videoWidth, videoEl.videoHeight]);
+  return w && h ? word("正在传 {size}", { size: `${w} × ${h}` }) : "";
+}
+const incomingLine = el("p", "sub incoming");
+function sayIncoming(): void { if (incomingLine.isConnected) say(incomingLine, incoming()); }
+
 const HOLD_MAX_MS = 4000;
 let holdTimer = 0;
 /** 把眼前这一帧垫在上面，新画面来了再撤，中间不露黑底。 */
@@ -255,6 +299,8 @@ function dropPicture(): void {
   jpeg.reset();
   relayCanvas.hidden = true;
   if (relayCanvas.width) relayCanvas.width = relayCanvas.height = 0;
+  relayW = relayH = 0;
+  fine.hide();
 }
 
 let wakeLock: WakeLockSentinel | null = null, locking = false;
@@ -307,9 +353,8 @@ const jpeg = new FrameQueue<Uint8Array>(async (bytes, current) => {
     if (!img || !current()) return;
     const fullW = img.width, fullH = img.height;
     if (fullW <= 0 || fullH <= 0) return;
-    // 比手机屏幕的真实像素还大就白占内存
-    const most = Math.max(screen.width, screen.height) * (devicePixelRatio || 1), scale = Math.min(1, most / Math.max(fullW, fullH));
-    const w = Math.round(fullW * scale), h = Math.round(fullH * scale);
+    // 不按手机屏幕缩：放大以后要看得见原图的每个点
+    const { w, h } = canvasSize(fullW, fullH);
     if (relayCanvas.width !== w || relayCanvas.height !== h) {
       relayCanvas.width = w;
       relayCanvas.height = h;
@@ -317,6 +362,7 @@ const jpeg = new FrameQueue<Uint8Array>(async (bytes, current) => {
     const ctx = relayCanvas.getContext("2d");
     if (!ctx) return;
     ctx.drawImage(img, 0, 0, w, h);
+    relayW = fullW; relayH = fullH;
     // 稳态下只画布，不触发任务列表、批准卡和工具栏的布局。
     if (!hasRelayFrame || !holdCanvas.hidden || relayCanvas.hidden) {
       hasRelayFrame = true;
@@ -324,13 +370,14 @@ const jpeg = new FrameQueue<Uint8Array>(async (bytes, current) => {
       renderLayers(latestSnap);
       renderStatus(latestSnap);
       document.dispatchEvent(new Event("preview"));
-    }
+    } else refine();
+    sayIncoming();
     if (!latestSnap.screenW || !latestSnap.screenH) setScreenSize(fullW, fullH);
   } finally {
     if (img && "close" in img) img.close();
     if (url) URL.revokeObjectURL(url);
   }
-});
+}, (bytes) => patience(bytes.length));
 
 let pickerSig = "";
 function renderDisplays(snap: ClientSnapshot): void {
@@ -356,7 +403,8 @@ function renderDisplays(snap: ClientSnapshot): void {
 /** 触控板模式下画面区正好是电脑屏幕的形状，剩下的高度都给触控板。 */
 let knownW = 0, knownH = 0;
 function setScreenSize(w: number, h: number): void {
-  if (w === knownW && h === knownH) return;
+  // 电脑按手机的大小缩过以后，长宽取整会差一点点：不算换了形状，免得画面跟着抖
+  if (knownW && Math.abs(w / h / (knownW / knownH) - 1) < .01) return;
   knownW = w; knownH = h;
   appRoot.style.setProperty("--screen-ratio", String(w / h));
   stage.setScreenSize(w, h);
@@ -483,6 +531,7 @@ function renderLayers(snap:ClientSnapshot) {
     }
     relayCanvas.hidden = !showRelay;
     videoEl.hidden = showRelay;
+    refine();
   }
 }
 
@@ -493,7 +542,7 @@ function syncWater(): void {
 
 function render(snap: ClientSnapshot): void {
   const was = latestSnap;
-  if (snap.phase !== "live" || snap.link === "direct" || was.display !== snap.display || was.quality !== snap.quality) jpeg.reset();
+  if (snap.phase !== "live" || snap.link === "direct" || was.display !== snap.display) jpeg.reset();
   if (was.phase === "live" && (snap.phase !== "live" || !snap.perms.screen || !snap.perms.input)) stage.interrupt();
   latestSnap = snap;
   const up = staying(snap);
@@ -548,12 +597,14 @@ function render(snap: ClientSnapshot): void {
     btnMac.setAttribute("aria-label", `${mac}, ${t.menuOpen}`);
     topbar.dataset.link = snap.link ?? "";
     btnQuality.hidden=false;
-    const sharp = snap.quality === "sharp";
-    say(byId("quality-name"), `${t.quality} · ${snap.quality==="auto"?word("自动"):sharp ? t.qualitySharp : t.qualitySmooth}`);
-    say(byId("quality-label"), "›");
+    say(byId("quality-name"), word("清晰度"));
+    say(byId("quality-label"), `${word(TIERS[snap.quality][0])} ›`);
   }
 
   if (snap.screenW > 0 && snap.screenH > 0) setScreenSize(snap.screenW, snap.screenH);
+  // 屏幕大小报的是点，视网膜屏一个点两个像素
+  const shown = snap.displays.find((d) => d.id === snap.display);
+  if (shown) stage.setDetail(Math.max(shown.w, shown.h) * 2);
   renderLayers(snap);
   permNotice.hidden = !(live && snap.perms.screen && !snap.perms.input && !snap.asks.length);
   asks.update(snap.asks, live, t);
@@ -574,6 +625,7 @@ function render(snap: ClientSnapshot): void {
   powerMenu(snap);
   if (was.screen !== snap.screen) macChanged();
   renderVeil(snap);
+  sayIncoming();
   water.crew(busyFaces(live ? snap.talks : []));
   pages?.refresh();
   syncWater();
@@ -618,6 +670,7 @@ const client: ClientLike = demoMode
         stage.syncCursor(x, y);
       },
     });
+client.prefer = isQuality(prefs.quality) ? prefs.quality : "auto";
 bind(client);
 latestSnap = client.snapshot();
 
@@ -697,6 +750,7 @@ const stage = new StageController(stageEl, padEl, surfaceEl, {
     pointerEl.hidden = !at;
     if (at) pointerEl.style.transform = `translate3d(${at.x}px, ${at.y}px, 0)`;
   },
+  onView: viewChanged,
   onActivity() {
     if (currentMode() !== "trackpad" || padHintEl.dataset.seen) return;
     padHintEl.dataset.seen = "true";
@@ -733,13 +787,27 @@ btnDisplay.addEventListener("click", () => {
   client.selectDisplay(next.id);
   flash(next.name);
 });
-btnQuality.onclick=()=>{
- menu.close();const d=choices(word("画质"));
- for(const q of ["auto","smooth","sharp"] as const){
- if(q==="auto"&&!can("point"))continue;
- const b=button(word(q==="auto"?"自动":q==="smooth"?"流畅":"清晰"),()=>{client.setQuality(q);close()},"choice");
- b.setAttribute("aria-pressed",String(latestSnap.quality===q));d.append(b)
- }
+/** 菜单开着时占的那块地方。关着也量得出来，转屏以后还对得上；不算它进出时的位移。 */
+function menuBox(): DOMRect {
+  const box = byId("menu-layer"), panel = byId("mac-menu"), was = box.hidden;
+  box.hidden = false;
+  const o = box.getBoundingClientRect(), r = new DOMRect(o.left + panel.offsetLeft, o.top + panel.offsetTop, panel.offsetWidth, panel.offsetHeight);
+  box.hidden = was;
+  return r;
+}
+btnQuality.onclick = () => {
+  menu.close();
+  const d = choices(word("清晰度"), undefined, { box: menuBox, over: true });
+  for (const q of ["auto", "smooth", "sharp"] as const) {
+    if (q === "auto" && !can("point") && !can("crisp")) continue;
+    const [name, why] = TIERS[q];
+    const b = button(word(name), () => { prefs.quality = q; save(); far?.keepQuality(q); client.setQuality(q); close(); }, "choice", el("div", "grow", word(name), small(word(why))));
+    b.setAttribute("aria-description", word(why));
+    b.setAttribute("aria-pressed", String(latestSnap.quality === q));
+    d.append(b);
+  }
+  d.append(incomingLine);
+  incomingLine.textContent = incoming();
 };
 btnDisconnect.addEventListener("click", () => {
   menu.close();
@@ -775,6 +843,7 @@ const onVideoReady = () => {
     hasDirectFrame = true;
     document.dispatchEvent(new Event("preview"));
     dropHold();
+    followVideo();
     setScreenSize(videoEl.videoWidth, videoEl.videoHeight);
     render(latestSnap);
   }
@@ -827,6 +896,8 @@ function showFrame(src: string): void {
 
 // 转屏时画面区跟着变（横屏底栏挪到右边），电脑画面要重新算放多大
 new ResizeObserver(() => stage.layout()).observe(stageEl);
+// 窗口挪到另一块屏，大小没变，一个点对几个像素可能变了
+window.addEventListener("resize", () => stage.layout());
 window.addEventListener("blur", () => stage.interrupt());
 sideQuery.addEventListener("change", turn);
 matchMedia("(min-width: 900px)").addEventListener("change", applyMode);

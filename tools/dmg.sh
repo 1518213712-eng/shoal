@@ -18,4 +18,4 @@ cp LICENSE THIRD_PARTY_NOTICES.md app/fonts/*-OFL.txt app/src/ascii-sharks/LICEN
 cp LICENSE "$L/LICENSE.txt"; rm -f "$L/LICENSE"; cp app/src/ascii-sharks/LICENSE "$L/ascii-sharks-LICENSE.txt"
 cp "$ELECTRON/LICENSE" "$L/electron-LICENSE.txt"; cp "$ELECTRON/LICENSES.chromium.html" "$L/"
 rm -f "$OUT"; hdiutil create -quiet -volname "群游 Shoal" -srcfolder "$TMP" -fs HFS+ -format ULMO "$OUT"; hdiutil verify -quiet "$OUT"
-echo "完成：$OUT（$(du -h "$OUT" | cut -f1 | tr -d ' ')）"; shasum -a 256 "$OUT"
+echo "完成：${OUT}（$(du -h "$OUT" | cut -f1 | tr -d ' ')）"; shasum -a 256 "$OUT"

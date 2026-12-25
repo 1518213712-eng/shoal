@@ -166,7 +166,7 @@ import SwiftUI
       if shot == .nofiles || shot == .nojobs { target = talk; list = shot == .nofiles ? .files : .work }
       if shot == .nochats { demo?.desk?.talks = [] }
       if [.nochats, .sidebar, .progress].contains(shot) { page = -1 }
-      if [.more, .moreDark, .dark, .macLocked, .unlock, .wrong, .cut, .keyboard, .touch, .viewonly, .frozen, .lost, .guide].contains(shot) { page = 1 }
+      if [.more, .clarity, .moreDark, .dark, .macLocked, .unlock, .wrong, .cut, .keyboard, .touch, .viewonly, .frozen, .lost, .guide].contains(shot) { page = 1 }
     }
   }
   /** 顶上露着的是哪一条，停在最底下就没有。每滚一下都变，不叫界面重画。 */

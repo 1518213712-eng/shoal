@@ -4,7 +4,7 @@ import SwiftUI
 import UIKit
 
 @MainActor final class Demo {
-    enum Shot: String { case more, moreDark, dark, macLocked, unlock, wrong, cut, catching, pair, pairoff, queued, source, nofiles, nojobs, nochats, menu, compose, sidebar, computer, idle, arrival, locked, curtain, frozen, home, first, scan, paste, connecting, wait, live, touch, keyboard, asks, open, choice, multi, progress, detail, lost, away, settings, guide, denied, viewonly }
+    enum Shot: String { case more, moreDark, clarity, dark, macLocked, unlock, wrong, cut, catching, pair, pairoff, queued, source, nofiles, nojobs, nochats, menu, compose, sidebar, computer, idle, arrival, locked, curtain, frozen, home, first, scan, paste, connecting, wait, live, touch, keyboard, asks, open, choice, multi, progress, detail, lost, away, settings, guide, denied, viewonly }
     let shot: Shot, water: String, macs: [Mac]
     private var talks: [Talk] = [], en: Bool
 

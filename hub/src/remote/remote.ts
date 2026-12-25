@@ -1,5 +1,5 @@
 import type { Can, DeskPush, PushMsg } from "../../../product/desk";
-import type { ToHelper, Hello as PhoneHello, UnlockWhy } from "../../../product/phone";
+import { STILL_MAX, type ToHelper, type Hello as PhoneHello, type UnlockWhy } from "../../../product/phone";
 import type { DeskSession } from "./desk";
 import { accessSync, constants, statSync } from "node:fs";
 import type { FromPhone as PhoneMsg, ToCapture as HostIn, Control as InputMsg, PointInput, Quality, MobileReview } from "../../../product/phone";
@@ -168,6 +168,8 @@ export class Remote {
   private displays: Display[] = [];
   private display = "";
   private quality: Quality = "sharp";
+  /** 这次连接用过 fit 才有。每块屏记自己的 px，还没说过的先用最近说过的。 */
+  private fit?: { px: Map<string, number>; last?: number };
   private epoch = 0;
   private seq = 0;
   private barrier = 0;
@@ -728,8 +730,9 @@ export class Remote {
     this.s.stage = "live";
     this.display ||= this.displays[0]?.id ?? "";
     this.quality = this.conn?.point ? "auto" : "sharp";
+    this.fit = undefined;
     const peer = this.conn!;
-    const can: Can[] = peer.point && executable(this.deps.helper) ? ["point"] : [];
+    const can: Can[] = peer.point && executable(this.deps.helper) ? ["point", "crisp"] : [];
     this.keysEnabled = this.rawCapable && executable(this.deps.helper);
     if (this.keysEnabled) can.push("keys");
     this.deps.devicesChanged?.();
@@ -910,6 +913,18 @@ export class Remote {
         this.quality = msg.quality ?? this.quality;
         this.wake();
         return first ? this.show() : this.startCapture();
+      case "fit": {
+        if (!this.conn?.point) return;
+        const was = this.need, had = this.fit, q = this.quality;
+        this.fit ??= { px: new Map() };
+        if (msg.px !== undefined) this.fit.px.set(this.display, this.fit.last = msg.px);
+        this.quality = msg.quality ?? this.quality;
+        // 还没开始采、停着没看的时候只记下来，开始时一起带过去
+        if (this.initial || !this.watched || (had && was === this.need && q === this.quality)) return;
+        const say = { quality: this.quality, still: this.need };
+        this.toHost({ t: "fit", ...say });
+        return this.write({ k: "fit", epoch: this.epoch, ...say });
+      }
       case "rest":
         return this.idle(msg.tell);
       case "relay":
@@ -920,7 +935,7 @@ export class Remote {
         if (msg.n <= this.acked || msg.n > this.acked + this.pending) return;
         this.pending -= msg.n - this.acked;
         this.acked = msg.n;
-        return this.toHost({ t: "ack", n: msg.n - this.offset });
+        return this.toHost({ t: "ack", n: msg.n - this.offset, ...(this.fit && this.conn?.lag !== undefined && { lag: Math.round(this.conn.lag) }) });
       case "rtc":
         if (this.eyes) this.toHost(msg);
         return;
@@ -1020,6 +1035,14 @@ export class Remote {
     else this.lose();
   }
 
+  /** 停着不动时长边最多发多少。留四分之一余量，手机上轻轻放大一点不用重发。 */
+  private get need() {
+    if (this.quality === "smooth") return 1280;
+    if (!this.fit) return 1920;
+    if (this.quality === "sharp") return STILL_MAX;
+    const px = this.fit.px.get(this.display) ?? this.fit.last;
+    return px === undefined ? 1920 : Math.min(STILL_MAX, Math.max(1280, Math.ceil(px * 1.25 / 64) * 64));
+  }
   private startCapture() {
     if (!this.display || !this.watched || this.mac?.dark) return;
     this.cancelInitial();
@@ -1038,8 +1061,9 @@ export class Remote {
     this.cursorKey = "";
     this.epoch++;
     const extra = this.conn?.point ? { epoch: this.epoch } : {};
-    this.write({ k: "display", id: this.display, quality:this.quality, ...extra });
-    this.toHost({ t: "start", display: this.display, quality: this.quality, ice, ...extra });
+    this.kept = [];
+    this.write({ k: "display", id: this.display, quality:this.quality, still: this.need, ...extra });
+    this.toHost({ t: "start", display: this.display, quality: this.quality, ice, ...extra, ...(this.fit && this.conn?.point && { still: this.need }) });
   }
   attachHost(ws: WebSocket) {
     this.capture?.terminate();
@@ -1103,6 +1127,9 @@ export class Remote {
           return;
         case "rtc":
           return active.send(msg);
+        case "pace":
+          if (msg.epoch === this.epoch) this.write({ k: "pace", epoch: msg.epoch, edge: msg.edge, gap: msg.gap });
+          return;
         case "look":
           if (this.mac?.dark || msg.display !== this.display || (this.conn?.point && msg.epoch !== this.epoch)) return;
           if (this.conn?.point) {
@@ -1251,18 +1278,27 @@ export class Remote {
     if (this.falls.length > 5) return;
     const child = (this.helper = spawn(this.deps.helper, [], { env: plainEnv(), stdio: ["pipe", "pipe", "ignore", "pipe"] }));
     // 只有本机采集窗能收这条管道。头部是采集轮次和 JPEG 字节数，切屏前的尾帧丢掉。
-    let pending = Buffer.alloc(0);
+    // 原画一张几兆，管道一次只给几十 KB。攒够一张再拼，来一块拼一次会把同一张抄几十遍。
+    let parts: Buffer[] = [], got = 0, want = 8;
     child.stdio[3]?.on("data", (chunk: Buffer) => {
       if (this.helper !== child) return;
-      pending = Buffer.concat([pending, chunk]);
-      while (pending.length >= 8) {
-        const epoch = pending.readUInt32BE(), n = pending.readUInt32BE(4);
-        // 对不上长度就再也找不回边界，只能换一个助手
-        if (!n || n > 16 * 1024 * 1024) return void child.kill("SIGKILL");
-        if (pending.length < n + 8) break;
-        if (this.eyes && this.conn?.point && this.epoch === epoch && this.capture?.readyState === WebSocket.OPEN &&
-            this.capture.bufferedAmount < 1024 * 1024) this.capture.send(pending.subarray(0, n+8));
-        pending = pending.subarray(n+8);
+      parts.push(chunk);
+      got += chunk.length;
+      while (got >= want) {
+        let all = parts.length === 1 ? parts[0]! : Buffer.concat(parts, got);
+        while (all.length >= 8) {
+          // 长度的最高两位是给采集窗口看的记号（动着的、分块的），原样带过去
+          const epoch = all.readUInt32BE(), n = all.readUInt32BE(4) & 0x3fffffff;
+          // 对不上长度就再也找不回边界，只能换一个助手
+          if (!n || n > 16 * 1024 * 1024) return void child.kill("SIGKILL");
+          want = n + 8;
+          if (all.length < want) break;
+          this.feed(epoch, all.subarray(0, want));
+          all = all.subarray(want);
+          want = 8;
+        }
+        parts = all.length ? [all] : [];
+        got = all.length;
       }
     });
     child.stdio[3]?.on("error", () => {});
@@ -1285,6 +1321,21 @@ export class Remote {
     this.write({ k: "status" });
     this.poll = setInterval(() => this.write({ k: "status" }), 3000);
     this.where = setInterval(() => { if (this.eyes) this.write({ k: "where" }); }, this.conn?.point ? 33 : 125);
+  }
+  private kept: Buffer[] = [];
+  /** 助手的一张画面交给采集窗口。窗口一时读不过来就只留最新的：停下来以后只有这一张原画，丢了不会再有。 */
+  private feed(epoch: number, data: Buffer) {
+    if (!this.eyes || !this.conn?.point || this.epoch !== epoch || this.capture?.readyState !== WebSocket.OPEN) return;
+    // 只补一小块的要跟着它那张整图走：整图不能丢，补的那块都是对整图说的，留最新一块就行
+    const patch = (b: Buffer) => (b.readUInt32BE(4) & 0x40000000) !== 0 && b.readUInt16BE(14) === 0;
+    if (!patch(data)) this.kept = [];
+    else if (this.kept.length && patch(this.kept.at(-1)!)) this.kept.pop();
+    this.kept.push(data);
+    this.pour();
+  }
+  private pour() {
+    const ws = this.capture;
+    while (this.kept.length && ws?.readyState === WebSocket.OPEN && ws.bufferedAmount < 1024 * 1024) ws.send(this.kept.shift()!, () => this.pour());
   }
   /** 鼠标挪了才告诉手机；手机在后台时不发。 */
   private cursor(x: unknown, y: unknown, v: Record<string, unknown>) {

@@ -45,13 +45,15 @@ struct Snapshot {
     var asks: [Ask] = []
     var talks: [Talk] = []
     var detail: Talk?
-    var quality = Quality.sharp
+    var quality = Quality.auto
 }
 
 @MainActor final class RemoteClient {
     var language = "en" { didSet { if language != oldValue { desk.open(language) } } }
     let desk: DeskLink, pointer: PointerSession
-    private var preferredQuality = Quality.sharp
+    private var preferredQuality = Quality.auto
+    /** 整块画面的长边在这块屏幕上占多少物理像素，和上次告诉电脑的。 */
+    private var span = 0, fitted: (px: Int, quality: Quality)?, fitTimer: Ticket?
     struct Hooks {
         var state: (Snapshot) -> Void = { _ in }
         /** 画面要换一路了：先把眼前这一帧留住。 */
@@ -75,6 +77,12 @@ struct Snapshot {
     static let directWait = 2500.0
     static let firstRetry = 450.0, maxRetry = 10_000.0
     static let pingEvery = 3000.0
+    /**
+     多久没动静算断、中转多久没图算画面停了。原画一张有几 MB，整张到齐之前这边一个字节都看不见，
+     心跳的回音也排在它后面，所以会传原画的电脑多等一会儿。电脑按实测的网速挑大小，一张最多走 0.9 秒、4 MB，
+     网突然变慢也就再多几秒。
+     */
+    static let quietFor = 9000.0, stallFor = 6600.0, largeQuietFor = 12_000.0, largeStallFor = 9000.0
     /** 电脑等人点「允许」最多 60 秒，这期间什么都不回，不能当断线。 */
     static let allowWait = 65_000.0
     /** 断线多久才说「正在接上」。多数一两秒就好，说早了反而晃眼。 */
@@ -107,6 +115,8 @@ struct Snapshot {
     private var peer: Peer?, ice: [IceServer] = []
     private var relayAsked = false, frameReady = false, signalled = false
     private var jpegSeq = 0, lastMessage = 0.0, lastPicture = 0.0
+    /** 电脑这次采集只在画面变了时才发图（look 里带 local），又已经来过一张：之后没图是没变，不是停了。 */
+    private var steady = false, pictured = false
 
     private var relayTimer: Ticket?, pingTimer: Ticket?, retryTimer: Ticket?, deadline: Ticket?
     private var backoff = firstRetry
@@ -388,17 +398,50 @@ struct Snapshot {
         guard snap.phase == .live, id != snap.display else { return }
         resetCapture()
         set { $0.display = id }
-        send(.look(display: id, quality: snap.quality))
+        send(.look(display: id, quality: spoken))
         armRelay()
+        refit(anew: true)
     }
+
+    // MARK: 清晰度
+
+    private var crisp: Bool { snap.can.contains(.crisp) }
+    /** 最早那版电脑只认得两档，多一个词就断开。它的「清晰」本来就是动起来降、停下来补。 */
+    private var spoken: Quality { preferredQuality == .auto && !crisp && !snap.can.contains(.point) ? .sharp : preferredQuality }
     func use(_ quality: Quality) {
+        guard preferredQuality != quality else { return }
+        let before = spoken
         preferredQuality = quality
-        guard !snap.can.contains(.point), snap.quality != quality else { return }
-        guard snap.phase == .live else { return set { $0.quality = quality } }
-        resetCapture()
         set { $0.quality = quality }
+        // 没接上、没在看的，接上或打开画面时会说
+        guard snap.phase == .live, !sleeping, watched else { tuned = false; return }
+        if crisp { return fit() }
+        guard spoken != before else { return }
+        resetCapture()
         armRelay()
-        send(.look(display: snap.display.isEmpty ? nil : snap.display, quality: quality))
+        send(.look(display: snap.display.isEmpty ? nil : snap.display, quality: spoken))
+    }
+    /** 画面在屏幕上变大变小了。捏合时每一帧都会来。 */
+    func shown(_ px: Int) {
+        guard px != span else { return }
+        span = px
+        refit()
+    }
+    /** 停稳了再说一次。anew：电脑那头重新采集了，上次说的不算。 */
+    private func refit(anew: Bool = false) {
+        if anew { fitted = nil }
+        fitTimer?.cancel(); fitTimer = nil
+        // 页面刚打开、还没摆好时量不出来，量出来了会再到这儿
+        guard crisp, span > 0, snap.phase == .live, !sleeping, watched else { return }
+        fitTimer = clock.after(Clarity.settle) { [weak self] in self?.fit() }
+    }
+    private func fit() {
+        fitTimer?.cancel(); fitTimer = nil
+        guard crisp, snap.phase == .live, !sleeping, watched else { return }
+        if let fitted, fitted.quality == preferredQuality, !Clarity.worth(span, after: fitted.px) { return }
+        fitted = (span, preferredQuality)
+        send(.fit(px: span > 0 ? span : nil, quality: preferredQuality))
+        trace("fit \(span) \(preferredQuality.rawValue)")
     }
     func answer(_ id: String, ok: Bool, picks: [String]? = nil) {
         guard snap.phase == .live, !sleeping, connected, let ask = snap.asks.first(where: { $0.id == id }) else { return }
@@ -418,12 +461,13 @@ struct Snapshot {
         else { relayTimer?.cancel() }
         if on { tune() }
         send(.eyes(on))
+        refit(anew: on)
     }
-    /** 画质是这部手机上选的，电脑新开一次采集不知道。从对话页起步的，等真看画面时再说。 */
+    /** 清晰度是这部手机上选的，电脑新开一次采集不知道。从对话页起步的，等真看画面时再说。收得下 fit 的用 fit 说，不重开采集。 */
     private func tune() {
-        guard !tuned else { return }
+        guard !tuned, !crisp else { return }
         tuned = true
-        if snap.quality != .sharp { send(.look(display: nil, quality: snap.quality)) }
+        if snap.can.contains(.point) || spoken != .sharp { send(.look(display: nil, quality: spoken)) }
     }
 
     func watch(_ talk: String?) {
@@ -506,8 +550,8 @@ struct Snapshot {
             // 套接字还活着就直接用；死了，这一句等不到回音，悄悄重连
             resetCapture()
             startPing()
-            send(.look(display: nil, quality: snap.quality))
-            if watched { armRelay() } else { eyes(false) }
+            send(.look(display: nil, quality: spoken))
+            if watched { armRelay(); refit(anew: true) } else { eyes(false) }
             desk.start(snap.can,language:language)
             hooks.ready()
             arm(wire, quick)
@@ -731,6 +775,7 @@ struct Snapshot {
                 struct Meta: Decodable { let epoch: Int; var local: Bool? }
                 guard !sleeping, snap.display == display, let meta = try? JSONDecoder().decode(Meta.self,from:Data(bytes)),
                       meta.epoch > 0, meta.epoch >= pointer.epoch else { return }
+                steady = crisp && meta.local == true
                 pointer.begin(meta.epoch,local:meta.local == true,display:Display(id: display, name: "", w: w, h: h))
             case .cursor:
                 if let c = try? JSONDecoder().decode(CursorReport.self,from:Data(bytes)) { pointer.report(c) }
@@ -753,7 +798,7 @@ struct Snapshot {
             let old = snap.displays.first { $0.id == snap.display }
             if display != snap.display || d?.w != old?.w || d?.h != old?.h {
                 resetCapture()
-                if !sleeping { armRelay() }
+                if !sleeping { armRelay(); refit(anew: true) }
             }
             set { $0.displays = list; $0.display = display; if let d { $0.screen = CGSize(width: d.w, height: d.h) } }
         case let .no(why):
@@ -778,6 +823,7 @@ struct Snapshot {
             } else {
                 if snap.link == .direct { return directLost(alreadyRelaying: true) }
                 relayTimer?.cancel(); relayAsked = true
+                pictured = false; lastPicture = clock.now
             }
             set { $0.display = display; $0.screen = CGSize(width: w, height: h); $0.link = link }
         case let .perms(screen, input): set { $0.screenAllowed = screen; $0.inputAllowed = input }
@@ -839,7 +885,7 @@ struct Snapshot {
         let active = ok.displays.first { $0.id == ok.display } ?? ok.displays.first
         set {
             $0.can = capabilities; $0.lang = ok.lang; $0.away = nil
-            $0.quality = capabilities.contains(.point) ? .auto : self.preferredQuality
+            $0.quality = self.preferredQuality
             $0.phase = .live; $0.held = true; $0.forgotten = false; $0.pair = PairView()
             $0.stuck = false; $0.frozen = false; $0.unsaved = unsaved
             // 断线前那几条不算数了，等电脑重新给
@@ -871,6 +917,7 @@ struct Snapshot {
         if watched {
             armRelay()
             tune()
+            refit(anew: true)
         } else { eyes(false) }
         if let watching { send(.watch(watching)) }
         hooks.ready()
@@ -881,7 +928,7 @@ struct Snapshot {
         // 已经发出的旧帧仍计入网关的累计序号，不能让下一屏的确认少一张。
         jpegSeq += 1
         guard !sleeping, snap.phase == .live, snap.link == .relay else { return }
-        lastPicture = clock.now
+        lastPicture = clock.now; pictured = true
         let n = jpegSeq
         hooks.jpeg(jpeg) { [weak self, weak wire] in
             guard let self, let wire, wire === self.wire, self.snap.link == .relay, n <= self.jpegSeq else { return }
@@ -893,6 +940,7 @@ struct Snapshot {
 
     private func resetCapture() {
         pointer.begin()
+        pictured = false
         hooks.swap()
         closePeer()
         set { $0.link = nil }
@@ -952,7 +1000,7 @@ struct Snapshot {
     private func askRelay() {
         guard snap.phase == .live, !sleeping, !relayAsked, watched else { return }
         relayAsked = true
-        lastPicture = clock.now
+        lastPicture = clock.now; pictured = false
         relayTimer?.cancel()
         // 之后直连又通了，等下一帧真画面再切回去
         frameReady = false; signalled = false
@@ -969,13 +1017,15 @@ struct Snapshot {
     private func ping() {
         pingTimer?.cancel()
         guard connected, !sleeping else { return }
-        if clock.now - lastMessage > 3 * Self.pingEvery { return lost(retryAt: 0) }
-        if watched, snap.screenAllowed, !snap.macScreen.dark, !snap.macScreen.lost, snap.link == .relay || relayAsked, clock.now - lastPicture > 6600 {
-            // 静止桌面也会定期补一帧。连接在、图没有，只重开采集
+        let large = crisp && watched && preferredQuality != .smooth && (snap.link == .relay || relayAsked)
+        if clock.now - lastMessage > (large ? Self.largeQuietFor : Self.quietFor) { return lost(retryAt: 0) }
+        if watched, !(steady && pictured), snap.screenAllowed, !snap.macScreen.dark, !snap.macScreen.lost, snap.link == .relay || relayAsked, clock.now - lastPicture > (large ? Self.largeStallFor : Self.stallFor) {
+            // 连接在、图没有，只重开采集。老电脑静止时也定期补一帧
             lastPicture = clock.now
             resetCapture()
-            send(.look(display: nil, quality: snap.quality))
+            send(.look(display: nil, quality: spoken))
             armRelay()
+            refit(anew: true)
         }
         send(.ping(wall))
         pingTimer = clock.after(Self.pingEvery) { [weak self] in self?.ping() }
@@ -1016,6 +1066,7 @@ struct Snapshot {
         retryTimer = clock.after(delay) { [weak self] in self?.open() }
     }
     private func send(_ m: PhoneMsg) {
+        if case .look = m { trace("look") }
         _ = write(m.bytes)
     }
     private func write(_ bytes: [UInt8]) -> Bool {
@@ -1041,8 +1092,8 @@ struct Snapshot {
         old?.close()
     }
     private func clearTimers() {
-        for t in [relayTimer, pingTimer, retryTimer, deadline, watchTimer] { t?.cancel() }
-        relayTimer = nil; pingTimer = nil; retryTimer = nil; deadline = nil; watchTimer = nil
+        for t in [relayTimer, pingTimer, retryTimer, deadline, watchTimer, fitTimer] { t?.cancel() }
+        relayTimer = nil; pingTimer = nil; retryTimer = nil; deadline = nil; watchTimer = nil; fitTimer = nil
     }
     private func set(_ change: (inout Snapshot) -> Void) {
         change(&snap)

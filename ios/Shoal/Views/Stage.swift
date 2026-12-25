@@ -54,6 +54,9 @@ final class StageView: UIView {
                               width:28*20/24*scale,height:29*21/25*scale)
     }
     private weak var ocean: OceanView?
+    /** 整块画面在屏幕上占的物理像素变了：对齐以后的宽高，和长边。 */
+    var shown: (CGSize, Int) -> Void = { _, _ in }
+    private var told = CGSize.zero
     private var fingers: [UITouch: Int] = [:], nextId = 0
     /** 触屏模式下手指底下画个环；触控板上是水里的一圈。 */
     private let mark = CAShapeLayer()
@@ -92,16 +95,21 @@ final class StageView: UIView {
         engine.layout(stage: stage, pad: pad)
         place()
     }
+    // 先摆好再进窗口的话，摆的那一下还不知道屏幕几倍，进来以后再量一次
+    override func didMoveToWindow() { super.didMoveToWindow(); if window != nil { place() } }
     func dim(_ on: Bool) { picture.dim(on) }
     private func place() {
         // 只改变换不改尺寸：放大时视频层不用重新建几倍大的画布
-        let s = engine.surface, base = engine.base
+        let base = engine.base, scale = max(1, traitCollection.displayScale), fit = PixelRect(engine.surface, scale: scale), s = fit.rect
         CATransaction.begin(); CATransaction.setDisableActions(true)
         if picture.bounds.size != base { picture.bounds = CGRect(origin: .zero, size: base) }
         placeCursor()
         picture.center = CGPoint(x: s.midX - clip.frame.minX, y: s.midY - clip.frame.minY)
-        picture.transform = CGAffineTransform(scaleX: engine.zoom, y: engine.zoom)
+        picture.transform = CGAffineTransform(scaleX: s.width / base.width, y: s.height / base.height)
         CATransaction.commit()
+        trace("at \(Int(s.minX * scale)) \(Int(s.minY * scale)) \(Int(s.width * scale)) \(Int(s.height * scale))")
+        // 还没摆进窗口时的大小是假的
+        if window != nil, told != fit.size { told = fit.size; shown(fit.size, Clarity.span(engine.surface.size, scale: scale)) }
     }
     private func point(_ p: CGPoint?) {
         guard let p, clip.frame.contains(p) else { UIView.animate(withDuration: 0.25) { self.ring.alpha = 0 }; return }

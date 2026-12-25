@@ -1,6 +1,6 @@
 import { KEYS } from "../../../shared/remote";
 
-import type { Hello, FromCapture as HostOut, Control as InputMsg, FromPhone as PhoneMsg } from "../../../product/phone";
+import { STILL_MAX, type Hello, type FromCapture as HostOut, type Control as InputMsg, type FromPhone as PhoneMsg } from "../../../product/phone";
 
 export function parse(s: string): unknown {
   try {
@@ -170,6 +170,9 @@ export function phone(v: unknown): v is PhoneMsg {
         (v.display === undefined || id(v.display)) &&
         (v.quality === undefined || v.quality === "smooth" || v.quality === "sharp" || v.quality === "auto")
       );
+    case "fit":
+      return only(v, "t", "px", "quality") && (v.px === undefined || (Number.isInteger(v.px) && range(v.px, 320, 16384))) &&
+        (v.quality === undefined || v.quality === "smooth" || v.quality === "sharp" || v.quality === "auto");
     case "watch":
       return only(v, "t", "talk") && (v.talk === null || (str(v.talk, 256) && v.talk.length > 0));
     case "answer":
@@ -208,6 +211,9 @@ export function host(v: unknown): v is HostOut {
       );
     case "input":
       return phone(v);
+    case "pace":
+      return only(v, "t", "epoch", "edge", "gap") && serial(v.epoch) && Number.isInteger(v.edge) && range(v.edge, 320, STILL_MAX) &&
+        Number.isInteger(v.gap) && range(v.gap, 0, 1000);
     case "failed":
       return str(v.why, 1024);
     default:

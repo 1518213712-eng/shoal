@@ -5,9 +5,9 @@ import { isDemoMode } from "../demo";
 import { buzz } from "../feel";
 import { button, el, group, icon, panel, row, small, t, type Word } from "./base";
 const storage = "shoal.pocket." + (isDemoMode() ? "demo" : "phone");
-export const prefs = { font:"", lang: "", water: "", scheme: "", speed: 1, reverse: false, haptics: true };
+export const prefs = { font:"", lang: "", water: "", scheme: "", speed: 1, reverse: false, haptics: true, /** 看电脑画面的清晰度，空着是自动。 */ quality: "" };
 try {
-  const saved = window.shoalFar ? {} : JSON.parse(localStorage.getItem(storage) ?? "{}");
+  const saved = window.shoalFar ? { quality: window.shoalFar.quality } : JSON.parse(localStorage.getItem(storage) ?? "{}");
   for (const key of Object.keys(prefs) as (keyof typeof prefs)[])
     if (typeof saved[key] === typeof prefs[key])
       Object.assign(prefs, { [key]: saved[key] });

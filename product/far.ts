@@ -3,6 +3,7 @@
 import type { Water } from "../shared/waters";
 import type { Lang } from "./contract";
 import type { PowerState } from "./desk";
+import type { Quality } from "./phone";
 
 export type FarStage = "connecting" | "asking" | "live" | "away" | "lost" | "closed";
 export interface FarLook { lang: Lang; water?: Water; night: boolean }
@@ -16,6 +17,9 @@ export interface Far {
   device?: { id: string; key: string };
   /** 头一回：配对链接 # 后面那段，用一次就作废。 */
   secret?: string;
+  /** 上次在这台 Mac 上选的清晰度，连哪台都用它。窗口每次都是全新的临时存储，网页自己记不住。 */
+  quality: Quality;
+  keepQuality(quality: Quality): void;
   look: FarLook;
   onLook(fn: (look: FarLook) => void): void;
   /** 对方选了「记住」：交给外壳加密存好。网页自己不落盘。 */

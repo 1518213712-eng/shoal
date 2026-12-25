@@ -639,7 +639,7 @@ async function gateway() {
     await metrics(900, 640, 1);
     mode = "far";
     await send("Page.addScriptToEvaluateOnNewDocument", { source: `
- window.log=[];window.shoalFar={base:"${base}",secret:"${b64(psk)}",look:{lang:"en",night:true},onLook:fn=>window.change=fn,keep:(d,near)=>log.push(near==="near-test"?"keep":"missing"),keys:b=>log.push("keys:"+b),full:b=>log.push("full:"+b),nets:()=>log.push("nets"),lost:()=>log.push("lost"),stage:x=>log.push(x),wake:async()=>{log.push("wake");return {sent:1}}};
+ window.log=[];window.shoalFar={quality:"auto",keepQuality:()=>{},base:"${base}",secret:"${b64(psk)}",look:{lang:"en",night:true},onLook:fn=>window.change=fn,keep:(d,near)=>log.push(near==="near-test"?"keep":"missing"),keys:b=>log.push("keys:"+b),full:b=>log.push("full:"+b),nets:()=>log.push("nets"),lost:()=>log.push("lost"),stage:x=>log.push(x),wake:async()=>{log.push("wake");return {sent:1}}};
  Storage.prototype.setItem=Storage.prototype.removeItem=()=>log.push("write");history.replaceState=history.pushState=()=>log.push("history");
  ` });
     await send("Page.navigate", { url: base + "/?far#invalid" });

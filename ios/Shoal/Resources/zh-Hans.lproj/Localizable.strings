@@ -91,9 +91,6 @@
 "live.displays" = "屏幕";
 "live.progress" = "进度";
 "live.more" = "更多";
-"live.quality" = "画质";
-"live.sharp" = "清晰，看字用";
-"live.smooth" = "流畅，看动画用";
 "live.resetZoom" = "还原到整屏";
 "live.gestures" = "手势怎么用";
 "live.disconnect" = "断开";

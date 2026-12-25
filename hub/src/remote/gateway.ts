@@ -35,6 +35,8 @@ const headers = {
 
 export interface Peer {
   point?: boolean;
+  /** 一来一回最少多少毫秒，心跳时顺带量的。 */
+  lag?: number;
   send(msg: MacMsg): void;
   flush(msg: MacMsg): Promise<void>;
   jpeg(data: Buffer): void;
@@ -118,17 +120,21 @@ export function gateway(
     };
     hurry();
     let alive = true, heartbeat: NodeJS.Timeout | undefined;
+    let pinged = 0;
+    const ping = () => { if (ws.readyState === WebSocket.OPEN) { pinged = performance.now(); ws.ping(); } };
     const beat = (ms: number) => {
       clearInterval(heartbeat);
       heartbeat = setInterval(() => {
         if (!alive) return ws.terminate();
         alive = false;
-        if (ws.readyState === WebSocket.OPEN) ws.ping();
+        ping();
       }, ms);
     };
     beat(15000);
     ws.on("pong", () => {
       alive = true;
+      if (pinged) peer.lag = Math.min(peer.lag ?? Infinity, performance.now() - pinged);
+      pinged = 0;
     });
     const peer: Peer = {
       send(msg) {
@@ -260,6 +266,8 @@ export function gateway(
         }
         peer.point = peer.point && msg.t === "ping" && msg.point === true;
         waiting.delete(ws);
+        // 这时线路还空着，量得最准
+        ping();
         hooks.connect(peer, info, device?.id, device ? undefined : slot ?? (scan === secret ? "scan" : "held"));
       }
       if (!hooks.allowed(peer)) return;

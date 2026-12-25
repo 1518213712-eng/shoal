@@ -22,7 +22,7 @@ export async function fakeMac() {
     show(patch) { Object.assign(mac.screen, patch); mac.push({ t: "mac", ...mac.screen }); },
     /** 走中转送一张图过去。 */
     picture() { if (!mac.peer || !mac.wall) return; const [w, h, jpeg] = mac.wall; mac.send({ t: "look", display: "1", w, h, link: "relay", local: true, epoch: ++mac.epoch }); mac.ws?.send(mac.peer.seal(1, jpeg)); mac.sent = (mac.sent ?? 0) + 1; },
-    epoch: 0,
+    epoch: 0, displays: [{ id: "1", name: "MacBook Pro", w: 1440, h: 900 }],
     /** 电脑上输对了码。 */
     accept() { const w = mac.waiting; mac.waiting = undefined; mac.keys.set("", w.key); w.ws.send(JSON.stringify({ pair: 1, ok: true })); },
     drop() { mac.ws?.terminate(); },
@@ -46,6 +46,8 @@ export async function fakeMac() {
         if (!m) return ws.terminate();
         if (m.t === "ping") return mac.ws === ws && ws.send(peer.seal(0, utf8(JSON.stringify({ t: "pong", at: m.at }))));
         mac.heard.push(m.t);
+        // 测试自己接管这一句：返回真就不走下面的老样子
+        if (mac.got?.(m)) return;
         if (m.t === "bye") return ws.close();
         if (m.t === "eyes" && m.on || m.t === "relay" || m.t === "look") return mac.picture();
         if (m.t !== "call") return;
@@ -76,7 +78,7 @@ export async function fakeMac() {
       mac.ws = ws; mac.peer = peer;
       let kept;
       if (mac.keep && !m.d) { kept = { id: "dev" + mac.shakes, key: b64(new Uint8Array([...newSecret(), ...newSecret()])) }; mac.keys.set(kept.id, Buffer.from(kept.key, "base64url")); }
-      mac.send({ t: "ok", token: "t", mac: "MacBook Pro", lang: mac.lang, displays: [{ id: "1", name: "MacBook Pro", w: 1440, h: 900 }], display: "1", ice: [], can: mac.can, water: "reef", ...(kept && { keep: kept }) });
+      mac.send({ t: "ok", token: "t", mac: "MacBook Pro", lang: mac.lang, displays: mac.displays, display: "1", ice: [], can: mac.can, water: "reef", ...(kept && { keep: kept }) });
       mac.send({ t: "perms", screen: true, input: true });
       mac.send({ t: "asks", list: [] });
       mac.show({});

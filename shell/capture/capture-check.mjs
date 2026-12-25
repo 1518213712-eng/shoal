@@ -6,7 +6,7 @@ import { build } from "esbuild";
 import { CdpClient, evalIn, launchChrome } from "../../phone/test/chrome.mjs";
 
 async function test() {
-  const messages = [], sent = [], tracks = [], streams = [];
+  const messages = [], sent = [], tracks = [], streams = [], params = [];
   let socket, pick;
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   const check = (ok, reason) => { if (!ok) throw new Error(reason) };
@@ -35,8 +35,9 @@ async function test() {
   window.RTCPeerConnection = class {
     addTrack(track) {
       tracks.push(track);
-      return {getParameters:()=>({encodings:[{}]}),setParameters:async()=>{}};
+      return this.sender = {track,getParameters:()=>({encodings:[{}]}),setParameters:async p=>{params.push(structuredClone(p))},getStats:async()=>new Map()};
     }
+    getSenders() { return this.sender ? [this.sender] : [] }
     createDataChannel() { return {close() {}} }
     async createOffer() { return {} }
     async setLocalDescription() {}
@@ -130,6 +131,83 @@ async function test() {
   message({t:"relay"});
   await until(()=>looks().at(-1).epoch===7);
   check(looks().at(-1).local===false,"fallback");
+
+  // 分块的原画、只补一小块、用过 fit 的中转
+  const pack = async (epoch,W,H,id,whole,rects,moving) => {
+    const parts = await Promise.all(rects.map(async ([,,w,h,color]) => {
+      const canvas = document.createElement("canvas"); canvas.width = w; canvas.height = h;
+      const ctx = canvas.getContext("2d"); ctx.fillStyle = color; ctx.fillRect(0,0,w,h);
+      return new Uint8Array(await (await new Promise(resolve => canvas.toBlob(resolve,"image/jpeg",.94))).arrayBuffer());
+    }));
+    const head = 20+rects.length*12, size = head+parts.reduce((n,p) => n+p.length,0), bytes = new Uint8Array(size), view = new DataView(bytes.buffer);
+    view.setUint32(0,epoch); view.setUint32(4,((size-8)|0x40000000|(moving?0x80000000:0))>>>0);
+    [W,H,rects.length,whole?1:0].forEach((n,i) => view.setUint16(8+i*2,n)); view.setUint32(16,id);
+    let at = head;
+    rects.forEach((r,i) => { r.slice(0,4).forEach((n,j) => view.setUint16(20+i*12+j*2,n)); view.setUint32(28+i*12,parts[i].length); bytes.set(parts[i],at); at += parts[i].length });
+    return bytes.buffer;
+  };
+  const shown = async bytes => { const img = await createImageBitmap(new Blob([bytes])); const c = new OffscreenCanvas(img.width,img.height).getContext("2d"); c.drawImage(img,0,0); return {w:img.width,h:img.height,at:(x,y) => [...c.getImageData(x,y,1,1).data].slice(0,3).map(v => v>127?1:0).join("")} };
+  const ack = () => message({t:"ack",n:shots,lag:1});
+  let shots = 0, seenAt = sent.length;
+  const next = async want => { await until(()=>{ if (sent.length>seenAt) { shots += sent.length-seenAt; seenAt = sent.length; ack(); } return want(sent.at(-1)) }); return shown(sent.at(-1)) };
+  message({t:"start",display:"1",epoch:20,quality:"auto",ice:[],still:2560});
+  message({t:"relay"});
+  const strips = [[0,0,2560,400,"#f00"],[0,400,2560,400,"#0f0"],[0,800,2560,400,"#00f"],[0,1200,2560,400,"#fff"]];
+  socket.onmessage({data:await pack(20,2560,1600,1,true,strips)});
+  await until(()=>looks().at(-1).epoch===20);
+  check(looks().at(-1).w===2560 && looks().at(-1).local===true,"tiled look");
+  // 中转先来一张小的，再到原来的像素；四条拼在对的位置
+  const dims = async () => { const s = await next(b=>b); return s };
+  let pic = await dims();
+  for (let i = 0; i < 60 && pic.w < 2560; i++) { await sleep(50); pic = await dims() }
+  check(pic.w===2560 && pic.h===1600,"native still "+pic.w);
+  check(pic.at(10,200)==="100" && pic.at(2000,600)==="010" && pic.at(10,1000)==="001" && pic.at(2000,1500)==="111","strips");
+  // 编号对不上的不贴，对得上的只改那一块；画面没变就不再发
+  await sleep(300); await dims();
+  const calm = sent.length;
+  await sleep(500);
+  check(sent.length===calm,"static stays quiet");
+  socket.onmessage({data:await pack(20,2560,1600,9,false,[[100,100,64,64,"#000"]])});
+  await sleep(300);
+  check(sent.length===calm,"stale patch ignored");
+  socket.onmessage({data:await pack(20,2560,1600,1,false,[[100,100,64,64,"#000"]])});
+  await until(()=>sent.length>calm);
+  pic = await dims();
+  for (let i = 0; i < 60 && pic.w < 2560; i++) { await sleep(50); pic = await dims() }
+  check(pic.at(130,130)==="000" && pic.at(10,200)==="100" && pic.at(2000,600)==="010","patch in place");
+  // 换清晰度不重开：没有新的 look，也没有新的连接
+  const before2 = [looks().length,tracks.length];
+  message({t:"fit",quality:"smooth",still:1280});
+  await sleep(100);
+  check(looks().length===before2[0] && tracks.length===before2[1],"fit keeps capture");
+  check(params.at(-1).degradationPreference==="maintain-framerate","smooth params");
+  message({t:"fit",quality:"sharp",still:4096});
+  // 编码器放不下的：直连那块缩到放得下的偶数尺寸，中转照样是原来的像素
+  socket.onmessage({data:await pack(20,4096,2660,2,true,[[0,0,4096,2660,"#f00"]])});
+  await until(()=>params.at(-1).encodings[0].maxBitrate===90000000);
+  pic = await dims();
+  for (let i = 0; i < 80 && pic.w < 4096; i++) { await sleep(50); pic = await dims() }
+  check(pic.w===4096 && pic.h===2660,"relay ignores encoder limit "+pic.w);
+  // 满屏噪点的图压不小：宁可降一点，也不能超过后台和手机收得下的
+  const noise = document.createElement("canvas"); noise.width = 4096; noise.height = 2660;
+  const paint = noise.getContext("2d"), dots = paint.createImageData(4096,2660);
+  for (let i = 0; i < dots.data.length; i += 4) { dots.data[i] = Math.random()*256; dots.data[i+1] = Math.random()*256; dots.data[i+2] = Math.random()*256; dots.data[i+3] = 255 }
+  paint.putImageData(dots,0,0);
+  const heavy = new Uint8Array(await (await new Promise(resolve => noise.toBlob(resolve,"image/jpeg",.8))).arrayBuffer()), wrapped = new Uint8Array(heavy.length+8);
+  new DataView(wrapped.buffer).setUint32(0,20); wrapped.set(heavy,8);
+  const quietAt = sent.length;
+  socket.onmessage({data:wrapped.buffer});
+  await until(()=>sent.length>quietAt);
+  for (let i = 0; i < 40; i++) { await sleep(50); await dims() }
+  check(sent.every(b=>b.length<=4*1024*1024) && Math.max(...sent.slice(quietAt).map(b=>b.length))>1024*1024,"relay size limit "+sent.slice(quietAt).map(b=>b.length));
+  const settings = tracks.at(-1).getSettings();
+  check(settings.width%2===0 && settings.height%2===0 && Math.ceil(settings.width/16)*Math.ceil(settings.height/16)<=36864,"encodable "+settings.width+"x"+settings.height);
+  // 没说过 fit 的还是老码率
+  start("1",21,"auto");
+  socket.onmessage({data:await shot(21,1920,1246)});
+  await until(()=>params.at(-1).encodings[0].maxBitrate===8000000);
+  check(params.at(-1).encodings[0].maxFramerate===30,"legacy params");
+  pick = async () => make();
 
   // 选屏一直不回话：到点报失败，晚到的流停掉
   let late;

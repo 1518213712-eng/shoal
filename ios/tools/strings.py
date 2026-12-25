@@ -95,9 +95,6 @@ live.display | 切屏 | Display
 live.displays | 屏幕 | Displays
 live.progress | 进度 | Progress
 live.more | 更多 | More
-live.quality | 画质 | Quality
-live.sharp | 清晰，看字用 | Sharp, best for text
-live.smooth | 流畅，看动画用 | Smooth, best for motion
 live.resetZoom | 还原到整屏 | Fit whole screen
 live.gestures | 手势怎么用 | Gesture guide
 live.disconnect | 断开 | Disconnect

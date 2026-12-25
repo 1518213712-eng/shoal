@@ -5,6 +5,7 @@ import path from "node:path";
 import { isIPv4 } from "node:net";
 import type { Far, FarMac, FarStage } from "../../product/far";
 import { t } from "../../product/i18n";
+import type { Quality } from "../../product/phone";
 
 type Device = NonNullable<Far["device"]>;
 type Storage = Pick<Electron.SafeStorage, "isEncryptionAvailable" | "encryptString" | "decryptString">;
@@ -53,12 +54,20 @@ function netsOf(v: unknown): FarMac["nets"] {
     ? [{ name: nameOf(n.name), mac: n.mac, wired: n.wired }] : []);
 }
 
+const qualityOf = (v: unknown): Quality | undefined => v === "auto" || v === "smooth" || v === "sharp" ? v : undefined;
+
 export class FarBook {
   private file: string;
+  private view: string;
+  /** 所有 Mac 共用一个。 */
+  quality: Quality = "auto";
   private entries = new Map<string, Entry>();
 
   constructor(home: string, private storage: Storage) {
     this.file = path.join(home, "far.json");
+    // far.json 是一行一台 Mac 的列表，这个不属于哪一台，另放
+    this.view = path.join(home, "far-view.json");
+    try { this.quality = qualityOf(JSON.parse(fs.readFileSync(this.view, "utf8"))?.quality) ?? "auto"; } catch { /* 还没选过 */ }
     let rows: unknown;
     try { rows = JSON.parse(fs.readFileSync(this.file, "utf8")); } catch { return; }
     if (!Array.isArray(rows)) return;
@@ -136,16 +145,25 @@ export class FarBook {
     if (stage === "lost") { delete entry.device; delete entry.locator; delete entry.sealed; this.save(); }
     if (stage === "live") { entry.seen = Date.now(); this.save(); }
   }
+  keepQuality(value: unknown) {
+    const quality = qualityOf(value);
+    if (!quality || quality === this.quality) return;
+    this.quality = quality;
+    this.write(this.view, { quality });
+  }
   save() {
     const rows = [...this.entries.values()].map(({ id, name, base, nets, seen, sealed, bounds }) => ({ id, name, base, nets, seen, sealed, bounds }));
-    const temp = this.file + "." + randomUUID();
+    this.write(this.file, rows);
+  }
+  private write(file: string, data: unknown) {
+    const temp = file + "." + randomUUID();
     try {
-      fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
-      fs.writeFileSync(temp, JSON.stringify(rows), { mode: 0o600, flag: "wx" });
-      fs.renameSync(temp, this.file);
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(temp, JSON.stringify(data), { mode: 0o600, flag: "wx" });
+      fs.renameSync(temp, file);
     } catch {
       try { fs.unlinkSync(temp); } catch {}
-      console.warn("shell: cannot save far.json");
+      console.warn("shell: cannot save " + path.basename(file));
     }
   }
 }

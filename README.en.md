@@ -28,6 +28,7 @@ Shoal takes that part over. You give the lead a goal. It picks agents from the r
 - **All of Shoal on your phone.** Read chats, start work and answer requests from a phone browser or the iPhone app. The phone also works as a trackpad and keyboard for the Mac's screen.
 - **Pair with a QR code or six digits.** The phone shows a 6-digit code. Type it into Connect on the Mac and you're in.
 - **Dark or locked, still within reach.** Turn the display on and unlock the Mac from your phone. The Mac stays awake with its screen locked or off: always on power, and on battery while it has 20% or more.
+- **Pick your picture quality.** By default it stays smooth in motion and fills in the Mac's own pixels when it stops, so small text reads clearly when you zoom in. Or save data all the time, or keep it sharp all the time.
 - **Lose the picture, keep the connection.** If the screen feed drops, chats, approvals and file transfers carry on while it recovers. Leave Shoal on your phone and come back to the page you were on.
 - **Shelf.** Drop in files, photos or text, and any device connected to that Mac can pick them up. Items are cleared after 7 days.
 - **Clipboards that match.** Copy on one device, paste on the other. Two connected Macs stay in step all the time, and the iPhone app does while it is open. In a phone browser, use the paste box in Shelf.
@@ -92,7 +93,7 @@ You need an account that can lead: a Claude Code, Codex, Antigravity or Grok sub
 
 [Releases](https://github.com/1518213712-eng/shoal/releases/latest) has one installer for the Mac and one for the iPhone.
 
-**Mac: `Shoal-0.3.0-arm64.dmg`**
+**Mac: `Shoal-0.3.1-arm64.dmg`**
 
 1. You need an Apple silicon Mac with macOS 13 or later.
 2. Open it and drag 群游 (Shoal) into Applications.
@@ -100,11 +101,11 @@ You need an account that can lead: a Claude Code, Codex, Antigravity or Grok sub
 
 If you would rather not run an app that isn't notarized, build it yourself.
 
-**iPhone: `Shoal-0.3.0-unsigned.ipa`**
+**iPhone: `Shoal-0.3.1-unsigned.ipa`**
 
 1. You need iOS 26 or later. If the browser is enough for you, there is nothing to install.
 2. The package is unsigned and won't install as it is. Sign it with your own signing tool first.
-3. If signing fails, use `Shoal-0.3.0-no-widget-unsigned.ipa`. The only thing it leaves out is the Home Screen widget.
+3. If signing fails, use `Shoal-0.3.1-no-widget-unsigned.ipa`. The only thing it leaves out is the Home Screen widget.
 
 You can also build the app with Xcode from [ios](ios/README.md). It is not on the App Store.
 

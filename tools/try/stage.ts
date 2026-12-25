@@ -2,12 +2,15 @@
 // tsx tools/try/stage.ts [端口] [--fresh] [--en] [--long] [--dark | --locked] [--door] [--keep=目录]
 // --door：真后台加一条假隧道。手机从 http://127.0.0.1:<端口+2>/ 进来，配对码、断线、中转站都走真的那一套。
 //   /stage/door?to=cut 断一次，off 一直连不上，on 恢复。
+// --feed=程序：假助手真的出画面，3024×1964 的密排小字，发送走 native/input 那一套。程序由 native/input/tests/feeder.mjs 编出来。
+//   /stage/scene?to=still 静止，scroll 整屏滚动，tick 只有右上角一小块半秒变一次，stop 停下。采集页自己开：http://127.0.0.1:<端口+1>/capture/index.html
 // --keep：数据放在这个目录里，停下来不删；再用同一个目录起，就是同一台电脑重启了一次。用完自己删。
 // 跑着的时候换屏幕的样子：curl "http://127.0.0.1:<端口>/stage/screen?to=on"，to 是 on、dark、locked、asleep（又黑又锁）。
 // 打开 http://127.0.0.1:<端口>/?demo#key=<40 个 s>
 import { randomUUID } from "node:crypto";
 import http from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
+import { buildSync } from "esbuild";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -590,10 +593,21 @@ const LOOKS: Record<string, { dark: boolean; locked: boolean }> = { on: { dark: 
 const look = (v: { dark?: boolean; locked?: boolean }) => fs.writeFileSync(screenAt, JSON.stringify({ ...seen(), ...v }));
 const seen = () => { try { return JSON.parse(fs.readFileSync(screenAt, "utf8")) as { dark: boolean; locked: boolean }; } catch { return LOOKS.on!; } };
 look(LOOKS[process.argv.includes("--locked") ? "locked" : process.argv.includes("--dark") ? "dark" : "on"]!);
+const feed = process.argv.find(a => a.startsWith("--feed="))?.slice(7), feedAt = path.join(home, "stage-feed");
 fs.rmSync(root, { recursive: true, force: true });
 fs.mkdirSync(path.join(root, "native"), { recursive: true });
 for (const name of ["app", "phone", "shell", "package.json", "native/clip"]) fs.symlinkSync(path.join(repo, name), path.join(root, name));
+if (feed) {
+  // dist 里那份采集页打包时才更新，这里要的是眼下的源码
+  const at = path.join(root, "shell/capture");
+  fs.unlinkSync(path.join(root, "shell")); fs.mkdirSync(at, { recursive: true });
+  for (const [from, to] of [["shell", "shell"], ["shell/capture", "shell/capture"]] as const) for (const name of fs.readdirSync(path.join(repo, from))) if (!(from === "shell" ? name === "capture" : name === "dist")) fs.symlinkSync(path.join(repo, from, name), path.join(root, to, name));
+  buildSync({ entryPoints: [path.join(repo, "shell/capture/capture.ts")], outfile: path.join(at, "dist/capture.js"), bundle: true, format: "iife", platform: "browser" });
+}
 const script = (file: string, text: string) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text, { mode: 0o700 }); };
+const SCENES: Record<string, string> = { still: "still", scroll: "scroll", tick: "tick", stop: "still" };
+const scene = (v: string) => { fs.mkdirSync(feedAt, { recursive: true }); fs.writeFileSync(path.join(feedAt, "want"), v); };
+if (feed) scene("still");
 script(path.join(root, "native/power/dist/sp-power"), "#!/bin/sh\nexit 1\n");
 // 上一层的 package.json 写着 module，不隔开的话假助手里的 require 用不了，一起来就退
 fs.writeFileSync(path.join(root, "native/package.json"), "{}");
@@ -601,12 +615,18 @@ script(path.join(root, "native/input/dist/sp-input"), `#!${process.execPath}
 const fs=require("fs"), at=${JSON.stringify(screenAt)}, out=v=>process.stdout.write(JSON.stringify(v)+"\\n"), now=()=>JSON.parse(fs.readFileSync(at,"utf8")), set=v=>fs.writeFileSync(at,JSON.stringify({...now(),...v}));
 let last=""; const tell=()=>{ try { const s=JSON.stringify(now()); if(s!==last) { last=s; out({k:"mac",...JSON.parse(s)}); } } catch {} };
 tell(); setInterval(tell,200);
+const feed=${JSON.stringify(feed ?? "")}, wired=()=>{ try { const s=fs.fstatSync(3); return s.isSocket()||s.isFIFO(); } catch { return false; } }, eye=feed && wired() && require("child_process").spawn(feed,[${JSON.stringify(feedAt)},"3024","1964"],{stdio:["pipe","ignore","inherit",3]});
+if(eye) {
+  eye.on("error",()=>{}); eye.stdin.on("error",()=>{});
+  setInterval(()=>{ try { if(fs.readFileSync(${JSON.stringify(path.join(feedAt, "want"))},"utf8")==="tick") eye.stdin.write('{"k":"click"}\\n'); } catch {} },500);
+}
 require("readline").createInterface({input:process.stdin}).on("line",l=>{ const m=JSON.parse(l);
+  if(eye && ["display","stopFrames","fit","pace","click"].includes(m.k)) eye.stdin.write(l+"\\n");
   if(m.k==="status") out({k:"status",input:true,screen:true,keys:true});
   if(m.k==="light") { set({dark:false}); out({k:"lit",ok:true}); }
   if(m.k==="lock") { set({locked:true}); out({k:"locked",ok:true}); }
   if(m.k==="unlock") { const ok=m.pass==="demo"; if(ok) set({dark:false,locked:false}); out({k:"unlocked",ok,...(ok?{}:{why:"wrong"})}); }
-}).on("close",()=>process.exit(0));
+}).on("close",()=>{ if(eye) eye.kill(); process.exit(0); });
 `);
 const power = {
   run: async (bin: string, args: string[]) => {
@@ -658,13 +678,13 @@ if (door) {
   // 第 9 个参数是后台在本机听的地址
   script(path.join(home, "stage-tunnel"), `#!/bin/sh\necho "$9" > "${baseAt}"\necho "Registered tunnel connection" >&2\nexec sleep 86400\n`);
 }
-// 真隧道把 https 拆掉再送进来，后台看到的是固定地址的 Host 和 Origin，这里照样换上
+// 真隧道没起来之前也是连不上，手机自己会再试。它把 https 拆掉再送进来，后台看到的是固定地址的 Host 和 Origin，这里照样换上
 const enter = http.createServer((q, s) => {
-  if (shut) return s.destroy();
+  if (shut || !fs.existsSync(baseAt)) return s.destroy();
   const up = http.request(new URL(q.url ?? "/", fs.readFileSync(baseAt, "utf8").trim()), { method: q.method, headers: { ...q.headers, host: door } }, r => { s.writeHead(r.statusCode ?? 502, r.headers); r.pipe(s); });
   up.on("error", () => s.destroy()); q.pipe(up);
 }).on("upgrade", (q, sock: Duplex) => {
-  if (shut) return sock.destroy();
+  if (shut || !fs.existsSync(baseAt)) return sock.destroy();
   const up = http.request(new URL(q.url ?? "/", fs.readFileSync(baseAt, "utf8").trim()), { headers: { ...q.headers, host: door, origin: "https://" + door } }).end();
   up.on("error", () => sock.destroy()).on("response", () => sock.destroy()).on("upgrade", (r, back, head) => {
     for (const x of [sock, back]) { through.add(x); x.on("error", () => {}).on("close", () => { through.delete(x); sock.destroy(); back.destroy(); }); }
@@ -968,6 +988,12 @@ const front = http.createServer((q, s) => {
       if (!Object.hasOwn(LOOKS, to)) return json(s, { error: "on, dark, locked, asleep" }, 400);
       look(LOOKS[to]!);
       return json(s, LOOKS[to]);
+    }
+    if (feed && name.startsWith("/stage/scene")) {
+      const to = new URL(name, "http://x").searchParams.get("to") ?? "";
+      if (!Object.hasOwn(SCENES, to)) return json(s, { error: Object.keys(SCENES).join(", ") }, 400);
+      scene(SCENES[to]!);
+      return json(s, { to });
     }
     if (door && name.startsWith("/stage/door")) {
       const to = new URL(name, "http://x").searchParams.get("to");

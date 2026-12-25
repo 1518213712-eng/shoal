@@ -1,6 +1,6 @@
 # 字符三维海洋
 
-从 `site/src/ocean/index.ts` 导入 `createOcean`、`Frame`、`Fish` 和 `Vec`。网页只需要一个未创建过其他绘图上下文的 canvas。没有 WebGL2 时工厂返回 `null`，可用同目录的 `ocean.webp` 或 `small.webp` 代替。
+从 `site/src/ocean/index.ts` 导入 `createOcean`、`Frame`、`Fish` 和 `Vec`。网页只需要一个未创建过其他绘图上下文的 canvas。没有 WebGL2 时工厂返回 `null`。
 
 ## 示例一 · 画单条鱼
 
@@ -103,4 +103,4 @@ node site/tools/ocean/frames.mjs site/tools/ocean/showcase.mjs --width 1080 --he
 node site/tools/ocean/frames.mjs site/tools/ocean/showcase.mjs --width 1920 --height 1080 --fps 30 --start 0 --end 29 --cell 9 --ffmpeg dist/look/demo.mp4
 ```
 
-可用 CHROME_PATH 指定 Chrome。只运行可信的本机场景。工具用临时用户目录和随机调试端口，结束时清理。运行 `node site/build.mjs` 后，`node site/tools/ocean/look.mjs` 会在 dist/look 生成验收图、分享图及静帧，并检查重复渲染和 30 帧静止鱼的像素差。更新网站素材时将 og.png、ocean.webp 和 small.webp 复制到本目录再构建。
+可用 CHROME_PATH 指定 Chrome。只运行可信的本机场景。工具用临时用户目录和随机调试端口，结束时清理。运行 `node site/build.mjs` 后，`node site/tools/ocean/look.mjs` 会在 dist/look 生成验收图、分享图及静帧，并检查重复渲染和 30 帧静止鱼的像素差。

@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { get, Server } from "node:http";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +10,7 @@ import { FRAME, type MacMsg, type PhoneDetail } from "../../../shared/remote";
 import { b64, Channel, ephemeral, newSecret, openHello, sealHello, text, unb64, utf8 } from "../../../shared/secure";
 import type { FromPhone as PhoneMsg, ToPhone } from "../../../product/phone";
 import { Remote } from "./remote";
-import { input, phone as phoneMsg } from "./validate";
+import { host, input, phone as phoneMsg } from "./validate";
 
 vi.mock("node:os", async (load) => ({
   ...(await load<typeof import("node:os")>()),
@@ -1058,4 +1058,64 @@ it("媒体键、点按修饰键和画面开关都按白名单校验", () => {
     expect(input({ ...e, mods: ["alt", "shift", "cmd", "ctrl"] })).toBe(true);
     for (const mods of [false, ["cmd", "cmd"], ["bad"], "alt"]) expect(input({ ...e, mods })).toBe(false);
   }
+});
+
+it("助手的画面：分块送来的原画拼得回来；采集窗口堵着时整图不丢，补丁只留最新一块", async () => {
+  const capture = new WebSocket(null as unknown as string, undefined, {}), got: Buffer[] = [], done: (() => void)[] = [];
+  let full = 0, epoch = 0;
+  Object.defineProperty(capture, "readyState", { value: WebSocket.OPEN });
+  Object.defineProperty(capture, "bufferedAmount", { get: () => full });
+  capture.send = ((data: unknown, fn?: () => void) => {
+    if (Buffer.isBuffer(data)) { got.push(Buffer.from(data)); if (fn) done.push(fn); return; }
+    const msg = JSON.parse(String(data));
+    if (msg.t === "start") epoch = msg.epoch;
+  }) as never;
+  // 编的画面从 frame 这个文件里来，大小任意，写进管道时会被切成几十块
+  writeFileSync(join(dir, "helper"), `#!${process.execPath}
+const fs=require("fs");
+fs.appendFileSync(${JSON.stringify(dir)}+"/started","x");
+setInterval(()=>{ try { const b=fs.readFileSync(${JSON.stringify(dir)}+"/frame"); fs.unlinkSync(${JSON.stringify(dir)}+"/frame"); for(let i=0;i<b.length;) { try { i+=fs.writeSync(3,b,i); } catch(e) { if(e.code!=="EAGAIN") throw e; } } } catch(e) { if(e.code!=="ENOENT") throw e; } },5);
+process.stdin.resume().on("end",()=>process.exit());
+`, { mode: 0o700 });
+  remote.attachHost(capture);
+  capture.emit("message", Buffer.from(JSON.stringify({ t: "ready", displays: [{ id: "1", name: "x", w: 100, h: 100 }] })), false);
+  const p = await connect(undefined, true, undefined, true);
+  await p.wait("wait");
+  remote.decide(true);
+  await vi.waitFor(() => expect(epoch).toBeGreaterThan(0));
+  const frame = (size: number, fill: number, kind: "whole" | "patch" | "jpeg" | "moving") => {
+    const b = Buffer.alloc(size + 8, fill);
+    b.writeUInt32BE(epoch); b.writeUInt32BE((size | (kind === "moving" ? 0x80000000 : kind === "jpeg" ? 0 : 0x40000000)) >>> 0, 4);
+    if (kind === "whole" || kind === "patch") b.writeUInt16BE(kind === "whole" ? 1 : 0, 14);
+    return b;
+  };
+  const send = (...list: Buffer[]) => { writeFileSync(join(dir, "part"), Buffer.concat(list)); renameSync(join(dir, "part"), join(dir, "frame")); };
+  const big = [frame(3_500_000, 1, "whole"), frame(900, 2, "patch"), frame(600_000, 3, "moving"), frame(12, 4, "jpeg")];
+  send(...big);
+  await vi.waitFor(() => expect(got).toHaveLength(4), { timeout: 5000 });
+  expect(got.every((b, i) => b.equals(big[i]!))).toBe(true);
+
+  got.length = done.length = 0;
+  full = 2 << 20;
+  const last = frame(2_000_000, 6, "whole"), patch = frame(800, 8, "patch");
+  send(frame(500, 5, "moving"), last, frame(700, 7, "patch"), patch);
+  await vi.waitFor(() => expect((remote as unknown as { kept: Buffer[] }).kept.at(-1)?.equals(patch)).toBe(true), { timeout: 5000 });
+  expect(got).toHaveLength(0);
+  full = 0;
+  (remote as unknown as { pour(): void }).pour();
+  expect(got.map(b => b[20])).toEqual([6, 8]);
+  // 换了一轮，上一轮堵着的不再送
+  full = 2 << 20; got.length = 0;
+  send(frame(600, 9, "whole"));
+  await vi.waitFor(() => expect((remote as unknown as { kept: Buffer[] }).kept).toHaveLength(1));
+  deliver({ t: "look", display: "1" });
+  expect((remote as unknown as { kept: Buffer[] }).kept).toHaveLength(0);
+});
+
+it("fit 和采集窗口的 pace 只收认得的写法", () => {
+  for (const good of [{}, { px: 320 }, { px: 16384 }, { quality: "smooth" }, { px: 2000, quality: "auto" }]) expect(phoneMsg({ t: "fit", ...good })).toBe(true);
+  for (const bad of [{ px: 319 }, { px: 16385 }, { px: 640.5 }, { px: NaN }, { px: "640" }, { px: null }, { quality: "" }, { quality: null }, { display: "1" }, { px: 640, still: 640 }]) expect(phoneMsg({ t: "fit", ...bad })).toBe(false);
+  const pace = { t: "pace", epoch: 3, edge: 1600, gap: 0 };
+  expect(host(pace)).toBe(true);
+  for (const bad of [{ edge: 5000 }, { edge: 100 }, { edge: 1280.5 }, { epoch: 0 }, { gap: -1 }, { gap: 5000 }, { gap: undefined }, { more: 1 }]) expect(host({ ...pace, ...bad })).toBe(false);
 });

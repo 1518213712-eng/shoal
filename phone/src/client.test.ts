@@ -149,3 +149,36 @@ it("编号逐次递增，乱序按编号返回，超时与断线清空等待", a
  expect(vi.getTimerCount()).toBe(0)
  }finally{vi.useRealTimers()}
 });
+
+it("画面一直没变不催电脑重开；头一张等不来才催；断了 15 秒重连，流畅和老电脑还是 9 秒", () => {
+  vi.useFakeTimers();
+  try {
+    vi.stubGlobal("localStorage", storage()); vi.stubGlobal("sessionStorage", storage());
+    vi.stubGlobal("location", { hash: "", pathname: "/", search: "" });
+    vi.stubGlobal("document", { addEventListener: vi.fn(), hidden: false });
+    vi.stubGlobal("window", { addEventListener: vi.fn(), setTimeout, clearTimeout, setInterval, clearInterval });
+    vi.stubGlobal("WebSocket", { OPEN: 1 });
+    const run = (can: string[], quality: string, pictures: number, heard: number, secs: number) => {
+      const client = new RemoteClient({ onState: () => {}, onStream: () => {}, onJpeg: () => {} }), sent: { t: string }[] = [];
+      let cut = 0;
+      const inner = client as unknown as { startPing(): void; requestRelay(): void; clearAllTimers(): void; lastMessage: number; lastPicture: number; awaiting: boolean };
+      Object.assign(client, { snap: { ...client.snapshot(), phase: "live", can, quality, link: "relay" }, ws: { readyState: 1 }, handshaked: true, sendJson: (m: { t: string }) => sent.push(m), retryConnection: () => { cut ||= Date.now(); inner.clearAllTimers(); } });
+      const from = Date.now();
+      inner.startPing(); inner.requestRelay();
+      for (let s = 1; s <= secs && !cut; s++) {
+        if (s <= heard) inner.lastMessage = Date.now();
+        if (s <= pictures) { inner.lastPicture = Date.now(); inner.awaiting = false; }
+        vi.advanceTimersByTime(1000);
+      }
+      inner.clearAllTimers();
+      return { looks: sent.filter(m => m.t === "look").length, cut: cut && (cut - from) / 1000 };
+    };
+    const now = ["desk", "point", "crisp"], old = ["desk", "point"];
+    expect(run(now, "auto", 1, 60, 30)).toEqual({ looks: 0, cut: 0 });
+    expect(run(now, "auto", 0, 60, 10).looks).toBe(1);
+    expect(run(old, "auto", 1, 60, 10).looks).toBe(1);
+    expect(run(now, "auto", 1, 0, 60).cut).toBe(18);
+    expect(run(now, "smooth", 1, 0, 60).cut).toBe(12);
+    expect(run(old, "auto", 1, 0, 60).cut).toBe(12);
+  } finally { vi.useRealTimers(); }
+});

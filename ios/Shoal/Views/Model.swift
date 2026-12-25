@@ -22,7 +22,8 @@ import SwiftUI
     var appearance = box.string(forKey: "appearance") ?? "" { didSet { Self.box.set(appearance, forKey: "appearance") } }
     var lock = box.bool(forKey: "lock") { didSet { Self.box.set(lock, forKey: "lock") } }
     var haptics = box.object(forKey: "haptics") as? Bool ?? true { didSet { Self.box.set(haptics, forKey: "haptics") } }
-    var quality = Quality(rawValue: box.string(forKey: "quality") ?? "") ?? .sharp { didSet { Self.box.set(quality.rawValue, forKey: "quality") } }
+    /** 看电脑画面的清晰度。跟着手机走，连哪台都一样。 */
+    var quality = Clarity.saved(box) { didSet { Clarity.save(quality, Self.box) } }
     var tallMode = ControlMode(rawValue: box.string(forKey: "mode.tall") ?? "") ?? .trackpad { didSet { Self.box.set(tallMode.rawValue, forKey: "mode.tall") } }
     var wideMode = ControlMode(rawValue: box.string(forKey: "mode.wide") ?? "") ?? .direct { didSet { Self.box.set(wideMode.rawValue, forKey: "mode.wide") } }
     /** 手势说明看过几次就不再占地方。 */
@@ -119,7 +120,13 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
         gate = AskGate(clock: clock)
         field = KeyField(model: keys, clock: clock)
         stage = StageView(engine: engine, picture: picture.view, keys: field, ocean: ocean)
-        client = RemoteClient(vault: vault, clock: clock, dial: { SocketWire(origin: $0) }, makePeer: { DirectPeer($0) })
+        client = RemoteClient(vault: vault, clock: clock, dial: { SocketWire(origin: $0) }, makePeer: { servers in
+            #if DEBUG && targetEnvironment(simulator)
+            // 联调时两头在同一台电脑上，不去外面问地址
+            if Trace.shared != nil { return DirectPeer([]) }
+            #endif
+            return DirectPeer(servers)
+        })
         notice = Notice(box: Settings.box)
         unlocking = Unlock(client.desk, vault.passes)
         clip = ClipSync(client.desk, client.shelf, box: Settings.box)
@@ -174,6 +181,7 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
             stamps[snap.origin] = stamp
             vault.update(snap.origin) { $0.clip = stamp }
         }
+        stage.shown = { [weak self] px, long in self?.picture.shown(px); self?.client.shown(long) }
         picture.relayDisplayed = { [weak self] in self?.client.relayDisplayed() }
         picture.sized = { [weak self] size in
             guard let self, self.snap.screen == .zero else { return }

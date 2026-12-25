@@ -43,6 +43,10 @@ const modified = dry([display,{...click,mods:["cmd","shift"]},
 assert.deepEqual(modified.filter(e=>e.event!=="move").map(e=>e.flags),
   [0x120000,0x120000,0x80000,0x80000,0x80000,0x40000,0,0]);
 console.log("media and mouse flags OK");
+// 换清晰度不是重开：按着的键不松，序号接着用；上一轮的不认
+assert.deepEqual(dry([display,{...click,k:"down"},{k:"fit",epoch:8,quality:"auto",still:3200},{k:"pace",epoch:8,edge:1600,gap:84},{k:"fit",epoch:7,quality:"auto",still:1280},where,{...click,k:"up",seq:2}])
+  .map(e => e.event ?? [e.k,e.still,e.edge,e.gap,e.seq].join()),["move","down","frames,3200,0,0,","frames,0,1600,84,","at,,,,1","drag","up"]);
+console.log("dry: fit and pace keep input state OK");
 
 const key = (code, down = true, again) => ({k:"raw", code, down, again});
 const release = {k:"release"}, status = {k:"status"};

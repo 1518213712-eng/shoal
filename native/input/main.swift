@@ -170,6 +170,7 @@ func handle(_ msg: Message) {
         print("{\"k\":\"at\",\"x\":\(at.x),\"y\":\(at.y)\(extra)}")
         fflush(stdout)
     case "stopFrames": stopFrames()
+    case "fit", "pace": adjustFrames(msg)
     case "wake": wake()
     case "light": light()
     // 正常的一句在读进来时就拿走了（secret(in:)）。走到这儿的写法不对，也要回话，不能让后台干等。
@@ -184,7 +185,7 @@ func handle(_ msg: Message) {
             simulated = CGRect(x:r[0], y:r[1], width:r[2], height:r[3])
             simulatedHz = msg["hz"] as? Double ?? 60
         }
-        startFrames(msg["quality"] as? String ?? "sharp")
+        startFrames(msg["quality"] as? String ?? "sharp", msg["still"] as? Int ?? 1920)
     default:
         guard !bounds().isEmpty, !unlocking else { return }
         // 和真鼠标一样，黑着时的这一下只点亮，不算点击也不算打字。抬起不叫醒：按着时屏幕黑了，仍要松开。

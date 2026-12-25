@@ -1,11 +1,20 @@
 import SwiftUI
 
 struct Option {
+  /** 图标空着就不占地方，字从最左边起。 */
   let name: String, icon: String, value: String, current: Bool, run: () -> Void
   var children: [Option] = []
   var face: String?
+  /** 名字底下的一行小字。 */
+  var note = ""
+  /** 只是一句话，不能点。画的时候现取，菜单开着也会跟着变；空的就不占地方。 */
+  var live: (() -> String)?
+  init(live: @escaping () -> String) {
+    self.init("", "")
+    self.live = live
+  }
   init(
-    _ name: String, _ icon: String, _ value: String = "", current: Bool = false,
+    _ name: String, _ icon: String, _ value: String = "", note: String = "", current: Bool = false,
     face: String? = nil, children: [Option] = [],
     run: @escaping () -> Void = {}
   ) {
@@ -16,6 +25,7 @@ struct Option {
     self.run = run
     self.face = face
     self.children = children
+    self.note = note
   }
 }
 @Observable final class Board {
@@ -63,7 +73,7 @@ struct Option {
     }
   }
   @MainActor func choose(_ i: Int) {
-    guard active, options.indices.contains(i) else { return }
+    guard active, options.indices.contains(i), options[i].live == nil else { return }
     if !options[i].children.isEmpty {
       #if DEBUG && targetEnvironment(simulator)
         FrameProbe.shared.begin("submenu")
@@ -183,17 +193,26 @@ struct BoardView: View {
       }
       ForEach(Array(board.options.enumerated()), id: \.offset) { i, row in
         if !row.children.isEmpty { Rule() }
+        if let live = row.live {
+          let words = live()
+          if !words.isEmpty {
+            Text(words).font(.footnote).foregroundStyle(look.soft).monospacedDigit()
+              .padding(.horizontal, 12).padding(.vertical, 6)
+              .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).accessibilityIdentifier("live")
+          }
+        } else {
         Button {
           board.choose(i)
         } label: {
           HStack(spacing: 12) {
             if let face = row.face {
               FaceIcon(face: face, size: 18)
-            } else {
+            } else if !row.icon.isEmpty {
               DeskIcon(row.icon).frame(width: 22)
             }
             VStack(alignment: .leading) {
               Text(row.name)
+              if !row.note.isEmpty { Text(row.note).font(.footnote).foregroundStyle(look.soft).multilineTextAlignment(.leading) }
               if size.isAccessibilitySize && !row.value.isEmpty {
                 Text(row.value).font(.footnote).foregroundStyle(look.soft)
               }
@@ -217,6 +236,7 @@ struct BoardView: View {
           $0.frame(in: .global)
         } action: {
           board.frames[i] = $0
+        }
         }
       }
     }.animation(.easeOut(duration: 0.16), value: board.picked)

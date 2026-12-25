@@ -1,5 +1,5 @@
 import Foundation
-enum Capability: String, Codable, CaseIterable { case desk, files, point, power, wake, keys, unlock, notify, tray }
+enum Capability: String, Codable, CaseIterable { case desk, files, point, power, wake, keys, unlock, notify, tray, crisp }
 
 enum DeskLanguage: String, Codable { case zh, en }
 enum Permission: String, Codable { case ask, edits, plan, bypass }

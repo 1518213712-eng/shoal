@@ -161,20 +161,50 @@ export class Remote {
 
 ### 采集窗口
 
-- `start` → 拿画面流 → 建 `RTCPeerConnection`，加视频轨和数据通道 `input`（`ordered: true`）→ 发 offer。画面内容提示 `contentHint = "detail"`（sharp）或 `"motion"`（smooth）；sharp 长边最多 1920、8 Mbps、30 帧，smooth 长边最多 1280、4 Mbps、60 帧；优先 H264。手机那头不攒帧（`jitterBufferTarget = 0`）。
-- `relay` → 用画布截 JPEG：长边最多 1600（sharp）/ 1100（smooth），质量 0.6，最多每秒 12 张；画面没变就不发（缩到 64×36 比一下）；按累计确认号释放帧，路上最多 2 张。静止时保持序号单调，恢复后不重置已确认的进度，单帧解码超时会丢弃迟到回调。已经切到中转后如果直连又通了，切回直连，停掉截图。
+- `start` → 拿画面流 → 建 `RTCPeerConnection`，加视频轨和数据通道 `input`（`ordered: true`）→ 发 offer。画面内容提示 `contentHint = "detail"`（sharp）或 `"motion"`（smooth）；没用过 `fit` 的老客户端：sharp 长边最多 1920、8 Mbps、30 帧，smooth 长边最多 1280、4 Mbps、60 帧；用过的见「一直传到原来的像素」。优先 H264，宽高一律是偶数。手机那头不攒帧（`jitterBufferTarget = 0`）。
+- `relay` → 用画布截 JPEG。老客户端：长边最多 1600（sharp）/ 1100（smooth），质量 0.6，最多每秒 12 张；画面没变就不发（缩到 64×36 比一下）；按累计确认号释放帧，路上最多 2 张。静止时保持序号单调，恢复后不重置已确认的进度，单帧解码超时会丢弃迟到回调。已经切到中转后如果直连又通了，切回直连，停掉截图。
 - `stop` 或断开 → 停掉所有轨道，屏幕录制的指示灯要灭。
 
 ### 新版指针和自动画质
 
 扩展类型在 `product/phone.ts`，基础协议仍见 `shared/remote.ts`。电脑在加密 Hello 和 `ok.can` 里都带 `point`。网页只在 Hello 声明支持时才给首个加密 ping 加 `point:true`，电脑据此在开始录屏前选路。旧网页、iOS 和老电脑沿用原来的画面和输入。
 
-- [Electron 45.6.1](https://releases.electronjs.org/release/v45.6.1) 的 Chromium 156.0.8078.129 在隐藏窗口的实际探测中没有公布 `cursor` 约束。不可依赖传入 `cursor:never` 去掉视频里的指针。新助手先检查现有录屏授权，再用 [ScreenCaptureKit 的 showsCursor](https://developer.apple.com/documentation/screencapturekit/scstreamconfiguration/showscursor) 设为 false。仅在已允许的活跃连接中，助手通过独立 fd 3 向本机网关写入轮次和长度（各 uint32 大端）及 JPEG，网关转给本机采集窗，由 canvas 供 WebRTC 和中转共用。换屏和断开时旧轮次立即失效。此路径增加本机编解码开销，需真机评估。
+- [Electron 45.6.1](https://releases.electronjs.org/release/v45.6.1) 的 Chromium 156.0.8078.129 在隐藏窗口的实际探测中没有公布 `cursor` 约束。不可依赖传入 `cursor:never` 去掉视频里的指针。新助手先检查现有录屏授权，再用 [ScreenCaptureKit 的 showsCursor](https://developer.apple.com/documentation/screencapturekit/scstreamconfiguration/showscursor) 设为 false。仅在已允许的活跃连接中，助手通过独立 fd 3 向本机网关写入轮次和长度（各 uint32 大端）及画面，网关转给本机采集窗，由 canvas 供 WebRTC 和中转共用。换屏和断开时旧轮次立即失效。此路径增加本机编解码开销，需真机评估。
 - 1.6 秒没有无光标首帧则退回 Electron 视频。采集窗只在拿到无光标源后报告 `look.local:true`。手机只在这时叠画光标。中途失去录屏就当画面断了，不收带坐标的输入，等重试出新的一轮。
 - 手机按 `look.epoch` 重新开始计数。坐标是当前屏幕的比例，逻辑点与图像像素可不同。网关和助手均拒绝旧轮次、旧序号。移动 `point` 和拖动 `drag` 是绝对位置，走 `motion`（无序，重传 0 次）。其他消息走有序的 `input`。移动携带最近可靠定位的序号 `after`，先到时只留最新一条，避免拖动抢在按下前。抬手用可靠 `settle` 或 `up` 补齐最后位置。点按自带位置，先定位再按键。中转同样校验，底层 WebSocket 仍受 TCP 重传阻塞。
 - 助手约每 33 ms 回报真实位置、处理序号和系统光标形状。系统自定义形状不能识别时用箭头。小于画面比例 2.5% 的位置差分 5 帧校正，较大偏差直接对齐。有更新的本地输入时仅更新形状。触屏点击默认请求 AX 吸附，`pointer.snap = false` 可关。只考虑 8 逻辑点内的可按元素，第二名须远于最近距离的 1.6 倍再加 2 点。查询在后台进行，主线程最多等 23 ms，忙或超时按原位置点。
 - 滚动用 `begin/change/end/cancel`，速度为每秒所占屏幕宽高。macOS 14 起优先用所选 NSScreen 的 display link，旧系统或打印测试用定时器。再次触碰和释放会结束惯性。
-- 新网页默认 `auto`。原生流连续变化时降至长边 1280，静止 110 ms 后从保留的原始帧补长边 1920 的图，触发重新编码并绕过中转静态帧去重。手动 `client.setQuality("smooth")` 和 `client.setQuality("sharp")` 强制对应档，传 `"auto"` 恢复。300 ms 是目标，网络拥塞和解码阻塞仍可能延迟显示。
+- 新网页默认 `auto`。画面连续变化时降至长边 1280，静止 110 ms 后从保留的原始帧补一张大图：没用过 `fit` 的长边 1920，用过的见下一节。手动 `client.setQuality("smooth")` 和 `client.setQuality("sharp")` 强制对应档，传 `"auto"` 恢复。300 ms 是目标，网络拥塞和解码阻塞仍可能延迟显示。
+
+### 一直传到原来的像素（`crisp`、`fit`）
+
+`ok.can` 里有 `crisp`（条件和 `point` 相同）时，手机可以发 `{t:"fit", px?, quality?}`。`px` 是 320 到 16384 的整数，写错或多带字段整句丢掉。不重开采集：没有新的 `look`，epoch、坐标、正按着的键都不变。
+
+- **要多大**由后台算（`remote.ts` 的 `need`）：auto 是 `px × 1.25` 向上取到 64 的倍数，1280 到 4096 之间；sharp 是 4096；smooth 是 1280。没收到过 `px` 是 1920。屏幕自己没那么大就按屏幕的。
+- **各归各的**：每块屏记自己的 `px`，还没说过的先用这次连接最近说过的。换了屏、比例不同的手机要再发一次。停着没看、退后台时照样记，回来带上。连接断了、换一台来接手就清掉，新连接要重新发。
+- **老客户端**没发过 `fit`，尺寸、码率、帧率和从前一样。
+- 内部消息：`start` 里的 `still` 和 `{t:"fit"}` 告诉采集窗口，`display`、`fit` 告诉助手，`{t:"pace"}` 是采集窗口告诉助手动的时候抓多大、隔多久一张。类型都在 `product/phone.ts`。
+
+**助手**（`native/input/Frames.swift`）一直按屏幕原生像素抓，发之前用系统的硬件缩放。静止的大图切成四条，浏览器几个线程一起解；之后画面只有一小块变了，就只发那一块。补丁始终盖住这张原画以来变过的所有地方，中间丢一块不要紧。长度字段的最高位是「动着的时候发的」，次高位是「分块」，格式见 `pack`。网关堵住时整图不丢，补丁只留最新一块。
+
+**直连**
+
+- 画布跟着来的图换尺寸，编码尺寸随之变，不靠 `scaleResolutionDownBy`。画好一张就用 MediaStreamTrackGenerator 送一张；没有这个接口才退回 `captureStream`，那样偶尔会掉到每秒四十几帧。
+- Chromium 的带宽估计从 0.3 Mbps 慢慢爬，所以在本机给应答补上 `x-google-start-bitrate=4000` 和 `x-google-max-bitrate=90000`，对方收到的 SDP 不变。码率上限静止时每像素 15 bit（12 到 90 Mbps），动时 5 bit（至少 8 Mbps），刚动起来的 1.5 秒放宽到 25 Mbps：一下从 90 掉到 8，编码器会丢掉近一半的帧。流畅档一直压在 5 Mbps。真发多少由带宽估计定。
+- 动起来从 1280 走，每 250 ms 看一次带宽、编码和解码耗时，连着两次有余量才升到 1600、1920，吃紧马上退，10 秒内不再试，之后每次加倍。
+- 停下来的那张隔 16 ms、再每 50 ms 重复送，最多 6 次，平均 QP 到 18 就停。之后每 2 秒再送一次同一张（约 5 KB）：手机 3 秒收不到新的一帧就来要整张，下一次点击得等那张一兆多的走完，实测 130 到 150 ms，送着就是 31 ms。实测第一张整屏约 40 dB，重复之后约 42 dB。第一次紧跟着送，是因为编码器会攥着一帧等下一帧。
+- 实测 VideoToolbox 的 H.264 一张最多 36864 个 16×16 宏块：4096×2304、2304×4096、3792×2462 都行，4096×2660 一帧都出不来。所以超过的只在直连里缩到放得下。宽高有一个是奇数，Chrome 会悄悄改用 OpenH264，每秒两三帧。
+
+**中转**
+
+- 按每张图从发出到确认的时间算吞吐，扣掉心跳量到的最短往返。动时从 820、1100、1280、1600、1920 里选，一张要在下一张来之前走完；助手跟着降到每秒十来张。
+- 停下来：原画 900 ms 内走得完就直接补（质量 0.85）。走不完先发一张小的，画面停稳 0.4 秒后补一张半秒以内的，再停到 2.5 秒补一张 0.75 秒以内的，尺寸按吞吐算。编码时画面又变了，这张就不发。已经交给网络的收不回来，所以慢网不发整张原画。
+- 画面没变就不发，不再每 1.8 秒重发。
+- 一张最多 4 MB。各跳的上限：fd 3 单帧 16 MB（助手压在 15 MB 内），网关到采集窗口无限制、积压过 1 MB 就等，采集窗口到网关 8 MB、其中图片只收 4 MB，网关到手机无限制，App 收 8 MB 和 2516 万像素，网页没有限制。
+
+- 外壳带着 `force-fieldtrials` 里的 `WebRTC-ForceSendPlayoutDelay`（`shell/src/main.ts`），让对方收到一帧就放。不带它，停下来补的大图会把对方的抖动缓冲撑大，点击的中位数从 30 ms 变成 44 到 115 ms。
+
+量法：`nice -n 10 node --import tsx tools/try/crisp.mjs`，约一分钟，可以只跑 `direct`、`relay`、`20m`、`5m`，加 `--plain` 是不带上面那个开关。和真后台、真网页连起来走一遍用 `node tools/try/meet.mjs crisp:direct crisp:relay`。它用编的画面，不录屏。不能据此推断真实 Wi‑Fi 和真机解码。`node native/input/tests/frames.mjs` 查助手的发送规则，`SHARK_HOME=<临时目录> node shell/capture/capture-check.mjs` 查采集窗口。
 
 `StageController` 已自动调用 `pointer.layer.attach(surface)`。新页面从 `phone/src/pointer.ts` 导入 `pointer`，将同一个 layer 再次 attach 到随视频一起变换的容器即可换挂。手动画时用 `layer.show({x,y}, "arrow" | "text" | "hand")`，隐藏用 `layer.hide()`，销毁用 `layer.detach()`。容器须有定位上下文，图层不拦截事件，不需要改 DOM 模板或 CSS。
 

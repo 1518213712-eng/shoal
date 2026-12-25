@@ -108,9 +108,10 @@ try {
   if (a.renderer) assert.ok(b.renderer - a.renderer < 40, "网页进程不该跟着帧数长");
 
   pics.splice(0, 9, Buffer.from(await jpeg(3840, 2400, 1), "base64")); await feed(1);
-  const size = await js(`(() => { const c = document.getElementById("relay-canvas"); return [c.width, c.height, Math.max(screen.width, screen.height) * devicePixelRatio]; })()`);
-  console.log("4K 的画面进来，画布是", size.slice(0, 2).join("×"), "，屏幕长边", size[2]);
-  assert.ok(Math.max(size[0], size[1]) <= size[2], "画布不超过屏幕真实像素");
+  const size = await js(`(() => { const c = document.getElementById("relay-canvas"); const f = document.getElementById("fine-canvas"); return [c.width, c.height, f.hidden ? 0 : f.width, screen.width * devicePixelRatio]; })()`);
+  console.log("4K 的画面进来，画布是", size.slice(0, 2).join("×"), "，盖在上面缩好的那张宽", size[2]);
+  assert.deepEqual(size.slice(0, 2), [3840, 2400], "放大以后要看得见原图的每个点");
+  assert.equal(size[2], size[3], "缩好的那张正好一个点对一个物理像素");
   // 旧 Safari 可能有这个方法却不接受当前图片，确认回退路径也画出不同尺寸且释放地址。
   await js(`window.createImageBitmap = () => Promise.reject(new Error("unsupported"))`);
   pics.fill(Buffer.from(await jpeg(420, 260, 2), "base64"));

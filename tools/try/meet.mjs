@@ -1,5 +1,6 @@
 // 真后台、真桌面界面、真手机网页一起跑一遍。两个无头标签页，全靠界面上的点按；只有断线和换屏幕用演示后台的开关。
-// nice -n 10 node tools/try/meet.mjs [pair cut screen tray leave restart] ；SHOTS=目录 没过时、过了都存图
+// nice -n 10 node tools/try/meet.mjs [pair cut screen crisp tray leave restart] ；SHOTS=目录 没过时、过了都存图
+// crisp 是清晰度：真采集页、真的发送规则，画面是编的，直连（crisp:direct）和强制中转（crisp:relay）各算一段。先 node phone/build.mjs。
 import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -7,9 +8,11 @@ import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:f
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { CdpClient, evalIn, launchChrome, sleep, waitFor } from "../../phone/test/chrome.mjs";
+import { CdpClient, dispatchTouch, evalIn, launchChrome, sleep, waitFor } from "../../phone/test/chrome.mjs";
+import { feeder } from "../../native/input/tests/feeder.mjs";
 
-const repo = path.resolve(import.meta.dirname, "../.."), all = ["pair", "cut", "screen", "tray", "leave", "restart"], parts = process.argv.slice(2).filter((x) => all.includes(x));
+const repo = path.resolve(import.meta.dirname, "../.."), all = ["pair", "cut", "screen", "crisp:direct", "crisp:relay", "tray", "leave", "restart"], parts = process.argv.slice(2).flatMap((x) => all.filter((y) => y === x || y.startsWith(x + ":")));
+const feed = !parts.length || parts.some((x) => x.startsWith("crisp")) ? feeder() : "";
 const t0 = Date.now(), say = (s) => console.log(`${((Date.now() - t0) / 1000).toFixed(1)}s ${s}`);
 const tmp = await mkdtemp(path.join(os.tmpdir(), "shoal-meet-")), keep = path.join(tmp, "keep"), sum = (b) => createHash("sha256").update(b).digest("hex");
 const free = (p) => new Promise((ok) => { const s = net.createServer().once("error", () => ok(false)).listen(p, "127.0.0.1", () => s.close(() => ok(true))); });
@@ -22,7 +25,7 @@ let hub, log = "";
 const gone = (p) => p.exitCode !== null || p.signalCode !== null;
 async function start() {
   log = "";
-  hub = spawn(path.join(repo, "node_modules/.bin/tsx"), ["tools/try/stage.ts", String(port), "--door", `--keep=${keep}`], { cwd: repo, detached: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, HOME: tmp, SHARK_HOME: tmp } });
+  hub = spawn(path.join(repo, "node_modules/.bin/tsx"), ["tools/try/stage.ts", String(port), "--door", `--keep=${keep}`, ...(feed ? [`--feed=${feed}`] : [])], { cwd: repo, detached: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, HOME: tmp, SHARK_HOME: tmp } });
   for (const s of [hub.stdout, hub.stderr]) s.on("data", (d) => { log += d; });
   await waitFor("后台起来", () => log.includes("#key="), 40000);
 }
@@ -41,7 +44,7 @@ let chrome, cdp, desk, phone;
 async function tab(url, { w, h, mobile = false, before = "" }) {
   const context = (await cdp.send("Target.createBrowserContext")).browserContextId;
   const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank", browserContextId: context }), { sessionId: sid } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
-  const send = (m, p = {}) => cdp.send(m, p, sid), js = (x) => evalIn(cdp, sid, x), errors = [];
+  const send = (m, p = {}) => cdp.send(m, p, sid), js = (x) => evalIn(cdp, sid, x), touch = (type, points) => dispatchTouch(cdp, sid, type, points), errors = [];
   cdp.on(sid, "Runtime.exceptionThrown", (p) => errors.push(p.exceptionDetails.exception?.description ?? p.exceptionDetails.text));
   await send("Page.enable"); await send("Runtime.enable"); await send("DOM.enable");
   await send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile });
@@ -66,12 +69,13 @@ async function tab(url, { w, h, mobile = false, before = "" }) {
   };
   const named = (text, inside = "document") => `[...${inside}.querySelectorAll("button")].filter((b) => b.offsetWidth && [b.getAttribute("aria-label"), b.textContent].some((s) => s?.trim() === ${JSON.stringify(text)})).at(-1)`;
   return {
-    send, js, until, errors, down, press, named, tap: (text, inside) => press(`「${text}」`, named(text, inside)), type: (text) => send("Input.insertText", { text }),
+    send, js, until, touch, errors, down, press, named, tap: (text, inside) => press(`「${text}」`, named(text, inside)), type: (text) => send("Input.insertText", { text }),
     pick: async (files, open) => {
       const got = new Promise((ok, no) => { chooser = ok; setTimeout(() => no(new Error("没弹出选文件")), 6000); });
       await open(); const { backendNodeId } = await got; chooser = undefined;
       await send("DOM.setFileInputFiles", { files, backendNodeId });
     },
+    close: () => cdp.send("Target.closeTarget", { targetId }).catch(() => {}),
     shot: async (name) => { if (process.env.SHOTS) { await mkdir(process.env.SHOTS, { recursive: true }); await writeFile(path.join(process.env.SHOTS, name + ".jpg"), Buffer.from((await send("Page.captureScreenshot", { format: "jpeg", quality: 80 })).data, "base64")); } },
   };
 }
@@ -105,6 +109,99 @@ const side = async () => {
   // 画面页上没有对话的按钮，先退回来
   if (await phone.js(`document.getElementById("app").dataset.page === "-1"`)) { await phone.press("从画面页回来", `document.querySelector("#topbar .extra")`); await phone.until("回到对话页", `document.getElementById("app").dataset.page !== "-1"`); await sleep(350); }
   if (await phone.js(`document.getElementById("app").dataset.page !== "1"`)) await phone.press("打开左边栏", `document.querySelector('#chat .tool[aria-label="对话列表"], #chat header button, #chat .subject button')`); await phone.until("左边栏出来", `document.getElementById("app").dataset.page === "1"`); await sleep(350); };
+
+/** 装在手机网页里的眼睛：收发的明文消息、每一帧多大、右上角那块是黑是白、有没有露过黑。 */
+function witness() {
+  if (localStorage.getItem("meet-relay")) for (const n of ["RTCPeerConnection", "webkitRTCPeerConnection"]) Object.defineProperty(window, n, { value: undefined });
+  // 不联网：不去问外面的 STUN，本机两页用不着
+  else { const Peer = window.RTCPeerConnection; window.RTCPeerConnection = class extends Peer { constructor() { super(); window.pc = this; } }; }
+  const w = window.meet = { said: [], pics: [], black: 0, shown: 0, taps: [], light: false }, at = () => performance.now(), { parse, stringify } = JSON, $ = (id) => document.getElementById(id);
+  const dot = new OffscreenCanvas(2, 1).getContext("2d", { willReadFrequently: true });
+  const seen = (from, width, height, n) => {
+    const t = at();
+    // 每帧都读像素会拖慢页面，量帧率的时候十张看一张
+    if (w.light && w.pics.length % 10) return void w.pics.push({ at: t, w: width, h: height, n });
+    // 左边栏那条灰的什么时候都亮着；它黑了就是真露了黑
+    dot.drawImage(from, width * (1 - 150 / 3024), height * 50 / 1964, width * 100 / 3024, height * 100 / 1964, 0, 0, 1, 1); dot.drawImage(from, width * 3 / 3024, height * .4, width * 12 / 3024, height * .2, 1, 0, 1, 1);
+    const d = dot.getImageData(0, 0, 2, 1).data; w.pics.push({ at: t, w: width, h: height, dark: d[0] < 128, n }); if (d[4] < 128) w.black++;
+  };
+  JSON.parse = (...a) => { const v = parse(...a); if (v?.t === "ok" || v?.t === "look") w.said.push({ in: true, at: at(), ...v }); return v; };
+  JSON.stringify = (...a) => { const v = a[0]; if (v?.t === "ack") { const c = $("relay-canvas"); if (c?.width) seen(c, c.width, c.height); } else if (["fit", "look", "relay"].includes(v?.t)) w.said.push({ at: at(), ...v }); else if (v?.k === "click" || v?.e?.k === "click") w.taps.push(at()); return stringify(...a); };
+  document.addEventListener("DOMContentLoaded", () => {
+    const v = $("video"), step = (_, m) => { v.requestVideoFrameCallback(step); if (v.videoWidth) seen(v, v.videoWidth, v.videoHeight, m.presentedFrames); };
+    v.requestVideoFrameCallback(step);
+    setInterval(() => { const any = ["relay-canvas", "video", "hold-canvas"].some((x) => { const e = $(x); return !e.hidden && (e.width || e.videoWidth); }); if (any) w.shown = 1; else if (w.shown) w.black++; }, 8);
+  });
+}
+async function crispOver(link, row, eye, check) {
+  const js = phone.js, direct = link === "direct", FULL = 3024, mid = (l) => [...l].sort((a, b) => a - b)[l.length >> 1];
+  const starts = async () => (await readFile(path.join(keep, "home/stage-feed/log"), "utf8")).split("\n").filter((x) => x.startsWith("start ")).length;
+  const transform = () => js(`document.getElementById("surface").style.transform`), last = () => js(`meet.pics.at(-1)`), now = () => js(`performance.now()`);
+  const picsSince = (t) => js(`meet.pics.filter((p) => p.at >= ${t})`), native = (label, ms = 4000) => phone.until(label, `(p => p?.w === ${FULL} && p)(meet.pics.at(-1))`, ms);
+  await stage("scene?to=still");
+  await js(`${direct ? `localStorage.removeItem("meet-relay")` : `localStorage.setItem("meet-relay", "1")`}`);
+  await phone.send("Page.reload"); await sleep(500); await phone.until("连上", inside, 15000);
+  row["ok.can 里有 crisp"] = await js(`meet.said.some((m) => m.t === "ok" && m.can.includes("crisp"))`) ? "有" : "没有"; check(row["ok.can 里有 crisp"] === "有", "没报 crisp");
+  if (await js(`document.getElementById("app").dataset.page !== "-1"`)) await phone.press("去画面页", `document.querySelector("#chat .thumb-btn, #chat [aria-label*='画面'], #chat canvas").closest("button")`);
+  await phone.until("画面走这一路", `meet.pics.length > 0 && meet.said.filter((m) => m.in && m.t === "look").at(-1)?.link === "${link}" && document.getElementById("hold-canvas").hidden`, 15000); await sleep(900);
+  const fit = await js(`meet.said.filter((m) => m.t === "fit").at(-1)`); row["连上后发的 fit"] = fit ? `px ${fit.px}，${fit.quality}` : "没发"; check(fit?.px === 1170 && fit.quality === "auto", "连上后的 fit 不对");
+  row["没放大时的尺寸"] = (({ w, h }) => `${w}×${h}`)(await last());
+
+  // 放大 3 倍
+  const box = await js(`(r => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 }))(document.getElementById("stage").getBoundingClientRect())`), fingers = (d) => [{ id: 1, x: box.x - d, y: box.y }, { id: 2, x: box.x + d, y: box.y }];
+  const touch = (type, points) => phone.touch(type, points);
+  await touch("touchStart", fingers(40)); await touch("touchMove", fingers(52)); for (let i = 1; i <= 12; i++) { await touch("touchMove", fingers(52 + 68 * i / 12)); await sleep(16); } await touch("touchEnd", []);
+  const loose = await now(), big = await native("放大后到原生").catch(() => undefined); row["放大 3 倍后到 3024×1964"] = big ? `${Math.max(0, Math.round(big.at - loose))} 毫秒` : "没到"; check(big && big.at - loose <= 1000, "放大后一秒内没到原生"); check(big?.h === 1964, "高不对");
+  await sleep(700); const place = await transform(), epoch = await js(`meet.said.filter((m) => m.in && m.t === "look").at(-1).epoch`), opened = await starts(), from = await now();
+  row["编码器"] = direct ? await eye.js(`(async () => { let s = ""; (await pc.getStats()).forEach((r) => { if (r.type === "outbound-rtp" && r.kind === "video") s = r.encoderImplementation + (r.powerEfficientEncoder ? "（硬件）" : "（软件）") + " " + r.frameWidth + "×" + r.frameHeight; }); return s; })()`) : "JPEG";
+
+  // 静止：网页每 3 秒看一次、6.6 秒没图就催，要等过第 9 秒
+  await sleep(direct ? 3000 : 10500); const calm = await picsSince(from); row[`静止 ${direct ? 3 : 10.5} 秒又收到`] = `${calm.length} 张`; check(await starts() === opened, "静止时重开了采集"); check(calm.every((p) => p.w === FULL), "静止时变小了");
+
+  // 只有一小块在变
+  await stage("scene?to=tick"); await sleep(300); const t1 = await now(); await sleep(3000); const small = await picsSince(t1), flips = small.filter((p, i) => i && p.dark !== small[i - 1].dark).length, sizes = [...new Set(small.map((p) => p.w))];
+  row["一小块在变，3 秒"] = `长边 ${sizes.join("、")}，${small.length} 张，变了 ${flips} 次`; check(sizes.length === 1 && sizes[0] === FULL, `一小块在变时长边 ${sizes.join("、")}`); check(flips >= 4, `那一块只更新了 ${flips} 次`);
+
+  // 整屏滚动，再停。刚滚起来和滚稳以后分开量：头一秒多编码器还在还前面那几张大图欠的账
+  await js(`meet.light = true`); const t2 = await now(); await stage("scene?to=scroll"); await sleep(4200); const ran = await picsSince(t2);
+  const rate = (a, b) => { const l = ran.filter((p) => p.at >= t2 + a && p.at <= t2 + b); return l.length < 2 ? 0 : +((direct ? l.at(-1).n - l[0].n : l.length - 1) / (l.at(-1).at - l[0].at) * 1000).toFixed(1); }, sizeOf = (a) => Object.entries(Object.groupBy(ran.filter((p) => p.at >= t2 + a), (p) => p.w)).map(([w, l]) => `${w}×${l.length}`).join("、");
+  const fps = rate(1600, 4200); row["刚滚起来 1.5 秒的帧率"] = String(rate(100, 1600)); row["滚稳以后的帧率"] = `${fps}，长边 ${sizeOf(1600)}`; if (direct) check(fps >= 50, `滚稳以后只有 ${fps} 帧`);
+  await js(`meet.light = false`);
+  const marks = async () => (await readFile(path.join(keep, "home/stage-feed/log"), "utf8")).split("\n").filter((x) => x.startsWith("still ")), had = (await marks()).length;
+  await stage("scene?to=stop"); const halt = await waitFor("停下", async () => Number((await marks())[had]?.split(" ")[1]), 3000, 20), t3 = await js(`${halt} - performance.timeOrigin`);
+  const back = await phone.until("停下后到原生", `meet.pics.find((p) => p.at > ${t3} && p.w === ${FULL})`, 5000).catch(() => undefined); row["停下后到原生"] = back ? `${Math.round(back.at - t3)} 毫秒` : "没到"; check(back, "停下后没回到原生"); await sleep(900); check((await last()).w === FULL, "停下后又变小了");
+
+  // 三档各换一次
+  const t4 = await now(), said = [];
+  for (const [name, w] of [["流畅", direct ? 1280 : 1100], ["清晰", FULL], ["自动", FULL]]) {
+    const open = async () => { await phone.press("更多", `document.getElementById("btn-more")`); await phone.press("清晰度", `document.getElementById("btn-quality")`); await phone.until("清晰度面板", `!!document.querySelector("#pocket-layer .incoming")`); };
+    await open(); const was = await now(); await phone.press(name, `[...document.querySelectorAll("#pocket-layer .choice")].find((b) => b.getAttribute("aria-label") === "${name}")`);
+    const got = await phone.until(`${name}的画面`, `(p => p?.w === ${w} && p)(meet.pics.at(-1))`, 4000).catch(() => undefined); check(got, `换到${name}没变成 ${w}`); await sleep(500); await open();
+    const [line, real] = await js(`(() => { const r = document.getElementById("video").hidden ? document.getElementById("relay-canvas") : document.getElementById("video"); return [document.querySelector("#pocket-layer .incoming").textContent, "正在传 " + (r.videoWidth || r.width) + " × " + (r.videoHeight || r.height)]; })()`), p = await last();
+    said.push(`${name} ${line.replace("正在传 ", "")}${got ? `（${Math.max(0, Math.round(got.at - was))} 毫秒）` : ""}`); check(line === real && line === `正在传 ${p.w} × ${p.h}`, `${name}：写的是「${line}」，收到 ${p.w} × ${p.h}`);
+    await phone.shot(`清晰度-${link}-${name}`); await phone.js(`document.querySelector("#pocket-layer .shut").click()`); await sleep(250); check(await transform() === place, `换到${name}，放大的位置动了`);
+  }
+  row["三档（面板上写的）"] = said.join("，");
+  const looks = await js(`meet.said.filter((m) => m.t === "look" && m.at > ${from})`); row["期间 look 几次、采集重开几次"] = `${looks.length}、${await starts() - opened}`; check(!looks.length && await starts() === opened, "有新的 look"); check(await js(`meet.said.filter((m) => m.in && m.t === "look").at(-1).epoch`) === epoch, "epoch 变了");
+
+  // 点一下到看见变化
+  await sleep(500); const waits = [], own = [];
+  // 前面几段可能留下一张待确认的卡，盖着触控板的一部分：找没盖住的地方点。
+  // 上下各留 30：离卡片太近，浏览器会把这一下算到卡片头上
+  const pad = await js(`(() => { const p = document.getElementById("pad"), r = p.getBoundingClientRect(); for (const v of [.5, .3, .15, .7, .85]) for (const u of [.5, .2, .8]) { const x = r.x + r.width * u, y = r.y + r.height * v; if ([0, -30, 30].every((d) => p.contains(document.elementFromPoint(x, y + d)))) return { x, y }; } })()`); assert(pad, "触控板整个被盖住了");
+  for (let i = 0; i < 11; i++) {
+    const dark = (await last()).dark, n = await js(`meet.taps.length`);
+    await touch("touchStart", [{ id: 1, ...pad }]); await sleep(25); await touch("touchEnd", []);
+    const [t, p] = await phone.until("点了有变化", `(t => { const p = t && meet.pics.find((p) => p.at > t && p.dark !== ${dark}); return p && [t, p]; })(meet.taps[${n}])`, 4000);
+    waits.push(p.at - t); own.push(p.w); await sleep(420);
+  }
+  if (process.env.MEET_LOG) console.log("  每一下", waits.map(Math.round).join(" "));
+  row["点一下到看见 中位 / 最慢"] = `${Math.round(mid(waits))} / ${Math.round(Math.max(...waits))} 毫秒`; if (direct) check(mid(waits) <= 45, `点一下到看见中位 ${Math.round(mid(waits))} 毫秒`);
+  // 歇一会儿再点：静止三秒没有帧，浏览器会当成断了去要整张关键帧，那一下就要等一两兆走完
+  const rested = []; for (let i = 0; i < 2; i++) { await sleep(4000); const dark = (await last()).dark, n = await js(`meet.taps.length`); await touch("touchStart", [{ id: 1, ...pad }]); await sleep(25); await touch("touchEnd", []); rested.push(Math.round(await phone.until("歇了再点有变化", `(t => { const p = t && meet.pics.find((p) => p.at > t && p.dark !== ${dark}); return p && p.at - t; })(meet.taps[${n}])`, 4000))); }
+  row["歇 4 秒再点一下，两次"] = rested.join("、") + " 毫秒";
+  const black = await js(`meet.black`); row["黑帧"] = String(black); check(!black, `露了 ${black} 次黑`);
+}
 
 const tests = {
   async pair() {
@@ -173,6 +270,28 @@ const tests = {
     await phone.until("框自己收走", `!document.querySelector("form.unlock")`, 15000); await phone.until("画面上没有按钮了", `!/点亮|解锁/.test(${veil})`);
     assert(!log.includes("wrong-one"), "日志里没有密码");
     return `点亮、锁屏、解锁都对；输错说「${why}」`;
+  },
+  async crisp(link) {
+    await joined(); await home();
+    if (os.loadavg()[0] > 8) say(`一分钟负载 ${os.loadavg()[0].toFixed(1)}，高于 8，帧率和延迟会偏差`);
+    const row = {}, bad = [];
+    const eye = await tab(`http://127.0.0.1:${port + 1}/capture/index.html`, { w: 800, h: 600, before: `window.sharkCapture = { url: "ws://127.0.0.1:${port + 1}/capture", protocols: ["shark", "key.${"s".repeat(40)}"], sources: async () => [{ id: "1", name: "MacBook Pro", w: 1512, h: 982 }], stream: () => Promise.reject(new Error("none")) }; navigator.mediaDevices.getUserMedia({ video: true }).catch(() => {}); { const Peer = RTCPeerConnection; window.RTCPeerConnection = class extends Peer { constructor() { super(); window.pc = this; } }; }` });
+    // 桌面界面的动画和手机页、采集页挤在一个显卡进程里，真机上不会这样
+    await desk.send("Page.setWebLifecycleState", { state: "frozen" });
+    await eye.until("采集页", `document.readyState === "complete"`);
+    await phone.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${witness})()` });
+    await phone.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+    try { await crispOver(link, row, eye, (ok, what) => { if (!ok) bad.push(what); }); }
+    catch (e) { bad.push(e.message); console.log("  采集页", eye.errors, "助手", (await readFile(path.join(keep, "home/stage-feed/log"), "utf8").catch(() => "没起来")).split("\n").slice(-6), "手机收发", await phone.js(`JSON.stringify(meet.said.slice(-8).map(({ at, token, mac, ...m }) => m)).slice(0, 900)`)); }
+    finally {
+      await desk.send("Page.setWebLifecycleState", { state: "active" });
+      await stage("scene?to=stop"); await phone.js(`localStorage.removeItem("meet-relay")`);
+      await phone.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+      await eye.close(); await phone.send("Page.reload"); await sleep(400); await phone.until("回来", inside, 15000);
+    }
+    console.log(["", `| | ${link === "direct" ? "直连" : "强制中转"} |`, "|---|---|", ...Object.entries(row).map(([k, v]) => `| ${k} | ${v} |`), ""].join("\n"));
+    assert.equal(bad.length, 0, bad.join("；"));
+    return "上面各项都对";
   },
   async tray() {
     await joined(); await page("tray"); await desk.until("桌面的中转站", `!!document.querySelector("#tray .sheet")`);
@@ -245,11 +364,12 @@ const tests = {
 let bad = 0;
 try {
   await start(); say("后台起来");
-  chrome = await launchChrome(path.join(tmp, "chrome")); cdp = new CdpClient(chrome.wsUrl); await cdp.connect();
+  // 外壳给采集页的开关，手机上收到一帧就放；假摄像头只为了让浏览器肯说编码器是谁
+  chrome = await launchChrome(path.join(tmp, "chrome"), ["--force-fieldtrials=WebRTC-ForceSendPlayoutDelay/min_ms:0,max_ms:0/", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"]); cdp = new CdpClient(chrome.wsUrl); await cdp.connect();
   desk = await tab(`${at}/`, { w: 1280, h: 860, before: shell }); await openPhone();
   await desk.until("桌面界面", `!!document.querySelector("#side .tray-in")`, 20000);
   for (const name of parts.length ? parts : all) {
-    try { say(`PASS ${name}：${await tests[name]()}`); }
+    try { const [what, how] = name.split(":"); say(`PASS ${name}：${await tests[what](how)}`); }
     catch (e) {
       bad++; say(`FAIL ${name}：${e.message}`);
       process.env.SHOTS ??= path.join(os.tmpdir(), "shoal-meet-shots");

@@ -1,6 +1,6 @@
 #!/bin/zsh
-# 出安装包。不带参数：两份没用证书签过的，一份带小组件（Shoal-0.3.0-unsigned.ipa），一份不带（Shoal-0.3.0-no-widget-unsigned.ipa），同一次编译出来。
-# 带团队号：ios/build-ipa.sh ABCDE12345，用这台 Mac 上 Xcode 里已经登录的账号签名，出 Shoal-0.3.0.ipa。
+# 出安装包。不带参数：两份没用证书签过的，一份带小组件（Shoal-0.3.1-unsigned.ipa），一份不带（Shoal-0.3.1-no-widget-unsigned.ipa），同一次编译出来。
+# 带团队号：ios/build-ipa.sh ABCDE12345，用这台 Mac 上 Xcode 里已经登录的账号签名，出 Shoal-0.3.1.ipa。
 set -e; setopt pipefail
 IOS=${0:A:h}; OUT=${IOS:h}/dist/ios; TEAM=${1:-}
 [[ -z $TEAM || $TEAM =~ '^[A-Z0-9]{10}$' ]] || { echo "团队号是十位大写字母和数字"; exit 2 }

@@ -64,6 +64,8 @@ enum PhoneMsg {
     case input(InputMsg)
     case ack(Int)
     case look(display: String?, quality: Quality?)
+    /** 这块屏幕现在要多细的画面。电脑报了 crisp 才能发，画面不断。 */
+    case fit(px: Int?, quality: Quality)
     case answer(id: String, ok: Bool, picks: [String]?)
     case eyes(Bool)
     case watch(String?)
@@ -87,6 +89,10 @@ enum PhoneMsg {
             var m: JSON = ["t": "look"]
             if let display { m["display"] = display }
             if let quality { m["quality"] = quality.rawValue }
+            return m
+        case let .fit(px, quality):
+            var m: JSON = ["t": "fit", "quality": quality.rawValue]
+            if let px { m["px"] = px }
             return m
         case let .answer(id, ok, picks):
             var m: JSON = ["t": "answer", "id": id, "ok": ok]

@@ -1,6 +1,7 @@
 import type { InputMsg } from "../../shared/remote";
 import { pointer, type Scroll } from "./pointer";
 import { buzz } from "./feel";
+import { physical } from "./crisp";
 
 export type ControlMode = "trackpad" | "direct";
 
@@ -11,11 +12,16 @@ export interface GestureCallbacks {
   /** 页面坐标：触控板和画面是两块地方，反馈环画在手指底下。 */
   onTapVisual: (clientX: number, clientY: number, kind: "left" | "right" | "drag") => void;
   onActivity: () => void;
+  /** 整块电脑画面现在占多少个物理像素。放大、转屏、改窗口大小、换到另一块屏都会变。 */
+  onView?: (w: number, h: number) => void;
   /** 触控板模式里估出来的鼠标位置（画面区坐标），null 是收起来。 */
   onPointer: (at: { x: number; y: number } | null) => void;
 }
 
 const MAX_ZOOM = 4;
+const dots = (): number => globalThis.devicePixelRatio || 1;
+/** 对齐到物理像素：差半个点，一比一的画面也会发虚。 */
+const snap = (v: number): number => { const d = dots(); return Math.round(v * d) / d; };
 const MOVE_SLOP_PX = 7;
 const DIRECT_SLOP_PX = 10;
 const HOLD_MS = 350;
@@ -64,6 +70,10 @@ export class StageController {
   private typing = false;
   /** 现在的放大是键盘弹出来时借的，不是人捏的。 */
   private lent = false;
+  /** 电脑那块屏的长边有多少个像素。4 倍还看不全的大屏，放大上限跟着提。 */
+  private detail = 0;
+  private viewW = 0;
+  private viewH = 0;
 
   // 光标位置（0–1），放大时用来让画面跟着鼠标走。平时用电脑报来的真位置；
   // 自己刚挪过的这一会儿用自己估的（报来的还是挪之前的，跟着它会往回跳）
@@ -166,6 +176,9 @@ export class StageController {
     }
   }
 
+  setDetail(px: number): void { this.detail = px; }
+  private get maxZoom(): number { return Math.max(MAX_ZOOM, this.detail / (Math.max(this.baseW, this.baseH) * dots())); }
+
   /** 电脑报来鼠标的真位置。鼠标挪了（比如有人在电脑上动了鼠标）而手上没在操作，放大着的画面就跟过去。 */
   syncCursor(x: number, y: number): void {
     const moved = Math.abs(x - this.reportedX) > 1e-4 || Math.abs(y - this.reportedY) > 1e-4;
@@ -185,7 +198,7 @@ export class StageController {
   }
   private fitTyping(): void {
     if (this.typing) {
-      const zoom = clamp(this.stageW / this.baseW, 1, MAX_ZOOM);
+      const zoom = clamp(this.stageW / this.baseW, 1, this.maxZoom);
       // 竖着的时候整个屏幕还看得见，自己放大过的也不动
       if (zoom < 1.25 || this.zoom > 1.02) return;
       this.zoom = zoom;
@@ -223,6 +236,8 @@ export class StageController {
       this.baseW = this.stageH * screenRatio;
     }
 
+    this.baseW = snap(this.baseW);
+    this.baseH = snap(this.baseH);
     this.surface.style.width = `${this.baseW}px`;
     this.surface.style.height = `${this.baseH}px`;
     // 键盘升起来要一会儿，高度还在变：借来的放大跟着重算
@@ -247,7 +262,12 @@ export class StageController {
 
   private applyTransform(): void {
     const { tx, ty } = this.surfaceOrigin();
-    this.surface.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${this.zoom})`;
+    this.surface.style.transform = `translate3d(${snap(tx)}px, ${snap(ty)}px, 0) scale(${this.zoom})`;
+    const { w, h } = physical(this.baseW, this.baseH, this.zoom, dots());
+    if (w === this.viewW && h === this.viewH) return;
+    this.viewW = w;
+    this.viewH = h;
+    this.cb.onView?.(w, h);
   }
 
   /** 手势所在那一块里的坐标。 */
@@ -541,7 +561,7 @@ export class StageController {
 
     if (this.twoKind === "pinch" && this.twoPrevDist > 10) {
       const oldZoom = this.zoom;
-      const nextZoom = clamp(oldZoom * (dist / this.twoPrevDist), 1, MAX_ZOOM);
+      const nextZoom = clamp(oldZoom * (dist / this.twoPrevDist), 1, this.maxZoom);
       if (Math.abs(nextZoom - oldZoom) > 0.001) {
         const { tx, ty } = this.surfaceOrigin();
         // 在触控板上捏合：手指不在画面上，以鼠标所在的地方为中心放大

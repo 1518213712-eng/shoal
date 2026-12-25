@@ -55,6 +55,22 @@ export function float(node: HTMLElement) { floats.push(node); lift(); return nod
 function lift() { (layer().hidden ? by("app") : layer()).append(...floats); }
 export const layer = () => by("pocket-layer") as HTMLDialogElement;
 let opener: HTMLElement | null = null;
+/** 小面板贴着谁开。over 是占住它原来的位置，不然开在旁边。 */
+interface Spot { box(): DOMRect | undefined; over?: boolean }
+let spot: Spot | undefined, held: Spot | undefined;
+/** 不给位置的用样式里的左下角：手机上拇指够得着，输入框的按钮也在那儿。宽窗口里左下角离别的按钮太远，要跟着按钮走。 */
+function place() {
+  const d = layer(), r = d.classList.contains("flyout") && (spot?.over || innerWidth >= 900) ? spot?.box() : undefined, s = d.style;
+  s.inset = s.maxHeight = "";
+  s.transformOrigin = "bottom left";
+  if (!r) return;
+  const low = r.top + r.bottom > innerHeight, end = r.left + r.right > innerWidth, wide = d.offsetWidth;
+  const x = Math.max(12, Math.min(end ? innerWidth - r.right : r.left, innerWidth - wide - 12)), y = Math.max(8, low ? innerHeight - (spot!.over ? r.bottom : r.top - 6) : spot!.over ? r.top : r.bottom + 6);
+  s.inset = `${low ? "auto" : y + "px"} ${end ? x + "px" : "auto"} ${low ? y + "px" : "auto"} ${end ? "auto" : x + "px"}`;
+  s.maxHeight = `calc(100% - ${y + 12}px - var(--top))`;
+  s.transformOrigin = `${low ? "bottom" : "top"} ${end ? "right" : "left"}`;
+}
+addEventListener("resize", () => { if (spot && !layer().hidden) place(); });
 export function close() {
   const d = layer();
   if (d.hidden)
@@ -63,6 +79,8 @@ export function close() {
   clearSlide();
   d.hidden = true;
   d.close?.();
+  spot = undefined;
+  place();
   dropLayer(close);
   by("app").append(by("notice"));
   d.replaceChildren();
@@ -71,11 +89,12 @@ export function close() {
   opener = null;
   document.dispatchEvent(new Event("cover"));
 }
-export function panel(title: string, back?: () => void, menu = false) {
+export function panel(title: string, back?: () => void, menu = false, at = held) {
   const d = layer(), start = d.hidden;
   document.body.dataset.cover = menu ? "menu" : "page";
   d.className = menu ? "pane flyout" : "page";
   if (start) {
+    spot = at;
     opener = document.activeElement as HTMLElement;
     d.hidden = false;
     d.showModal?.();
@@ -104,7 +123,8 @@ export function panel(title: string, back?: () => void, menu = false) {
   });
   d.tabIndex = -1;
   d.focus({ preventScroll: true });
-  if (start && menu) d.style.transformOrigin = "bottom left";
+  // 从小面板翻到整页、再翻回来，位置要跟着换
+  place();
   if (start)
     d.animate([{ opacity: 0, transform: calm() ? "none" : menu ? "scale(.88)" : "translateY(20px)" }, { opacity: 1, transform: "none" }], { duration: tokens.fade });
   return body;
@@ -137,7 +157,7 @@ function slide(e: PointerEvent) {
     buzz(6);
   }
 }
-export function menu(title: string, back?: () => void) { return panel(title, back, true); }
+export function menu(title: string, back?: () => void, at?: Spot) { return panel(title, back, true, at); }
 /** 长按弹出菜单以后松手，浏览器还会补一次点击，落在菜单外面就把它关了。从手指底下一路滑到某一行的那次是自己点的，不拦。 */
 function released(done: () => void) {
   const block = (e: Event) => { if (e.isTrusted) { e.preventDefault(); e.stopImmediatePropagation(); } };
@@ -148,8 +168,13 @@ function released(done: () => void) {
 export function holdMenu(node: HTMLElement, show: () => void, swipe = false) {
   let timer = 0, x = 0, y = 0, fired = false;
   const cancel = () => { clearTimeout(timer); timer = 0; };
-  node.oncontextmenu = e => { e.preventDefault(); if (!fired) open(); };
-  const open = () => { cancel(); fired = true; buzz(8); show(); };
+  node.oncontextmenu = e => { e.preventDefault(); x = e.clientX; y = e.clientY; if (!fired) open(); };
+  const open = () => {
+    cancel(); fired = true; buzz(8);
+    const at = new DOMRect(x, y);
+    held = { box: () => at };
+    try { show(); } finally { held = undefined; }
+  };
   node.onpointerdown = e => {
     if (!e.isPrimary) return;
     x = e.clientX; y = e.clientY; fired = false;

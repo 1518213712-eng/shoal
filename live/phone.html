@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-visual" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="theme-color" content="#050918" media="(prefers-color-scheme: dark)" />
+  <meta name="theme-color" content="#f3f5ff" media="(prefers-color-scheme: light)" />
+  <meta name="apple-mobile-web-app-title" content="群游" />
+  <title>群游</title>
+  <link rel="stylesheet" href="phone.css"><script src="boot.js"></script>
+</head>
+<body>
+  <div id="app" data-kb="false" data-side="false">
+    <div id="screen">
+    <header id="topbar" hidden>
+      <button id="btn-mac" class="mac-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="mac-menu">
+        <span class="link-dot" aria-hidden="true"></span>
+        <span id="mac-name" class="mac-name"></span>
+        <i data-glyph="down"></i>
+        <span id="link-meta" class="link-meta"></span>
+      </button>
+    </header>
+
+    <main id="stage" aria-label="Mac screen">
+      <div id="surface">
+        <video id="video" autoplay playsinline muted></video>
+        <canvas id="relay-canvas" hidden></canvas>
+        <canvas id="hold-canvas" hidden></canvas>
+      </div>
+      <div id="pointer" class="pointer" aria-hidden="true" hidden></div>
+      <button id="btn-zoom" class="zoom-pill" type="button" hidden></button>
+      <div id="turn-hint" class="turn-hint" role="status"></div>
+      <div id="drag-pill" class="drag-pill" hidden></div>
+      <div id="veil" class="pane" role="status" hidden></div>
+    </main>
+
+    <section id="pad" class="pad" hidden>
+      <div class="cells"><canvas id="pad-water" aria-hidden="true"></canvas></div>
+      <p id="pad-hint" class="pad-hint"></p>
+    </section>
+    <div id="tap-fx" class="tap-fx" aria-hidden="true"></div>
+
+    <div id="perm-notice" class="perm-notice" role="status" hidden></div>
+    <footer id="bottombar" class="bottombar" hidden>
+      <button id="btn-more" class="dock-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="mac-menu">
+        <i data-glyph="more"></i>
+        <span id="more-label"></span>
+      </button>
+      <button id="btn-display" class="dock-btn" type="button" hidden>
+        <i data-glyph="display"></i>
+        <span id="display-label"></span>
+      </button>
+      <button id="btn-progress" class="dock-btn" type="button" aria-expanded="false" aria-haspopup="dialog" aria-controls="progress-sheet">
+        <span class="icon-wrap">
+          <i data-glyph="bars"></i>
+          <span id="progress-count" class="dock-count" hidden></span>
+          <span id="progress-dot" class="dock-dot" hidden aria-hidden="true"></span>
+        </span>
+        <span id="progress-label"></span>
+      </button>
+      <button id="btn-kb" class="dock-btn" type="button">
+        <i data-glyph="keyboard"></i>
+        <span id="kb-label"></span>
+      </button>
+    </footer>
+
+    <div id="keybar" class="keybar" hidden>
+      <button id="btn-kb-hide" class="key-hide" type="button" data-action="hide-kb"></button>
+      <div class="key-strip" data-scroll>
+        <button class="key-btn" type="button" data-key="Escape">Esc</button>
+        <button class="key-btn" type="button" data-key="Tab">Tab</button>
+        <span class="key-sep" aria-hidden="true"></span>
+        <button class="key-btn key-mod" type="button" data-mod="cmd" data-state="off">⌘</button>
+        <button class="key-btn key-mod" type="button" data-mod="alt" data-state="off">⌥</button>
+        <button class="key-btn key-mod" type="button" data-mod="ctrl" data-state="off">⌃</button>
+        <button class="key-btn key-mod" type="button" data-mod="shift" data-state="off">⇧</button>
+        <span class="key-sep" aria-hidden="true"></span>
+        <button class="key-btn" type="button" data-key="c" data-mods="cmd">⌘C</button>
+        <button class="key-btn" type="button" data-key="v" data-mods="cmd">⌘V</button>
+        <button class="key-btn" type="button" data-key="z" data-mods="cmd">⌘Z</button>
+        <button id="btn-cmd-space" class="key-btn key-wide" type="button" data-key="Space" data-mods="cmd">⌘空格</button>
+        <span class="key-sep" aria-hidden="true"></span>
+        <button class="key-btn" type="button" data-key="ArrowLeft" aria-label="Left">←</button>
+        <button class="key-btn" type="button" data-key="ArrowDown" aria-label="Down">↓</button>
+        <button class="key-btn" type="button" data-key="ArrowUp" aria-label="Up">↑</button>
+        <button class="key-btn" type="button" data-key="ArrowRight" aria-label="Right">→</button>
+      </div>
+    </div>
+
+    </div>
+    <aside id="sidebar" hidden></aside>
+    <section id="chat" hidden></section>
+    <div id="shade" hidden></div>
+    <div id="notice" role="status" hidden></div>
+    <div id="sample" hidden></div>
+    <section id="ask-bar" class="ask-bar" aria-live="polite" hidden>
+      <button id="ask-peek" class="ask-peek" type="button"></button>
+      <div id="ask-track" class="ask-track" data-scroll></div>
+    </section>
+
+    <section id="status-layer" class="status-layer" aria-live="polite">
+      <div class="cells"><canvas id="status-water" aria-hidden="true"></canvas></div>
+      <div id="status-inner" class="status-inner" data-scroll>
+        <ol id="status-steps" class="status-steps" hidden><li></li><li></li><li></li></ol>
+        <h1 id="status-title" class="status-title"></h1>
+        <p id="status-desc" class="status-desc"></p>
+        <button id="btn-status-action" class="big-btn" type="button" hidden></button>
+      </div>
+    </section>
+
+    <section id="pair-layer" class="status-layer" hidden>
+      <div class="cells"><canvas id="pair-water" aria-hidden="true"></canvas></div>
+      <div class="status-inner" data-scroll>
+        <h1 id="pair-title" class="status-title"></h1>
+        <p id="pair-how" class="status-desc"></p>
+        <p id="pair-code"></p>
+        <p id="pair-until"></p>
+        <button id="btn-pair" type="button"></button>
+      </div>
+    </section>
+
+    <div id="menu-layer" class="pop-layer" data-open="false" hidden>
+      <div id="menu-backdrop" class="pop-backdrop"></div>
+      <section id="mac-menu" class="pop-panel menu" role="dialog" aria-modal="true" tabindex="-1" data-scroll>
+        <div class="menu-head"><b id="menu-mac"></b><span id="menu-link"></span></div>
+        <div id="display-picker" class="menu-group" hidden></div>
+        <div id="menu-power" class="menu-group" hidden></div>
+        <div class="menu-group">
+          <button id="btn-quality" class="menu-row" type="button"><span id="quality-name"></span><span id="quality-label" class="menu-value"></span></button>
+          <button id="btn-home" class="menu-row" type="button" aria-haspopup="dialog" hidden></button>
+        </div>
+        <div class="menu-group"><button id="preferences" class="menu-row" type="button"></button><button id="btn-disconnect" class="menu-row menu-off" type="button"></button></div>
+      </section>
+    </div>
+
+    <div id="home-layer" class="pop-layer" data-open="false" hidden>
+      <div id="home-backdrop" class="pop-backdrop"></div>
+      <section id="home-panel" class="pop-panel pop-low" role="dialog" aria-modal="true" aria-labelledby="home-heading" tabindex="-1" data-scroll>
+        <div class="pop-head">
+          <h2 id="home-heading"></h2>
+          <button id="btn-home-close" class="text-btn" type="button"></button>
+        </div>
+        <ol id="home-steps">
+          <li id="home-share"></li>
+          <li id="home-open"></li>
+        </ol>
+        <p id="home-note"></p>
+      </section>
+    </div>
+
+    <div id="progress-layer" class="sheet-layer" data-open="false" hidden>
+      <div id="progress-backdrop" class="sheet-backdrop"></div>
+      <section id="progress-sheet" class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="progress-heading">
+        <div class="sheet-head">
+          <div class="sheet-grabber" aria-hidden="true"></div>
+          <button id="btn-progress-back" class="sheet-back" type="button" hidden>
+            <i data-glyph="left"></i>
+          </button>
+          <h2 id="progress-heading" class="sheet-title"></h2>
+          <span id="progress-summary" class="sheet-summary"></span>
+          <button id="btn-progress-close" class="text-btn" type="button"></button>
+        </div>
+        <div class="sheet-body">
+          <div id="progress-list-view" class="sheet-view" data-scroll></div>
+          <div id="progress-detail-view" class="sheet-view sheet-detail" data-scroll hidden></div>
+        </div>
+      </section>
+    </div>
+
+    <textarea
+      id="ime-input"
+      class="ime-input"
+      autocomplete="off"
+      autocorrect="off"
+      autocapitalize="off"
+      spellcheck="false"
+      enterkeyhint="send"
+      tabindex="-1"
+    ></textarea>
+  </div>
+
+  <dialog id="pocket-layer" hidden></dialog>
+  <script defer src="phone.js"></script>
+</body>
+</html>

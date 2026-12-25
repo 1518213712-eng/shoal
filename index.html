@@ -1,17 +1,50 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="black">
+<html lang="zh-CN" data-hue="abyss" data-theme="black" data-root="">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>群游 Shoal，多 AI 协作的 macOS 工作台</title>
-<meta name="description" content="群游是一款 macOS 应用。你描述需求，它拆分任务，交给你已在使用的 Claude、Codex 等 AI 同时执行，并汇总结果。">
-<meta property="og:title" content="群游 Shoal，多 AI 协作的 macOS 工作台">
-<meta property="og:description" content="多个 AI，协同完成一项任务。">
-<meta property="og:image" content="media/icon.webp">
-<meta name="color-scheme" content="dark light">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title data-t="群游 Shoal，一句话放出一群 AI">群游 Shoal，一句话放出一群 AI</title>
+<meta name="description" data-t-content="群游把 Claude、Codex、Gemini、Grok 放在一处。你在 Mac 或 iPhone 上说要做什么，它们分头做完，再交回来。" content="群游把 Claude、Codex、Gemini、Grok 放在一处。你在 Mac 或 iPhone 上说要做什么，它们分头做完，再交回来。">
+<meta property="og:type" content="website">
+<meta property="og:title" data-t-content="群游 Shoal，一句话放出一群 AI" content="群游 Shoal，一句话放出一群 AI">
+<meta property="og:description" data-t-content="群游把 Claude、Codex、Gemini、Grok 放在一处。你在 Mac 或 iPhone 上说要做什么，它们分头做完，再交回来。" content="群游把 Claude、Codex、Gemini、Grok 放在一处。你在 Mac 或 iPhone 上说要做什么，它们分头做完，再交回来。">
+<meta property="og:image" content="https://1518213712-eng.github.io/shoal/img/og-zh.jpg">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#050918">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' blob:; object-src 'none'; base-uri 'none'">
 <link rel="icon" href="media/icon.webp">
+<style>[data-hue=dawn][data-theme=black]{--w-bg:#0e0925;--w-panel:#23183e;--w-deep:#241455;--w-top:#422585;--w-mid:#9050ff;--w-lit:#ffcec5;--w-accent:#ffb3c9;--w-on:#370b29}
+[data-hue=dawn][data-theme=white]{--w-bg:#fbf6ff;--w-panel:#fffaff;--w-deep:#e3d6ff;--w-top:#d9c4fd;--w-mid:#9953ee;--w-lit:#ff8064;--w-accent:#81219c;--w-on:#ffffff}
+[data-hue=reef][data-theme=black]{--w-bg:#03151a;--w-panel:#0b262c;--w-deep:#04333c;--w-top:#054049;--w-mid:#0fa3a6;--w-lit:#e8ffbf;--w-accent:#76ebd3;--w-on:#00231e}
+[data-hue=reef][data-theme=white]{--w-bg:#effbfa;--w-panel:#fdfffe;--w-deep:#bcece7;--w-top:#8bdad6;--w-mid:#18b0af;--w-lit:#f3c93b;--w-accent:#00666a;--w-on:#ffffff}
+[data-hue=ember][data-theme=black]{--w-bg:#140a17;--w-panel:#261429;--w-deep:#331036;--w-top:#641e4a;--w-mid:#c23a72;--w-lit:#ff9a62;--w-accent:#ff9d86;--w-on:#2e0a08}
+[data-hue=ember][data-theme=white]{--w-bg:#fdf6f7;--w-panel:#fffdfc;--w-deep:#f6d2dd;--w-top:#f2c0d0;--w-mid:#e0608c;--w-lit:#ff8a3c;--w-accent:#a82450;--w-on:#ffffff}
+[data-hue=abyss][data-theme=black]{--w-bg:#050918;--w-panel:#0f1733;--w-deep:#0a1a5a;--w-top:#192f8f;--w-mid:#3a5bff;--w-lit:#8cf5e6;--w-accent:#9ab8ff;--w-on:#07102f}
+[data-hue=abyss][data-theme=white]{--w-bg:#f3f5ff;--w-panel:#fdfdff;--w-deep:#cbd5ff;--w-top:#becafe;--w-mid:#4c66f7;--w-lit:#12b39f;--w-accent:#2a3dbe;--w-on:#ffffff}
+[data-hue=ink][data-theme=black]{--w-bg:#08090b;--w-panel:#1a2226;--w-deep:#0e1416;--w-top:#2f3b3f;--w-mid:#52666c;--w-lit:#dfe8ea;--w-accent:#f0f3f6;--w-on:#0d1014}
+[data-hue=ink][data-theme=white]{--w-bg:#f8fafc;--w-panel:#fffefa;--w-deep:#e2e9ee;--w-top:#c4ced6;--w-mid:#8496a2;--w-lit:#47606c;--w-accent:#0d1014;--w-on:#ffffff}
+[data-hue=dawn][data-theme=black] .sea-still{background-image:url(img/sea-dawn-night.webp)}
+[data-hue=dawn][data-theme=white] .sea-still{background-image:url(img/sea-dawn-day.webp)}
+[data-hue=reef][data-theme=black] .sea-still{background-image:url(img/sea-reef-night.webp)}
+[data-hue=reef][data-theme=white] .sea-still{background-image:url(img/sea-reef-day.webp)}
+[data-hue=ember][data-theme=black] .sea-still{background-image:url(img/sea-ember-night.webp)}
+[data-hue=ember][data-theme=white] .sea-still{background-image:url(img/sea-ember-day.webp)}
+[data-hue=abyss][data-theme=black] .sea-still{background-image:url(img/sea-abyss-night.webp)}
+[data-hue=abyss][data-theme=white] .sea-still{background-image:url(img/sea-abyss-day.webp)}
+[data-hue=ink][data-theme=black] .sea-still{background-image:url(img/sea-ink-night.webp)}
+[data-hue=ink][data-theme=white] .sea-still{background-image:url(img/sea-ink-day.webp)}</style>
 <link rel="stylesheet" href="main.css">
-<script>(function(){const r=document.documentElement,q=new URLSearchParams(location.search),get=k=>{try{return localStorage.getItem(k)}catch{return null}};r.dataset.theme=(q.get('theme')||get('shoal.theme')||(matchMedia('(prefers-color-scheme:dark)').matches?'black':'white'))==='white'?'white':'black';r.lang=(q.get('lang')||get('shoal.lang')||'zh').startsWith('en')?'en':'zh-CN';if(q.has('static')||matchMedia('(prefers-reduced-motion:reduce)').matches)r.classList.add('static')})()</script>
-<script>window.MEDIA={"film":{"wide-zh":true,"wide-en":true,"tall-zh":true,"tall-en":true},"words":{"wide-zh":[[1.6,5.6,"夜里，你说了一句话。"],[6.4,10.4,"（输入框里写着：把首页改成能看七天的天气卡片）"],[12.8,16.8,"它们分头去做。"],[17.6,24,"（总控把活派给 Codex、Antigravity、Claude 和 Grok，几家同时在忙）"],[24.8,30.4,"要动手的时候，它停下来，等你点头。"],[31.52,34.88,"你不在电脑前，也行。"],[35.36,38.72,"天亮时，它们都回来了。"],[38.88,41.6,"（结果：首页能看七天，测试也跑过了）"],[42.4,45.6,"群游。一句话，大家分头做。"]],"wide-en":[[1.6,5.6,"One night, you said one sentence."],[6.4,10.4,"(Typed: Make the home page show a seven-day forecast)"],[12.8,16.8,"They split up."],[17.6,24,"(The lead hands work to Codex, Antigravity, Claude and Grok, all at once)"],[24.8,30.4,"Before it acts, it stops and waits for your nod."],[31.52,34.88,"Even when you are away."],[35.36,38.72,"By dawn, they were all back."],[38.88,41.6,"(Result: the home page shows seven days, and the tests have run)"],[42.4,45.6,"Shoal. One sentence, many hands."]],"tall-zh":[[1.6,5.6,"夜里，你说了一句话。"],[6.4,10.4,"（输入框里写着：把首页改成能看七天的天气卡片）"],[12.8,16.8,"它们分头去做。"],[17.6,24,"（总控把活派给 Codex、Antigravity、Claude 和 Grok，几家同时在忙）"],[24.8,30.4,"要动手的时候，它停下来，等你点头。"],[31.52,34.88,"你不在电脑前，也行。"],[35.36,38.72,"天亮时，它们都回来了。"],[38.88,41.6,"（结果：首页能看七天，测试也跑过了）"],[42.4,45.6,"群游。一句话，大家分头做。"]],"tall-en":[[1.6,5.6,"One night, you said one sentence."],[6.4,10.4,"(Typed: Make the home page show a seven-day forecast)"],[12.8,16.8,"They split up."],[17.6,24,"(The lead hands work to Codex, Antigravity, Claude and Grok, all at once)"],[24.8,30.4,"Before it acts, it stops and waits for your nod."],[31.52,34.88,"Even when you are away."],[35.36,38.72,"By dawn, they were all back."],[38.88,41.6,"(Result: the home page shows seven days, and the tests have run)"],[42.4,45.6,"Shoal. One sentence, many hands."]]}};window.RELEASE={"version":"","url":"","size":"","minOS":"13","arch":"Apple 芯片"};</script>
+<script>
+(()=>{const r=document.documentElement,q=new URLSearchParams(location.search),got=(k)=>{try{return localStorage.getItem("shoal."+k)}catch{return null}},still=q.has("static");
+const l=q.get("lang")||got("lang")||r.dataset.lang||navigator.language||"zh";const zh=/^zh/i.test(l),up=r.dataset.root;if(zh===!!up){location.replace((up||"en/")+location.search+location.hash);return}r.lang=zh?"zh-CN":"en";
+const w=q.get("water")||got("water"),n=q.get("night")||got("night");
+if(!still){if(["dawn","reef","ember","abyss","ink"].includes(w))r.dataset.hue=w;if(n==="0")r.dataset.theme="white"}
+let gl=false;try{gl=!!document.createElement("canvas").getContext("webgl2")}catch{}
+const calm=still||!gl||matchMedia("(prefers-reduced-motion:reduce)").matches;
+r.classList.add("js",calm?"calm":"alive");
+if(!calm&&innerWidth>=1024&&innerHeight>=600)r.classList.add("show")})()
+</script>
 <!-- ascii-sharks license
 MIT License
 
@@ -38,79 +71,157 @@ SOFTWARE.
 -->
 </head>
 <body>
-<a class="skip" href="#try" data-t="跳到任务分派">跳到任务分派</a>
-<header id="mast" class="top">
-  <a class="mark" href="#surface" aria-label="群游 Shoal"><b data-t="群游">群游</b><i>Shoal</i></a>
-  <nav id="chapters" class="links" aria-label="页面导航" data-t-aria="页面导航">
-    <a href="#dive" data-t="功能">功能</a><a href="#fleet" data-t="支持的 AI">支持的 AI</a><a href="#nod" data-t="安全">安全</a><a href="#floor" data-t="常见问题">常见问题</a>
-    <a href="https://github.com/1518213712-eng/shoal" target="_blank" rel="noopener" data-t="源码">源码</a>
-  </nav>
-  <div class="switches">
-    <div class="seg" role="group" aria-label="语言" data-t-aria="语言"><button type="button" data-lang="zh" lang="zh">中</button><button type="button" data-lang="en" lang="en">EN</button></div>
-    <div class="seg theme-seg" role="group" aria-label="明暗" data-t-aria="明暗"><button type="button" data-theme-pick="black" data-t="黑" data-t-aria="切换到夜间">黑</button><button type="button" data-theme-pick="white" data-t="白" data-t-aria="切换到白天">白</button></div>
-    <a class="download-top" href="#download" data-package-label="下载" data-t="获取">获取</a><button class="nav-trigger" type="button" aria-controls="chapters" aria-expanded="false" data-t-aria="页面菜单">☰</button>
+<a class="skip" href="#download" data-t="跳过演示，直接去下载">跳过演示，直接去下载</a>
+<canvas id="far" aria-hidden="true"></canvas>
+<div class="sea-still" aria-hidden="true"></div>
+<div id="brand" aria-hidden="true"></div>
+<header id="bar">
+  <div class="bar glass">
+    <a class="logo" href="#hero"><img src="media/icon.webp" width="28" height="28" alt=""><b data-t="群游">群游</b><span>Shoal</span></a>
+    <nav data-t-aria="页面导航">
+      <a href="#night" data-t="夜里">夜里</a><a href="#phone" data-t="手机">手机</a><a href="#app" data-t="iPhone App">iPhone App</a><a href="#nod" data-t="点头">点头</a><a href="#fleet" data-t="鱼群">鱼群</a><a href="#faq" data-t="问答">问答</a>
+    </nav>
+    <div class="tools">
+      <button class="ib look" aria-expanded="false" aria-controls="look" data-t-aria="水色、昼夜和语言"><i class="wsw"></i></button>
+      <div id="look">
+        <div class="waters" role="radiogroup" data-t-aria="水色"></div>
+        <button class="ib" id="night-sw" data-t-aria="切换昼夜" aria-pressed="true"></button>
+        <button class="pk" id="lang-sw" data-t-aria="切换到英文" data-t="EN">EN</button>
+      </div>
+      <a class="btn go" data-t="下载" href="#download">下载</a>
+    </div>
   </div>
 </header>
 <main>
-  <section id="surface" class="surface" aria-labelledby="surface-title">
-    <canvas id="scene" aria-hidden="true"></canvas><div class="surface-waterline" data-waterline aria-hidden="true"></div>
-    <div class="surface-copy"><h1 id="surface-title"><span data-t="多个 AI，">多个 AI，</span><span data-t="协同完成一项任务">协同完成一项任务</span></h1>
-      <p class="lead" data-t="群游是一款 macOS 应用。你描述需求，它拆分任务，交给你已在使用的 Claude、Codex 等 AI 同时执行，并汇总结果。">群游是一款 macOS 应用。你描述需求，它拆分任务，交给你已在使用的 Claude、Codex 等 AI 同时执行，并汇总结果。</p>
-      <div class="surface-actions"><a href="#download" class="primary" data-package-label="下载 macOS 版" data-t="获取群游">获取群游</a><button type="button" class="watch" data-cinema><span data-t="观看介绍">观看介绍</span><span aria-hidden="true">↗</span></button></div>
-      <p class="availability" data-release-system></p>
-    </div>
-  </section>
+<div id="show">
+  <div id="rail"><div id="stage">
+    <div class="dev mac" id="other" data-w="1144" data-h="744"><div class="slab"></div><div class="case"><div class="scr"><img class="still" alt=""><div class="live"></div><div class="off"></div></div></div></div>
+    <div class="dev mac" id="mac" data-w="1144" data-h="744"><div class="slab"></div><div class="case"><div class="scr"><noscript><img src="img/mac-ask-zh-night.webp" alt=""></noscript><img class="still" alt="群游在 Mac 上：总控把活派给几位，右边每条鲨鱼是一名成员" data-t-alt="群游在 Mac 上：总控把活派给几位，右边每条鲨鱼是一名成员"><div class="live"></div><div class="off"></div></div></div></div>
+    <div class="line" id="amber" aria-hidden="true"></div>
+    <div class="dev phone" id="phone-dev" data-w="414" data-h="868"><div class="slab"></div><div class="case"><div class="scr"><noscript><img src="img/phone-ask-zh-night.webp" alt=""></noscript><img class="still" alt="同一件事在手机上：Codex 请求运行一条命令，等你点头" data-t-alt="同一件事在手机上：Codex 请求运行一条命令，等你点头"><div class="live"></div><div class="off"></div></div></div></div>
+    <div id="cue"><button class="cue-yes" data-answer="once" data-t="点「允许一次」试试">点「允许一次」试试</button><button class="cue-no" data-answer="no" data-t="或者拒绝">或者拒绝</button><button class="again" data-t="再来一次" hidden>再来一次</button><p role="status" class="sr"></p></div>
+    <small class="demo" data-t="真实界面，演示数据">真实界面，演示数据</small>
+  </div></div>
 
-  <section id="try" class="say" aria-labelledby="try-title"><div class="say-stage">
-    <canvas id="sea" aria-hidden="true"></canvas><canvas id="grains" aria-hidden="true"></canvas>
-    <div class="say-copy"><h2 id="try-title" data-t="任务如何分派">任务如何分派</h2><p class="section-note" data-t="输入一项需求，查看它如何拆分给不同的 AI。">输入一项需求，查看它如何拆分给不同的 AI。</p></div>
-    <p id="said-line" class="said-line"></p>
-    <ol id="split" class="split" data-t-aria="任务分配"></ol>
-    <div class="say-dock">
-      <div class="say-row"><div class="route" role="group" aria-label="任务分派方式" data-t-aria="任务分派方式"><button type="button" data-pick="split" aria-pressed="true" data-t="多 AI 分工">多 AI 分工</button><button type="button" data-pick="solo" aria-pressed="false" data-t="单独交给 Codex">单独交给 Codex</button></div><div id="picks" class="picks" role="group" data-t-aria="示例任务"></div></div>
-      <form id="box" class="box"><label class="sr" for="say" data-t="输入你的需求">输入你的需求</label><input id="say" type="text" maxlength="60" autocomplete="off" placeholder="输入你的需求" data-t-ph="输入你的需求"><button id="send" class="send" type="submit" data-t="查看分派">查看分派</button></form>
-      <p class="tiny" data-t="网页演示，不会调用任何 AI。">网页演示，不会调用任何 AI。</p>
+  <section id="hero"><div class="pane">
+    <h1><span data-t="一句话，">一句话，</span><span data-t="放出一群 AI。">放出一群 AI。</span></h1>
+    <div class="intro">
+      <p class="lead" data-t="群游把 Claude、Codex、Gemini、Grok 放在一处。你在 Mac 或 iPhone 上说要做什么，它们分头做完，再交回来。">群游把 Claude、Codex、Gemini、Grok 放在一处。你在 Mac 或 iPhone 上说要做什么，它们分头做完，再交回来。</p>
+      <div class="acts">
+        <a class="btn go big" data-get="mac" href="https://github.com/1518213712-eng/shoal/releases/download/v0.3.0/Shoal-0.3.0-arm64.dmg"><svg class="ic" viewBox="0 0 16 16"><path d="M8 2.500v8M4.500 7.500 8 11l3.500-3.500M3 13.500h10"/></svg><span data-t="下载 Mac 版">下载 Mac 版</span></a>
+        <a class="btn go big ios" data-get="iphone" href="https://github.com/1518213712-eng/shoal/releases/download/v0.3.0/Shoal-0.3.0-unsigned.ipa"><svg class="ic" viewBox="0 0 16 16"><path d="M5 1.500h6a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1ZM7.200 12.200h1.600"/></svg><span data-t="下载 iPhone 版">下载 iPhone 版</span></a>
+        <p class="also"><button class="text" id="watch"><svg class="ic" viewBox="0 0 16 16"><path d="M5 3.500v9l7-4.500z"/></svg><span data-t="看短片">看短片</span></button><a class="text" href="https://github.com/1518213712-eng/shoal">GitHub</a><small data-t="免费开源。iPhone 版要自己签名">免费开源。iPhone 版要自己签名</small></p>
+      </div>
     </div>
   </div></section>
 
-  <section id="film" class="film" aria-labelledby="film-title"><div class="film-track"><div class="film-stage">
-    <h2 id="film-title"><span data-t="产品介绍">产品介绍</span><span data-t="45 秒">45 秒</span></h2>
-    <div class="film-frame"><video controls playsinline preload="metadata" poster="media/film/wide-zh-poster.webp" aria-label="群游短片" data-t-aria="播放群游短片"></video><button class="film-play" type="button" data-film-play aria-label="播放群游短片" data-t-aria="播放群游短片"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.2v13.6L19 12Z" fill="currentColor"/></svg></button><img id="film-still" class="film-still" alt="" hidden><p class="media-missing" data-t="短片还在做">短片还在做</p></div>
-    <button class="script-link" type="button" data-cinema data-t="放大观看与文字稿">放大观看与文字稿</button>
-  </div></div></section>
-
-  <section id="dive" class="dive" aria-labelledby="dive-title"><h2 id="dive-title" class="dive-title" data-t="主要功能">主要功能</h2>
-    <div class="dive-track"><div class="dive-stage"><button id="enlarge" type="button" data-t-aria="放大界面"><span id="plane"></span></button><div id="dive-phone" aria-hidden="true"></div>
-      <div class="dive-says" id="product-shot" role="tabpanel"></div><div class="stops" role="tablist" aria-label="查看群游界面" data-t-aria="查看群游界面"></div></div></div></section>
-
-  <section id="fleet" class="fleet" aria-labelledby="fleet-title"><div class="fleet-track"><div class="fleet-stage">
-    <ol id="plates" class="plates"></ol><canvas id="fleet-sea" aria-hidden="true"></canvas>
-    <div class="fleet-copy"><h2 id="fleet-title" data-t="支持的 AI">支持的 AI</h2><p data-t="使用已登录的订阅账号，也可以填写 API 密钥。群游本身不提供模型。">使用已登录的订阅账号，也可以填写 API 密钥。群游本身不提供模型。</p></div>
-    <div id="plate-index" class="plate-index" role="group" aria-label="AI 厂商" data-t-aria="AI 厂商"></div>
-  </div></div></section>
-
-  <section id="lanes" class="tide" aria-labelledby="lanes-title"><div class="tide-track"><div class="tide-stage">
-    <canvas id="tide-sea" aria-hidden="true"></canvas><canvas id="tide-shark" aria-hidden="true"></canvas>
-    <h2 id="lanes-title" data-t="额度用尽时如何处理">额度用尽时如何处理</h2><p class="section-note tide-note" data-t="以一晚的执行过程为例，水位表示当前 AI 的剩余额度。">以一晚的执行过程为例，水位表示当前 AI 的剩余额度。</p>
-    <div class="tide-read"><p class="tide-clock"><b id="tide-time">21:00</b><span id="tide-who"></span></p><ol id="tales" class="tales"></ol></div>
-    <div class="tide-hours" aria-hidden="true"><span>21</span><span>22</span><span>23</span><span>0</span><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span></div>
-  </div></div></section>
-
-  <section id="nod" class="nod" aria-labelledby="nod-title"><div class="nod-stage">
-    <canvas id="nod-sea" aria-hidden="true"></canvas><canvas id="nod-line" aria-hidden="true"></canvas>
-    <div class="nod-copy"><h2 id="nod-title" data-t="执行前由你确认">执行前由你确认</h2><p class="section-note" data-t="执行前显示完整命令和选项。">执行前显示完整命令和选项。</p></div>
-    <div class="nod-gap" aria-hidden="true"></div>
-    <div class="nod-side"><div id="askbox" class="askbox" role="group" aria-label="电脑上的确认框" data-t-aria="电脑上的确认框"></div><p id="ask-said" class="said" aria-live="polite"></p></div>
-    <div id="nod-phone" class="nod-phone" role="group" aria-label="手机上的同一条" data-t-aria="手机上的同一条"></div>
+  <section id="night"><div class="pane">
+    <div class="words">
+      <h2><span data-t="额度用完，">额度用完，</span><span data-t="也不停。">也不停。</span></h2>
+      <p data-t="活停在半路等着。额度一回来，屏幕黑着也自己接着做。">活停在半路等着。额度一回来，屏幕黑着也自己接着做。</p>
+      <div class="pic duo"><div class="unlit"></div><img data-still="phone-n0300" src="img/phone-n0300-zh-night.webp" loading="lazy" alt="Mac 的屏幕黑着，手机上看得见 Codex 正接着做" data-t-alt="Mac 的屏幕黑着，手机上看得见 Codex 正接着做"></div>
+      <canvas id="clock" width="1" height="1" aria-hidden="true"></canvas>
+      <p class="now" role="status"></p>
+      <button class="btn" id="handoff" data-t="不等了，改派给 Claude">不等了，改派给 Claude</button>
+      <p class="fine" data-t="要接着电源；用电池时剩 20% 以上也行。合上盖子会睡。">要接着电源；用电池时剩 20% 以上也行。合上盖子会睡。</p>
+    </div>
+    <div class="course" aria-hidden="true"><canvas></canvas><ol></ol></div>
+    <ol class="log"><li><time>23:00</time><span data-t="Codex 正在做。">Codex 正在做。</span></li><li><time>23:10</time><span data-t="Codex 的额度用完，活停在这里。">Codex 的额度用完，活停在这里。</span></li><li><time>23:25</time><span data-t="手机上点熄屏。屏幕黑了，Mac 醒着。">手机上点熄屏。屏幕黑了，Mac 醒着。</span></li><li><time>03:00</time><span data-t="额度回来，Codex 自己接着做。屏幕还是黑的。">额度回来，Codex 自己接着做。屏幕还是黑的。</span></li><li><time>03:41</time><span data-t="做完，交回来了。">做完，交回来了。</span></li><li><time>07:30</time><span data-t="早上，手机弹一条提醒：做完了。">早上，手机弹一条提醒：做完了。</span></li><li><time>07:32</time><span data-t="在手机上点亮，输密码解锁。">在手机上点亮，输密码解锁。</span></li><li><time>07:34</time><span data-t="打开就是结果。">打开就是结果。</span></li></ol>
   </div></section>
 
-  <section id="download" class="download" aria-labelledby="download-title"><div class="download-inner"><div class="download-copy"><h2 id="download-title" data-package-label="下载群游" data-t="获取群游">获取群游</h2><div class="download-product"><img src="media/icon.webp" alt="群游" width="72" height="72"><div><p class="download-version" data-release-version></p><p class="download-meta"><span data-release-size></span><span data-release-system></span></p></div></div><a class="download-action primary" data-release-link href="https://github.com/1518213712-eng/shoal" target="_blank" rel="noopener" data-t="在 GitHub 查看源码">在 GitHub 查看源码</a>
-      <a class="download-action watch" data-release-source hidden href="https://github.com/1518213712-eng/shoal" target="_blank" rel="noopener" data-t="源码">源码</a><p class="download-small" data-package-label="目前仅提供 macOS 版。" data-t="安装包尚未发布，目前需要自行编译。">安装包尚未发布，目前需要自行编译。</p></div><ol class="install-steps"><li><b>01</b><span data-package-label="下载并拖入「应用程序」文件夹" data-t="从 GitHub 获取源码并在 Mac 上编译">从 GitHub 获取源码并在 Mac 上编译</span></li><li><b>02</b><span data-t="登录已有的 AI 账号，或填写 API 密钥">登录已有的 AI 账号，或填写 API 密钥</span></li><li><b>03</b><span data-t="选择项目文件夹，输入第一项任务">选择项目文件夹，输入第一项任务</span></li></ol></div></section>
+  <section id="phone"><div class="pane">
+    <div class="words">
+      <h2><span data-t="整台 Mac，">整台 Mac，</span><span data-t="在手里。">在手里。</span></h2>
+      <div class="trio"><img data-still="phone-control" src="img/phone-control-zh-night.webp" loading="lazy" alt="手机当触控板，屏幕上半截是那台 Mac" data-t-alt="手机当触控板，屏幕上半截是那台 Mac"><img data-still="phone-power" src="img/phone-power-zh-night.webp" loading="lazy" alt="手机上的电脑面板：锁屏、熄屏，电脑不睡" data-t-alt="手机上的电脑面板：锁屏、熄屏，电脑不睡"><img data-still="phone-transfer" src="img/phone-transfer-zh-night.webp" loading="lazy" alt="手机上的中转站：文件、照片和文字" data-t-alt="手机上的中转站：文件、照片和文字"></div>
+      <div class="six" role="tablist" aria-orientation="vertical" data-t-aria="手机上能做的六件事"><div><b data-t="看它们做到哪了">看它们做到哪了</b><span data-t="谁在做、做到哪一步、用了多久。">谁在做、做到哪一步、用了多久。</span></div><div><b data-t="点头，或者拒绝">点头，或者拒绝</b><span data-t="要跑的命令先给你看，在哪儿都能批。">要跑的命令先给你看，在哪儿都能批。</span></div><div><b data-t="当触控板和键盘">当触控板和键盘</b><span data-t="在手机上划，Mac 的指针跟着走。">在手机上划，Mac 的指针跟着走。</span></div><div><b data-t="熄屏、锁屏，再叫回来">熄屏、锁屏，再叫回来</b><span data-t="屏幕黑了电脑还醒着，随时点亮、解锁。">屏幕黑了电脑还醒着，随时点亮、解锁。</span></div><div><b data-t="中转站">中转站</b><span data-t="文件、照片、文字，两边放，两边取。">文件、照片、文字，两边放，两边取。</span></div><div><b data-t="复制了直接粘贴">复制了直接粘贴</b><span data-t="App 开着时自动对上；浏览器贴进中转站。">App 开着时自动对上；浏览器贴进中转站。</span></div></div>
+      <p class="fine"><span data-t="在 Mac 上输入手机显示的 6 位数字就连上，扫码也行。">在 Mac 上输入手机显示的 6 位数字就连上，扫码也行。</span><br><span data-t="这些用手机浏览器就能做，不用装。">这些用手机浏览器就能做，不用装。</span></p>
+    </div>
+  </div></section>
 
-  <section id="floor" class="floor" aria-labelledby="floor-title"><div class="floor-head"><h2 id="floor-title" data-t="常见问题">常见问题</h2></div><div id="strata" class="strata"></div></section>
+  <section id="app"><div class="pane">
+    <div class="words">
+      <h2><span data-t="不用打开，">不用打开，</span><span data-t="也知道。">也知道。</span></h2>
+      <p class="fine tag" data-t="iPhone App 的真实截图">iPhone App 的真实截图</p>
+      <div class="beats"><div class="beat" data-beat="alert"><div class="crop" data-from="widget-lock"><img data-app="alert" src="img/app-alert-zh.webp" loading="lazy" alt="锁着屏，也弹出来" data-t-alt="锁着屏，也弹出来"></div><b data-t="锁着屏，也弹出来">锁着屏，也弹出来</b><span data-t="要你点头，或者做完了，App 自己弹提醒。">要你点头，或者做完了，App 自己弹提醒。</span></div><div class="beat" data-beat="widget"><div class="crop" data-from="widget-home"><img data-app="widget" src="img/app-widget-zh.webp" loading="lazy" alt="抬手就看见" data-t-alt="抬手就看见"></div><b data-t="抬手就看见">抬手就看见</b><span data-t="在做几件、等你几件，都在桌面上。一键开始新对话。">在做几件、等你几件，都在桌面上。一键开始新对话。</span></div><div class="beat" data-beat="chat"><div class="crop" data-from="app-chat"><img data-app="chat" src="img/app-chat-zh.webp" loading="lazy" alt="iOS 26 的液态玻璃" data-t-alt="iOS 26 的液态玻璃"></div><b data-t="iOS 26 的液态玻璃">iOS 26 的液态玻璃</b><span data-t="按钮和卡片是系统的玻璃，水从底下透上来。">按钮和卡片是系统的玻璃，水从底下透上来。</span></div><div class="beat" data-beat="unlock"><div class="crop" data-from="app-unlock"><img data-app="unlock" src="img/app-unlock-zh.webp" loading="lazy" alt="看一眼，Mac 就开了" data-t-alt="看一眼，Mac 就开了"></div><b data-t="看一眼，Mac 就开了">看一眼，Mac 就开了</b><span data-t="密码只存在这台 iPhone 里，用面容取。">密码只存在这台 iPhone 里，用面容取。</span></div></div>
+      <p class="fine"><a class="text" href="#get-iphone" data-t="怎么装到 iPhone 上">怎么装到 iPhone 上</a></p>
+    </div>
+  </div></section>
+
+  <section id="others"><div class="pane">
+    <div class="words">
+      <h2><span data-t="另一台 Mac，">另一台 Mac，</span><span data-t="也一样。">也一样。</span></h2>
+      <p data-t="填上它的地址，到那台上输 6 位数字，就连上了。能做的事和手机一样。">填上它的地址，到那台上输 6 位数字，就连上了。能做的事和手机一样。</p>
+      <div class="pic"><img data-still="mac-other" src="img/mac-other-zh-night.webp" loading="lazy" alt="在这台 Mac 上填了地址，弹出的窗口里是 6 位配对码" data-t-alt="在这台 Mac 上填了地址，弹出的窗口里是 6 位配对码"></div>
+      <button class="btn go big" id="join" data-t="连上那台 Mac">连上那台 Mac</button>
+      <p class="fine" data-t="在同一个局域网里，合了盖、没电睡着的也能叫醒。插着网线更灵。">在同一个局域网里，合了盖、没电睡着的也能叫醒。插着网线更灵。</p>
+    </div>
+  </div></section>
+
+  <section id="nod"><div class="pane">
+    <div class="words">
+      <h2><span data-t="要动手，">要动手，</span><span data-t="先问你。">先问你。</span></h2>
+      <div class="pic"><img data-still="mac-ask" src="img/mac-ask-zh-night.webp" loading="lazy" alt="确认卡：Codex 请求运行 npm install date-fns --save，可以允许一次、本项目始终允许或拒绝" data-t-alt="确认卡：Codex 请求运行 npm install date-fns --save，可以允许一次、本项目始终允许或拒绝"></div>
+      <div class="three"><button class="btn go" data-answer="once" data-t="允许一次">允许一次</button><button class="btn" data-answer="always" data-t="本项目始终允许">本项目始终允许</button><button class="btn" data-answer="no" data-t="拒绝">拒绝</button></div>
+      <p class="now" role="status"></p>
+      <ul class="facts">
+        <li data-t="对话和设置存在你的 Mac 上。任务和相关文件会发给干活的 AI 服务商。">对话和设置存在你的 Mac 上。任务和相关文件会发给干活的 AI 服务商。</li>
+        <li data-t="手机和 Mac 之间传的内容是加密的。同一个 Wi‑Fi 里直接连，在外面走 Cloudflare 隧道。">手机和 Mac 之间传的内容是加密的。同一个 Wi‑Fi 里直接连，在外面走 Cloudflare 隧道。</li>
+        <li data-t="命令行提出要运行命令、修改文件时会先问你。它没提出的，群游拦不住。">命令行提出要运行命令、修改文件时会先问你。它没提出的，群游拦不住。</li>
+      </ul>
+    </div>
+  </div></section>
+</div>
+
+<section id="film">
+  <h2><span data-t="看它们">看它们</span><span data-t="一起开工。">一起开工。</span></h2>
+  <div class="reel"><video playsinline muted loop preload="none"></video><button class="play"><svg class="ic" viewBox="0 0 16 16"><path d="M5 3.500v9l7-4.500z"/></svg><span data-t="从头播放，带声音">从头播放，带声音</span></button></div>
+</section>
+
+<section id="fleet" tabindex="-1">
+  <h2><span data-t="你常用的 AI，">你常用的 AI，</span><span data-t="是哪条鲨鱼？">是哪条鲨鱼？</span></h2>
+  <div class="swim"><img class="still" alt=""></div>
+  <div class="who">
+    <p class="kin" aria-live="polite"></p>
+    <div class="icons" role="radiogroup" data-t-aria="选一家"></div>
+  </div>
+</section>
+
+<section id="download">
+  <div class="swarm"><img data-art="giant" src="img/giant.webp" loading="lazy" alt=""></div>
+  <h2 data-t="放它们下水。">放它们下水。</h2>
+  <div class="gets">
+    <div class="get" id="get-mac">
+      <a class="btn go big" data-get="mac" href="https://github.com/1518213712-eng/shoal/releases/download/v0.3.0/Shoal-0.3.0-arm64.dmg"><b data-t="下载 Mac 版">下载 Mac 版</b><small data-meta="mac">0.3.0 · 107 MB · macOS 13 以上 · Apple 芯片</small></a>
+      <ol class="steps">
+        <li><b data-t="拖进应用程序">拖进应用程序</b><span data-t="打开 .dmg，把「群游」拖进 Applications。">打开 .dmg，把「群游」拖进 Applications。</span></li>
+        <li><b data-t="先双击一次">先双击一次</b><span data-t="没有经过苹果公证，系统会拦一下。关掉提示。">没有经过苹果公证，系统会拦一下。关掉提示。</span></li>
+        <li><b data-t="点「仍要打开」">点「仍要打开」</b><span data-t="在「系统设置 › 隐私与安全性」最下面。">在「系统设置 › 隐私与安全性」最下面。</span></li>
+      </ol>
+    </div>
+    <div class="get" id="get-iphone">
+      <a class="btn go big" data-get="iphone" href="https://github.com/1518213712-eng/shoal/releases/download/v0.3.0/Shoal-0.3.0-unsigned.ipa"><b data-t="下载 iPhone 版">下载 iPhone 版</b><small data-meta="iphone">0.3.0 · 20 MB · iOS 26 以上</small></a>
+      <ol class="steps">
+        <li><b data-t="自己签名">自己签名</b><span data-t="安装包没有签名。用你的 Apple 账号和签名工具签一次，装进手机。">安装包没有签名。用你的 Apple 账号和签名工具签一次，装进手机。</span></li>
+        <li><b data-t="信任自己的账号">信任自己的账号</b><span data-t="在「设置 › 通用 › VPN 与设备管理」。">在「设置 › 通用 › VPN 与设备管理」。</span></li>
+        <li><b data-t="输 6 位数字">输 6 位数字</b><span data-t="App 上显示，在 Mac 的「连接」里输进去。">App 上显示，在 Mac 的「连接」里输进去。</span></li>
+      </ol>
+      <p class="else"><b data-t="不装也能用">不装也能用</b><span data-t="用手机浏览器打开，对话、批准、操控都一样。">用手机浏览器打开，对话、批准、操控都一样。</span></p>
+    </div>
+  </div>
+  <details class="src"><summary data-t="从源码编译">从源码编译</summary><p data-t="需要 Xcode 命令行工具和 Node.js 22.15 或更新版本。">需要 Xcode 命令行工具和 Node.js 22.15 或更新版本。</p><pre tabindex="0">git clone https://github.com/1518213712-eng/shoal.git
+cd shoal
+npm ci
+npm run dev</pre><button class="btn" id="copy" data-t="复制命令">复制命令</button></details>
+</section>
+
+<section id="faq"><h2 data-t="常见问题">常见问题</h2><div class="qa"><details><summary data-t="夜里会不会停？">夜里会不会停？</summary><p data-t="额度用完，活会停下来等，恢复了自己接着做，屏幕黑着也一样。Mac 要接着电源，或者电池剩 20% 以上；合上盖子会睡。">额度用完，活会停下来等，恢复了自己接着做，屏幕黑着也一样。Mac 要接着电源，或者电池剩 20% 以上；合上盖子会睡。</p></details><details><summary data-t="熄屏以后还能连吗？">熄屏以后还能连吗？</summary><p data-t="能，手机随时可以把屏幕点亮。锁着的话，输这台 Mac 的登录密码解锁。">能，手机随时可以把屏幕点亮。锁着的话，输这台 Mac 的登录密码解锁。</p></details><details><summary data-t="关机能叫醒吗？">关机能叫醒吗？</summary><p data-t="不能，要有人到电脑前按开机键。">不能，要有人到电脑前按开机键。</p></details><details><summary data-t="iPhone 版怎么装？">iPhone 版怎么装？</summary><p data-t="安装包没有签名，要用自己的 Apple 账号和签名工具装，iOS 26 起。免费账号签一次管 7 天，到期再签。">安装包没有签名，要用自己的 Apple 账号和签名工具装，iOS 26 起。免费账号签一次管 7 天，到期再签。</p></details><details><summary data-t="手机要装东西吗？">手机要装东西吗？</summary><p data-t="不用，手机浏览器打开就能对话、批准、操控。用固定地址时，把网页加到主屏幕，也能收提醒。">不用，手机浏览器打开就能对话、批准、操控。用固定地址时，把网页加到主屏幕，也能收提醒。</p></details><details><summary data-t="人在外面能连吗？">人在外面能连吗？</summary><p data-t="能，经 Cloudflare 的隧道，用临时网址或你自己的域名。内容是加密的，群游没有自己的服务器。">能，经 Cloudflare 的隧道，用临时网址或你自己的域名。内容是加密的，群游没有自己的服务器。</p></details><details><summary data-t="中转站的东西存在哪？">中转站的东西存在哪？</summary><p data-t="存在你正看着的那台 Mac 上，每台各有一份。单个最大 1 GB，7 天后自动清掉。">存在你正看着的那台 Mac 上，每台各有一份。单个最大 1 GB，7 天后自动清掉。</p></details><details><summary data-t="哪些会先问我？">哪些会先问我？</summary><p data-t="AI 提出要运行命令、改文件时，会停下来等你点头。它没提就做的群游拦不住，重要的文件夹请先备份。">AI 提出要运行命令、改文件时，会停下来等你点头。它没提就做的群游拦不住，重要的文件夹请先备份。</p></details><details><summary data-t="哪些机器能用？">哪些机器能用？</summary><p data-t="Mac 要 macOS 13 起、Apple 芯片，iPhone App 要 iOS 26 起。别的手机用浏览器。">Mac 要 macOS 13 起、Apple 芯片，iPhone App 要 iOS 26 起。别的手机用浏览器。</p></details></div></section>
 </main>
-<footer id="end" class="end"><canvas id="end-sea" class="end-sea" aria-hidden="true"></canvas><div class="end-inner"><p class="name"><span data-t="群游">群游</span><i>Shoal</i></p><p class="end-line" data-t="多 AI 协作的 macOS 工作台">多 AI 协作的 macOS 工作台</p><div class="footer-links"><div><b data-t="产品">产品</b><a href="#dive" data-t="功能">功能</a><a href="#fleet" data-t="支持的 AI">支持的 AI</a><a href="#download" data-package-label="下载" data-t="获取">获取</a></div><div><b data-t="帮助">帮助</b><a href="#floor" data-t="常见问题">常见问题</a><button type="button" data-cinema data-t="观看介绍">观看介绍</button></div></div><p class="copyright"><span data-t="© 2026 群游">© 2026 群游</span> · <a href="https://github.com/1518213712-eng/shoal" target="_blank" rel="noopener" data-t="源码">源码</a> · Apache-2.0</p></div></footer>
-<dialog id="cinema"><div class="dialog-inner"><header><h2 data-t="群游短片">群游短片</h2><button type="button" data-close aria-label="关闭" data-t-aria="关闭">×</button></header><video id="release" controls playsinline preload="none"></video><p id="problem" role="status" hidden></p><div class="footage"><button data-cut="wide" data-t="横版">横版</button><button data-cut="tall" data-t="竖版">竖版</button><a id="raw-movie" target="_blank" rel="noopener" data-t="单独打开影片">单独打开影片</a></div><details class="transcript"><summary data-t="文字稿">文字稿</summary><ol></ol></details></div></dialog>
-<dialog id="viewer"><div class="dialog-inner"><header><h2 id="view-title"></h2><button type="button" data-close aria-label="关闭" data-t-aria="关闭">×</button></header><div class="lightbox"><img id="large" alt=""></div><div class="footage"><button class="previous" data-t="上一张">上一张</button><button class="zoom" data-t="查看原尺寸">查看原尺寸</button><button class="next" data-t="下一张">下一张</button></div></div></dialog>
+<footer>
+  <a href="https://github.com/1518213712-eng/shoal">GitHub</a><a href="https://github.com/1518213712-eng/shoal/releases">Releases</a><a href="LICENSE-ascii-sharks.txt" data-t="鲨鱼画法的许可">鲨鱼画法的许可</a><a href="NotoSansSC-OFL.txt" data-t="字体许可">字体许可</a>
+  <p data-t="Apache 2.0 许可。群游与各 AI 厂商没有隶属关系，名称和图标归各自所有。">Apache 2.0 许可。群游与各 AI 厂商没有隶属关系，名称和图标归各自所有。</p>
+</footer>
+<canvas id="near" aria-hidden="true"></canvas>
+<noscript><p class="nojs">Claude · 大锤头鲨<br>Codex · 灰鲭鲨<br>Antigravity · 长尾鲨<br>Grok · 大白鲨<br>OpenCode · 虎鲨<br>Kimi · 豹纹鲨<br>千问 · 鲸鲨<br>MiniMax · 护士鲨<br>WorkBuddy · 锤头鲨<br><a href="en/">English</a></p></noscript>
+<script>window.RELEASE={"mac":{"version":"0.3.0","url":"https://github.com/1518213712-eng/shoal/releases/download/v0.3.0/Shoal-0.3.0-arm64.dmg","size":"107 MB","minOS":"macOS 13","arch":"Apple 芯片"},"iphone":{"version":"0.3.0","url":"https://github.com/1518213712-eng/shoal/releases/download/v0.3.0/Shoal-0.3.0-unsigned.ipa","size":"20 MB","minOS":"iOS 26"}};window.SHOTS={"alert":"widget-lock","widget":"widget-home","chat":"app-chat","screen":"app-screen","shelf":"app-shelf","unlock":"app-unlock"};</script>
 <script src="main.js" defer></script>
 </body></html>

@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="black">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>群游</title><link rel="stylesheet" href="mac.css"><script src="boot.js"></script></head>
+<body>
+<section id="water" data-ta="池子" aria-label="池子"><canvas id="sea" aria-hidden="true"></canvas><div id="sky"></div><div id="rail" hidden></div><div id="fins"></div><div id="rows"></div><div id="tags"></div></section>
+<nav id="side" class="glass" data-ta="项目与对话" aria-label="项目与对话"><i class="glide" aria-hidden="true"></i><div class="in"></div></nav>
+<section id="welcome" data-ta="新手引导" aria-label="新手引导" hidden></section>
+<main id="work">
+  <header id="head"></header>
+  <div id="crew" data-ta="这段对话里的成员" aria-label="这段对话里的成员" hidden></div>
+  <div id="chat" tabindex="-1"><div id="talk" aria-live="polite"></div></div>
+  <div id="raft">
+    <button type="button" id="jumpLatest" data-act="latest" hidden></button>
+    <div id="queue"></div>
+    <div id="dock" class="glass">
+      <div id="askw"><div id="ask" role="alert"></div></div>
+      <form id="box">
+        <div id="recipient">
+          <button id="who" class="pk" type="button" data-panel="who" aria-haspopup="dialog"></button>
+          <div id="to"></div>
+          <button id="expandDraft" class="ib" type="button" data-act="expandDraft" aria-controls="text" aria-expanded="false"></button>
+        </div>
+        <p id="routeWarning" role="status" hidden></p>
+        <div id="files"></div>
+        <textarea id="text" rows="1" data-ta="输入消息" aria-label="输入消息"></textarea>
+        <div class="bar">
+          <button class="ib" type="button" data-act="attach" data-ta="添加附件" aria-label="添加附件"><svg class="ic" viewBox="0 0 16 16"><path d="M5 9.5 10.4 4a1.55 1.55 0 0 1 2.2 2.2L6.4 12.4a2.95 2.95 0 0 1-4.2-4.2l6.2-6.1a4 4 0 0 1 5.7 5.7l-5.7 5.7"/></svg></button>
+          <button id="model" class="pk" type="button" data-panel="model" aria-haspopup="dialog"></button>
+          <button id="speed" class="pk" type="button" data-pop="speed" aria-haspopup="menu" hidden></button>
+          <button id="mode" class="pk" type="button" data-pop="mode" aria-haspopup="menu"></button>
+          <span class="grow"></span>
+          <button id="use" class="pk" type="button" data-panel="use" aria-haspopup="dialog" data-ta="上下文与用量" aria-label="上下文与用量"></button>
+          <small id="draftHelp" hidden></small>
+          <button id="pauseWork" class="ib" type="button" data-act="pauseWork" hidden><i class="sq"></i></button>
+          <button id="send" type="submit"></button>
+        </div>
+      </form>
+      <p id="only" hidden></p>
+    </div>
+  </div>
+</main>
+<div id="tbar"><span id="tbar-side"></span><h2 data-t="分工表">分工表</h2><p data-t="为每类任务指定首选与备选">为每类任务指定首选与备选</p><div id="tbar-spread"></div><button class="btn" type="button" data-act="page" data-id="" data-t="完成">完成</button></div>
+<section id="quota" class="page" data-ta="额度" aria-label="额度" hidden></section>
+<section id="pair" class="page" data-ta="连接" aria-label="连接" hidden></section>
+<section id="tray" class="page" data-ta="中转站" aria-label="中转站" hidden></section>
+<section id="settings" class="page" data-ta="设置" aria-label="设置" hidden></section>
+<section id="memo" class="page" data-ta="共同记忆" aria-label="共同记忆" hidden></section>
+<section id="motion" hidden data-ta="动作说明" aria-label="动作说明"></section>
+<button type="button" id="quoteDraft" hidden></button>
+<div id="pop" class="glass" role="menu" hidden><div class="in"></div></div>
+<div id="find" hidden role="dialog" aria-modal="true" data-ta="搜索" aria-label="搜索"><div class="glass">
+<label id="fh"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 11.500a4.500 4.500 0 1 0 0-9 4.500 4.500 0 0 0 0 9ZM10.500 10.500 14 14"/></svg><input id="fq" role="combobox" aria-expanded="true" aria-controls="fl" aria-autocomplete="list" data-tp="搜对话、搜说过的话，或者直接执行" placeholder="搜对话、搜说过的话，或者直接执行" data-ta="搜对话、搜说过的话，或者直接执行" aria-label="搜对话、搜说过的话，或者直接执行" autocomplete="off" spellcheck="false"><kbd>esc</kbd></label>
+<i id="fscan" aria-hidden="true"></i>
+<div id="fb"><div id="fl" role="listbox" data-ta="搜索" aria-label="搜索"></div><aside id="fp"></aside></div>
+<footer id="ff"><span></span><small role="status"></small></footer></div></div>
+<div id="toast" class="glass" role="status" hidden></div>
+<script src="mac.js"></script>
+<!--
+鲨鱼画法来自 ascii-sharks
+MIT License
+
+Copyright (c) 2026 drewdi
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+-->
+</body></html>

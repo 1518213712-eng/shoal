@@ -57,7 +57,7 @@ if (await exists(at("src/live/stills"))) for (const f of await readdir(at("src/l
 for (const l of ["zh", "en"]) for (const n of ["night", "day"]) if (!(await exists(path.join(out, "img", `phone-start-${l}-${n}.webp`)))) await copyFile(path.join(out, "img", `phone-talk-${l}-${n}.webp`), path.join(out, "img", `phone-start-${l}-${n}.webp`));
 await mkdir(path.join(out, "media/film"), { recursive: true }); await copyFile(at("media/icon.webp"), path.join(out, "media/icon.webp"));
 let films = 0; for (const cut of ["wide", "tall"]) for (const l of ["zh", "en"]) for (const tail of [".mp4", ".vtt", "-poster.webp"]) { const f = `${cut}-${l}${tail}`; if (await exists(at("media/film", f))) { await copyFile(at("media/film", f), path.join(out, "media/film", f)); films += tail === ".mp4"; } }
-await copyFile(path.join(root, "app/src/ascii-sharks/LICENSE"), path.join(out, "LICENSE-ascii-sharks.txt")); await copyFile(path.join(root, "app/fonts/JetBrainsMono-OFL.txt"), path.join(out, "JetBrainsMono-OFL.txt")); await copyFile(at("fonts/NotoSansSC-OFL.txt"), path.join(out, "NotoSansSC-OFL.txt"));
+await copyFile(path.join(root, "app/src/ascii-sharks/LICENSE"), path.join(out, "LICENSE-ascii-sharks.txt")); await copyFile(path.join(root, "app/fonts/JetBrainsMono-OFL.txt"), path.join(out, "JetBrainsMono-OFL.txt")); await copyFile(path.join(root, "app/fonts/ShoalSerif-OFL.txt"), path.join(out, "ShoalSerif-OFL.txt")); await copyFile(at("fonts/NotoSansSC-OFL.txt"), path.join(out, "NotoSansSC-OFL.txt"));
 const live = await buildLive(out);
 await rm(goal, { recursive: true, force: true }); await mkdir(path.dirname(goal), { recursive: true }); await rename(out, goal);
 console.log(`site 已编到 ${path.relative(root, goal)}：短片 ${films}/4，屏里的真软件 ${live.files} 个文件`);

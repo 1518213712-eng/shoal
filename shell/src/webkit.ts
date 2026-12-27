@@ -87,8 +87,8 @@ export function openWebKit(o: WebKitOptions): WebKitHandle {
     }
   });
   const end = () => { for (const fn of gone) fn(); hear.clear(); gone.clear(); };
-  c.on("exit", end);
-  c.on("error", end);
+  // exit 时管道里可能还留着最后一条读数。
+  c.on("close", end);
   return {
     on: (fn) => { hear.add(fn); },
     onExit: (fn) => { gone.add(fn); },
@@ -116,17 +116,17 @@ function once(args: string[], ms: number): Promise<OnceResult> {
       try { c.kill("SIGKILL"); } catch { /* 已经没了 */ }
       finish(false);
     }, ms);
-    c.on("exit", (code) => finish(!timedOut && code === 0));
+    c.on("close", (code) => finish(!timedOut && code === 0));
     c.on("error", () => finish(false));
   });
 }
 
-/** 这个存储里 cookie 的个数（只数个数，不看内容）；起不来就当 0。 */
-export async function countCookies(store: string): Promise<number> {
+/** 这个存储里 cookie 的个数（只数个数，不看内容）；起不来时不能据此判断用户没有登录。 */
+export async function countCookies(store: string): Promise<number | undefined> {
   const result = await once(["count", "--store", store], 10_000);
-  if (!result.ok) return 0;
+  if (!result.ok || !result.output) return;
   const n = Number(result.output);
-  return Number.isInteger(n) && n > 0 ? n : 0;
+  return Number.isInteger(n) && n >= 0 ? n : undefined;
 }
 
 /** 删掉这个存储（退出登录）。 */

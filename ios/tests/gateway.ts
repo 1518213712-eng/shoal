@@ -1,5 +1,6 @@
 // 联调用的假电脑：真的握手加密、真的采集窗口（无头 Chrome 开 ?fake），规矩照 hub/src/remote/gateway.ts：
 // 查来源、查消息形状、一张码只认第一次。界面测试从 /ctl 指挥它、问它收到了什么。只听本机随机端口。
+import { build } from "esbuild";
 import { randomBytes } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import http from "node:http";
@@ -15,6 +16,8 @@ if (process.argv.includes("--more")) {
   await new Promise<void>(() => {});
 }
 const root = path.resolve(import.meta.dirname, "../.."), capture = path.join(root, "shell/capture");
+// 单独跑联调时仓库里的 dist 可能还是上次打包的版本。
+const script = (await build({ entryPoints: [path.join(capture, "capture.ts")], bundle: true, write: false, platform: "browser" })).outputFiles[0]!.contents;
 type Msg = Record<string, any>;
 interface Conn { ws: WebSocket; ch: Channel }
 
@@ -122,7 +125,7 @@ const server = http.createServer(async (req, res) => {
   }
   const file = { "/capture/index.html": "index.html", "/capture/dist/capture.js": "dist/capture.js" }[url.pathname];
   if (!file) return void res.writeHead(404).end();
-  res.writeHead(200, { "Content-Type": file.endsWith("js") ? "text/javascript" : "text/html" }).end(await readFile(path.join(capture, file)));
+  res.writeHead(200, { "Content-Type": file.endsWith("js") ? "text/javascript" : "text/html" }).end(file.endsWith("js") ? script : await readFile(path.join(capture, file)));
 });
 const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
 server.on("upgrade", (req, socket, head) => {

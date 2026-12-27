@@ -3,7 +3,7 @@
 // --door：真后台加一条假隧道。手机从 http://127.0.0.1:<端口+2>/ 进来，配对码、断线、中转站都走真的那一套。
 //   /stage/door?to=cut 断一次，off 一直连不上，on 恢复。
 // --feed=程序：假助手真的出画面，3024×1964 的密排小字，发送走 native/input 那一套。程序由 native/input/tests/feeder.mjs 编出来。
-//   /stage/scene?to=still 静止，scroll 整屏滚动，tick 只有右上角一小块半秒变一次，stop 停下。采集页自己开：http://127.0.0.1:<端口+1>/capture/index.html
+//   /stage/scene?to=still 静止，scroll 整屏滚动，tick 只有右上角一小块半秒变一次，tock 是一秒变一次，stop 停下。采集页自己开：http://127.0.0.1:<端口+1>/capture/index.html
 // --keep：数据放在这个目录里，停下来不删；再用同一个目录起，就是同一台电脑重启了一次。用完自己删。
 // 跑着的时候换屏幕的样子：curl "http://127.0.0.1:<端口>/stage/screen?to=on"，to 是 on、dark、locked、asleep（又黑又锁）。
 // 打开 http://127.0.0.1:<端口>/?demo#key=<40 个 s>
@@ -31,6 +31,8 @@ import type { Run, RunEnd, RunOpts } from "../../hub/src/engine/types";
 
 const port = Number(process.argv[2] ?? 4793), empty = process.argv.includes("--empty"), fresh = process.argv.includes("--fresh"), lang = (process.argv.includes("--en") ? "en" : "zh") as Lang;
 setLang(lang);
+process.on("uncaughtException", () => console.error("演示后台未捕获异常"));
+process.on("unhandledRejection", () => console.error("演示后台异步任务异常"));
 
 // 演示数据不经过产品词典，英文演示需要连同历史对话和技能说明一起换掉。
 const EN_DEMO: Record<string, string> = {
@@ -319,7 +321,12 @@ const thoughts = () => [t("先看首页现有的天气组件。"), t("对照接�
 const start = (o: RunOpts): Run => {
   let over = false, end!: (e: RunEnd) => void; const done = new Promise<RunEnd>((r) => { end = (e) => { over = true; r(e); }; }), chief = o.tools.some((x) => x.name === "dispatch");
   let t: Tokens = { in: 900, read: 6200, write: 2400, out: 60 }, used = 7000 + Math.random() * 9000;
-  const type = async (s: string) => { for (let i = 0; i < s.length && !over; i++) { o.on.text(s.slice(i, i + 1)); await wait(22); } o.on.pause(); };
+  const failed = () => {
+    if (over) return;
+    console.error("演示回合异常中断");
+    end({ ok: false, why: "error" });
+  };
+  const type = async (s: string) => { for (let i = 0; i < s.length && !over; i++) { o.on.text(s.slice(i, i + 1)); await wait(22); } if (!over) o.on.pause(); };
   const steps = async (n: number, from = 0) => { for (let i = 0; i < n && !over; i++) { const [v, w] = STEPS[(from + i) % STEPS.length]!, id = `${Math.random()}`, what = demoText(w); o.on.step(id, v, what, v === "edit" ? path.join(o.cwd, w) : undefined); await wait(650 + Math.random() * 300); if (over) return; o.on.stepEnd(id, v !== "web", v === "run" ? "Test Files  1 passed (1)\n     Tests  6 passed (6)" : ""); used += 900; t = { in: t.in + 120, read: t.read + used, write: t.write + 900, out: t.out + 160 }; o.on.tokens(t); o.on.context(used, 200000); } };
   const progress = async () => {
     const id = randomUUID();
@@ -329,21 +336,22 @@ const start = (o: RunOpts): Run => {
     await steps(6, 3);
   };
   void (async () => {
-    o.on.session(o.session ?? `native-${Date.now()}`); await wait(700);
+    o.on.session(o.session ?? `native-${Date.now()}`); await wait(700); if (over) return;
     if (chief && o.prompt.includes("<results>")) { await steps(1, 4); await type(demoText("两份都看过了，测试也跑了：首页能看七天，窄屏是两行，断网时退回当天。\n\n没做的：下雨概率，接口里有，要加说一声。")); return end({ ok: true }); }
-    if (chief && /(问我|ask me)/i.test(o.prompt)) { await type(demoText("有个地方要你定。")); await o.on.call("ask_user", localize({ question: "七天的卡片放在哪儿", options: [{ title: "首页最上面", why: "一打开就看到，当天的往下挪", best: true }, { title: "当天天气下面", why: "不动现在的布局" }, { title: "单独一页", why: "首页放一个入口" }] })); return end({ ok: true }); }
+    if (chief && /(问我|ask me)/i.test(o.prompt)) { await type(demoText("有个地方要你定。")); if (over) return; await o.on.call("ask_user", localize({ question: "七天的卡片放在哪儿", options: [{ title: "首页最上面", why: "一打开就看到，当天的往下挪", best: true }, { title: "当天天气下面", why: "不动现在的布局" }, { title: "单独一页", why: "首页放一个入口" }] })); return end({ ok: true }); }
     if (chief) {
       await progress(); if (over) return; await type(demoText(/介绍这个项目的结构|project structure/i.test(o.prompt) ? STRUCTURE_SAY : SAY));
+      if (over) return;
       await o.on.call("dispatch", localize({ jobs: [{ lane: "build", title: "写七天天气卡片", task: "在 src/home/WeekCard.tsx 新建组件，横向七格，每格日期、图标、最高最低温。\n样式写进 src/home/week.css，不动别的文件。\n做完跑 npm test -- WeekCard。", writes: ["src/home"] }, { lane: "search", title: "查接口一次最多给几天", task: "查 open-meteo 的 forecast 接口一次最多给几天、要不要密钥，给出处。", writes: [] }, { lane: "small", title: "把「明日」改成「明天」", task: "全项目界面文字里的「明日」改成「明天」。", writes: ["src/text"] }, { lane: "review", title: "挑一挑七天卡片的设计", task: "看 docs 里的设计，挑出会让人看不懂的地方。只看不改。", writes: [] }] }));
       await type(demoText("分好了，几件同时做，交回来我再看。")); return end({ ok: true });
     }
     // DRY=1：查接口那一件做到一半额度用完，看「等恢复还是改派」那一屏
     if (process.env.DRY && /查接口|interface/i.test(o.prompt) && !o.session) { await steps(2); members.find((m) => m.id === "gemini")!.wins = [{ name: "5h", left: 0, reset: Date.now() + 140 * MIN }]; return end({ ok: false, why: "quota", error: demoText("额度已用尽") }); }
     const slow = /卡片|card/i.test(o.prompt);
-    if (slow) { await steps(2); const a = await o.on.ask(localize({ kind: "run", title: "npm install date-fns", detail: "npm install date-fns --save", why: "算星期几要用，项目里还没有日期库" })); if (!a.ok) await type(`${demoText("好，不装。")}${a.say ?? ""}`); }
+    if (slow) { await steps(2); if (over) return; const a = await o.on.ask(localize({ kind: "run", title: "npm install date-fns", detail: "npm install date-fns --save", why: "算星期几要用，项目里还没有日期库" })); if (!a.ok) await type(`${demoText("好，不装。")}${a.say ?? ""}`); }
     await progress(); await type(demoText("做完了。WeekCard 横向七格，窄屏两行；测试 6 个都过。\n\n没动接口，数据还是写死的示例。")); end({ ok: true });
-  })();
-  return { done, say: (s) => { if (over) return false; setTimeout(() => { if (!over) { o.on.heard(); void type(`收到：${s.slice(0, 20)}`); } }, 900); return true; }, stop: () => end({ ok: false, stopped: true, why: "you" }) };
+  })().catch(failed);
+  return { done, say: (s, id) => { if (over) return false; setTimeout(() => { if (!over) { o.on.heard(id); void type(`收到：${s.slice(0, 20)}`).catch(failed); } }, 900); return true; }, stop: () => end({ ok: false, stopped: true, why: "you" }) };
 };
 
 // ---------- 编一点历史 ----------
@@ -596,7 +604,9 @@ look(LOOKS[process.argv.includes("--locked") ? "locked" : process.argv.includes(
 const feed = process.argv.find(a => a.startsWith("--feed="))?.slice(7), feedAt = path.join(home, "stage-feed");
 fs.rmSync(root, { recursive: true, force: true });
 fs.mkdirSync(path.join(root, "native"), { recursive: true });
-for (const name of ["app", "phone", "shell", "package.json", "native/clip"]) fs.symlinkSync(path.join(repo, name), path.join(root, name));
+// 网页在 dist 里，打包时才更新。--pages 指向 pages.mjs 现编的那份
+const pages = process.argv.find(a => a.startsWith("--pages="))?.slice(8);
+for (const name of ["app", "phone", "shell", "package.json", "native/clip"]) fs.symlinkSync(path.join(pages && (name === "app" || name === "phone") ? pages : repo, name), path.join(root, name));
 if (feed) {
   // dist 里那份采集页打包时才更新，这里要的是眼下的源码
   const at = path.join(root, "shell/capture");
@@ -605,7 +615,7 @@ if (feed) {
   buildSync({ entryPoints: [path.join(repo, "shell/capture/capture.ts")], outfile: path.join(at, "dist/capture.js"), bundle: true, format: "iife", platform: "browser" });
 }
 const script = (file: string, text: string) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text, { mode: 0o700 }); };
-const SCENES: Record<string, string> = { still: "still", scroll: "scroll", tick: "tick", stop: "still" };
+const SCENES: Record<string, string> = { still: "still", scroll: "scroll", tick: "tick", tock: "tock", stop: "still" };
 const scene = (v: string) => { fs.mkdirSync(feedAt, { recursive: true }); fs.writeFileSync(path.join(feedAt, "want"), v); };
 if (feed) scene("still");
 script(path.join(root, "native/power/dist/sp-power"), "#!/bin/sh\nexit 1\n");
@@ -618,7 +628,7 @@ tell(); setInterval(tell,200);
 const feed=${JSON.stringify(feed ?? "")}, wired=()=>{ try { const s=fs.fstatSync(3); return s.isSocket()||s.isFIFO(); } catch { return false; } }, eye=feed && wired() && require("child_process").spawn(feed,[${JSON.stringify(feedAt)},"3024","1964"],{stdio:["pipe","ignore","inherit",3]});
 if(eye) {
   eye.on("error",()=>{}); eye.stdin.on("error",()=>{});
-  setInterval(()=>{ try { if(fs.readFileSync(${JSON.stringify(path.join(feedAt, "want"))},"utf8")==="tick") eye.stdin.write('{"k":"click"}\\n'); } catch {} },500);
+  for(const [name,ms] of [["tick",500],["tock",1000]]) setInterval(()=>{ try { if(fs.readFileSync(${JSON.stringify(path.join(feedAt, "want"))},"utf8")===name) eye.stdin.write('{"k":"click"}\\n'); } catch {} },ms);
 }
 require("readline").createInterface({input:process.stdin}).on("line",l=>{ const m=JSON.parse(l);
   if(eye && ["display","stopFrames","fit","pace","click"].includes(m.k)) eye.stdin.write(l+"\\n");

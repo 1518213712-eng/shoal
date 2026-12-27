@@ -4,6 +4,7 @@
 // 登录由用户自己在窗口里做，群游不填账号、不碰密码；读数只在顶层页面的主机属于那一家自己的域名时做，
 // 读到的只留窗口百分比、金额、套餐名（web-parse.ts），页面返回的别的东西不留、不进日志。
 import { app, BrowserWindow, session, type Session, type WebContents } from "electron";
+import type { SiteReport } from "../../product/web";
 import { t } from "../../shared/i18n";
 import { isSite, type Site, type WebReading, type WebReport } from "../../shared/web";
 import { clean, Out, parseAnthropicCredits, parseAnthropicOrg, parseGooglePageText, parseStitchText, parseKimi, parseMiniMax, parseZhipu, parseBalanceText, XAI_LABELS, ALIYUN_LABELS, VOLC_LABELS, MINIMAXPAY_LABELS, parseOpenAIGrants, parseOpenAIPageText, parseQwen, parseWorkBuddy } from "./web-parse";
@@ -78,10 +79,11 @@ const JSON_POST = { "content-type": "application/json" };
 // ---------- 截取页面自己的请求（debugger 的 Network 域） ----------
 interface Tapped { reading?: WebReading; out?: boolean; since: number; ready: Promise<unknown>; detach(): void }
 const taps = new WeakMap<WebContents, Tapped>();
+const triedZcode = new WeakSet<WebContents>();
 function startTap(web: WebContents, spec: SiteSpec, hosts: string[]) {
   const tap = spec.tap;
   if (!tap) return;
-  const d = web.debugger, st: Tapped = { since: Date.now(), ready: Promise.resolve(), detach: () => { try { if (d.isAttached()) d.detach(); } catch { /* 已经断了 */ } } };
+  const d = web.debugger, st: Tapped = { since: performance.now(), ready: Promise.resolve(), detach: () => { try { if (d.isAttached()) d.detach(); } catch { /* 已经断了 */ } } };
   try { d.attach("1.3"); } catch { return; }
   taps.set(web, st);
   const pending = new Map<string, number>();
@@ -114,7 +116,7 @@ function startTap(web: WebContents, spec: SiteSpec, hosts: string[]) {
     else if (hostIn(host, hosts) && !d.isAttached()) { try { d.attach("1.3"); st.ready = enable(); } catch { /* 挂不上就不截取 */ } }
   });
 }
-const tapped = async (web: WebContents) => { const s = taps.get(web); if (s?.out) throw new Out(); return s?.reading; };
+const tapped = async (web: WebContents) => { const s = taps.get(web); if (s?.out && !s.reading) throw new Out(); return s?.reading; };
 
 // ---------- 站点表 ----------
 const SPECS: Record<Site, SiteSpec> = {
@@ -138,7 +140,7 @@ const SPECS: Record<Site, SiteSpec> = {
     tap: { match: /\/dashboard\/billing\/credit_grants/, parse: (b) => parseOpenAIGrants(b) },
     async read(web) {
       const got = await tapped(web);
-      if (got || Date.now() - (taps.get(web)?.since ?? Date.now()) < 8000) return got;
+      if (got || performance.now() - (taps.get(web)?.since ?? performance.now()) < 8000) return got;
       return parseOpenAIPageText(text(await executeJavaScriptWithTimeout(web, "document.body ? document.body.innerText.slice(0, 200000) : ''")));
     },
   },
@@ -218,7 +220,16 @@ const SPECS: Record<Site, SiteSpec> = {
     name: () => t("智谱"), home: "https://bigmodel.cn/coding-plan/personal/usage", hosts: ["bigmodel.cn"],
     signedOut: (u) => /login/i.test(u.pathname),
     tap: { match: /\/api\/monitor\/usage\/quota\/limit/, parse: (b) => parseZhipu(b) },
-    read: tapped,
+    async read(web) {
+      const found = await tapped(web), tap = taps.get(web);
+      // 页面从缓存载入时 Network 可能没截到。只在官网同源补问一次，不把接口拒绝当成退出登录。
+      if (found || triedZcode.has(web) || hostOf(web) !== "bigmodel.cn" || (tap && performance.now() - tap.since < 8000)) return found;
+      triedZcode.add(web);
+      const r = await get(web, { path: "/api/monitor/usage/quota/limit" });
+      if (r.status === 200) {
+        try { return parseZhipu(r.text); } catch { return; }
+      }
+    },
   },
   // 照文档 alibaba-coding-plan.md：控制台页面自己请求 queryCodingPlanInstanceInfoV2（在 bailian-cs 域名，不同源，截取）。
   qwen: {
@@ -289,7 +300,7 @@ function make(site: Site, show: boolean): BrowserWindow {
   fence(session.fromPartition(ses), ses);
   const w = new BrowserWindow({
     show: false, width: 1000, height: 760, title: t("{name} · 登录后读取额度", { name: SPECS[site].name() }), backgroundColor: "#ffffff",
-    // 没有预加载脚本；隐藏的窗口不要被系统降频，不然 25 秒里页面的脚本跑不完
+    // 没有预加载脚本；隐藏的窗口不要被系统降频，不然 60 秒里页面的脚本跑不完
     webPreferences: { partition: ses, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false, backgroundThrottling: false },
   });
   harden(w.webContents, ses);
@@ -319,13 +330,32 @@ async function attempt(site: Site, web: WebContents): Promise<Try> {
   }
 }
 
-let out: (m: WebReport) => void = () => {}, note: (s: string) => void = () => {};
+let out: (m: SiteReport) => void = () => {}, note: (s: string) => void = () => {};
 /** 后台没连着就丢掉。 */
-export function setupWeb(o: { send: (m: WebReport) => void; log: (s: string) => void }) { out = o.send; note = o.log; }
-const report = (site: Site, state: WebReport["state"], reading?: WebReading) => out({ t: "web", site, state, ...(reading ? { reading } : {}), at: Date.now() });
+export function setupWeb(o: { send: (m: SiteReport) => void; log: (s: string) => void }) { out = o.send; note = o.log; }
+// 外壳可能比后台先重启，以系统单调时钟区分两次外壳会话。
+const initial = Number(process.hrtime.bigint() / 1000n);
+const generations = new Map<Site, number>();
+const clearing = new Set<Site>();
+const quiet = new Map<Site, AbortController>();
+const generation = (site: Site) => generations.get(site) ?? initial;
+function advance(site: Site) {
+  generations.set(site, generation(site) + 1);
+  quiet.get(site)?.abort();
+  quiet.delete(site);
+}
+function reporter(site: Site, request?: string, signal?: AbortSignal) {
+  const mine = generation(site);
+  return (state: WebReport["state"], reading?: WebReading, reason?: "load" | "timeout" | "helper" | "cookies") => {
+    if (signal?.aborted || generation(site) !== mine) return;
+    if (state === "out") advance(site);
+    out({ t: "web", site, state, request, generation: generation(site), ...(reading ? { reading } : {}), ...(reason ? { reason } : {}), at: Date.now() });
+  };
+}
+type Report = ReturnType<typeof reporter>;
 
 // ---------- 走 WebKit 的站点 ----------
-const kitOpen = new Map<Site, WebKitHandle>(), kitQuiet = new Map<Site, WebKitHandle>();
+const kitOpen = new Map<Site, WebKitHandle>();
 /** 谷歌的登录页主机：静默重读时落在这里就是没登录。 */
 const LOGIN = ["accounts.google.com"];
 const kitReading = (spec: SiteSpec, text: string) => { try { return clean(spec.webkit!.parse(text)); } catch { return undefined; } };
@@ -337,8 +367,7 @@ const kitOpts = (site: Site, spec: SiteSpec, show: boolean, timeout?: number): W
 function openKit(site: Site, spec: SiteSpec) {
   const have = kitOpen.get(site);
   if (have) return have.front();
-  // 后台正静默重读同一份登录：两个进程同时开同一个存储会打架，先停掉它
-  kitQuiet.get(site)?.stop();
+  const report = reporter(site);
   const p = openWebKit(kitOpts(site, spec, true));
   kitOpen.set(site, p);
   let done = false;
@@ -349,23 +378,26 @@ function openKit(site: Site, spec: SiteSpec) {
     p.stop();
     return true;
   };
-  let host = "";
+  let host = "", ready = false;
   p.on((e) => {
+    if (e.t === "ready") ready = true;
     if (e.t === "at") host = e.host;
     if (done || e.t !== "text") return;
     const r = kitReading(spec, e.text);
-    if (r) { finish(); report(site, "in", r); }
+    if (r) { finish(); report("in", r); }
   });
   // 关窗口或到点时停在这家自己的页面上：登录着，只是没读出来，不能说成没登录
-  p.onExit(() => { if (finish()) report(site, host && hostIn(host, hostsOf(site)) ? "fail" : "out"); });
+  p.onExit(() => { if (finish()) report(ready && (!host || LOGIN.includes(host)) ? "out" : "fail", undefined, ready ? undefined : "helper"); });
 }
 
 const open = new Map<Site, BrowserWindow>();
-const quiet = new Set<BrowserWindow>();
 const kill = (w: BrowserWindow) => { try { taps.get(w.webContents)?.detach(); if (!w.isDestroyed()) w.destroy(); } catch { /* 已经没了 */ } };
 
 /** 打开登录窗口：用户自己登录；每 3 秒试读一次，读到了就报给后台、关窗口。用户自己关了窗口还没读到，报「没登录」。 */
 export function openWeb(site: Site) {
+  if (clearing.has(site)) return;
+  quiet.get(site)?.abort("open");
+  const report = reporter(site);
   if (SPECS[site].webkit) return openKit(site, SPECS[site]);
   const have = open.get(site);
   if (have && !have.isDestroyed()) { if (have.isMinimized()) have.restore(); have.show(); have.focus(); return; }
@@ -377,7 +409,7 @@ export function openWeb(site: Site) {
     busy = true;
     void attempt(site, w.webContents).then((r) => {
       // 窗口里「没登录」是正常的（用户还在登录），只有读到了才收工
-      if (r?.state === "in" && !done) { done = true; report(site, "in", r.reading); kill(w); }
+      if (r?.state === "in" && !done) { done = true; report("in", r.reading); kill(w); }
     }).finally(() => { busy = false; });
   }, 3000);
   // 登录完常被送到首页而不是额度页：从登录页回到这家自己的域名、停稳 4 秒还不在额度页，就带回去一次
@@ -398,7 +430,7 @@ export function openWeb(site: Site) {
     if (open.get(site) === w) open.delete(site);
     // 关的时候停在这家自己的页面上：登录着，只是没读出来
     const mine = at && hostIn(at.hostname, hostsOf(site)) && !spec.signedOut?.(at);
-    if (!done) { done = true; report(site, mine ? "fail" : "out"); }
+    if (!done) { done = true; report(mine ? "fail" : "out"); }
   });
   w.webContents.on("render-process-gone", (_e, d) => note(`web ${site}: page gone ${d.reason}`));
   void taps.get(w.webContents)?.ready.then(() => w.loadURL(homeOf(site))).catch(() => {});
@@ -406,95 +438,100 @@ export function openWeb(site: Site) {
 }
 
 // ---------- 静默重读 ----------
-const last = new Map<Site, number>();
-let chain: Promise<void> = Promise.resolve();
-/** 后台说「到点了」：对每个登录过的站点各读一遍，不弹窗口。一次只跑一个，同一站点至少隔 5 分钟。 */
-export function askWeb(sites: unknown) {
+// 后台按站点合并并限流，外壳再节流会吞掉用户刚点的刷新。
+export function askWeb(sites: unknown, request?: string) {
   if (!Array.isArray(sites)) return;
-  for (const s of new Set(sites.filter(isSite))) chain = chain.then(() => silent(s)).catch(() => {});
+  for (const site of new Set(sites.filter(isSite))) {
+    quiet.get(site)?.abort();
+    const job = new AbortController();
+    quiet.set(site, job);
+    const report = reporter(site, request, job.signal);
+    // 登录窗口接管后，旧请求若留到超时，会把登录后读到的数标成失败。
+    job.signal.addEventListener("abort", () => {
+      if (job.signal.reason === "open") reporter(site, request)("fail");
+    }, { once: true });
+    void silent(site, report, job.signal).catch(() => report("fail", undefined, "load")).finally(() => {
+      if (quiet.get(site) === job) quiet.delete(site);
+    });
+  }
 }
-async function silent(site: Site) {
-  if (open.has(site) || Date.now() - (last.get(site) ?? 0) < 5 * 60_000) return;
-  if (SPECS[site].webkit) return silentKit(site, SPECS[site]);
+async function silent(site: Site, report: Report, signal: AbortSignal) {
+  if (clearing.has(site) || open.has(site) || kitOpen.has(site)) return report("fail");
+  if (SPECS[site].webkit) return silentKit(site, SPECS[site], report, signal);
   const ses = session.fromPartition(part(site));
-  // 分区里一条 cookie 都没有：没登录过，什么也不发（只数个数，不看内容）
-  if ((await ses.cookies.get({})).length === 0) return;
-  last.set(site, Date.now());
+  if ((await ses.cookies.get({})).length === 0) return report("fail", undefined, "cookies");
+  if (signal.aborted) return;
   const w = make(site, false);
-  quiet.add(w);
+  signal.addEventListener("abort", () => kill(w), { once: true });
   try {
     let failed = false;
     w.webContents.on("did-fail-load", (_e, code, _d, _u, main) => { if (main && code !== -3) failed = true; });
     await (taps.get(w.webContents)?.ready ?? Promise.resolve());
+    if (signal.aborted) return;
     void w.loadURL(homeOf(site)).catch(() => { failed = true; });
-    const end = Date.now() + 25_000;
+    const end = performance.now() + 60_000;
     // 登录页本身就是入口的（Anthropic）先落在 /login、过一会儿才跳进去：连着 6 秒都在登录页才算没登录
     let outSince: number | undefined;
-    while (Date.now() < end && !failed && !w.isDestroyed()) {
+    while (performance.now() < end && !failed && !w.isDestroyed()) {
       await new Promise((r) => setTimeout(r, 1000));
       const r = await attempt(site, w.webContents);
-      if (r?.state === "in") return report(site, "in", r.reading);
-      if (r?.state === "timeout") return report(site, "fail");
+      if (r?.state === "in") return report("in", r.reading);
+      if (r?.state === "timeout") return report("fail", undefined, "timeout");
       if (r?.state !== "out") { outSince = undefined; continue; }
-      outSince ??= Date.now();
-      if (Date.now() - outSince >= 6000) return report(site, "out");
+      outSince ??= performance.now();
+      if (performance.now() - outSince >= 6000) return report("out");
     }
-    if (outSince !== undefined) return report(site, "out");
-    // 没读到：停在别人家的域名上（被送去登录了）算没登录，别的算读不出来
-    let url: URL | undefined; try { url = new URL(w.webContents.getURL()); } catch { /* 没加载出来 */ }
-    report(site, !failed && url && !hostIn(url.hostname, hostsOf(site)) ? "out" : "fail");
-  } finally { quiet.delete(w); kill(w); }
+    report("fail", undefined, failed ? "load" : undefined);
+  } finally { kill(w); }
 }
 
-/** 静默重读（走 WebKit 的站点）：存储里一条 cookie 都没有就不起进程；25 秒里读到就报 in，落到登录页报 out，到点没读到看最后停在哪。 */
-async function silentKit(site: Site, spec: SiteSpec) {
-  if (kitOpen.has(site) || Date.now() - (last.get(site) ?? 0) < 5 * 60_000) return;
-  if ((await countCookies(storeId(site))) === 0) return;
-  last.set(site, Date.now());
-  const p = openWebKit(kitOpts(site, spec, false, 25));
-  kitQuiet.set(site, p);
-  let state: WebReport["state"] | undefined, host = "";
+/** 静默重读（走 WebKit 的站点）：存储里一条 cookie 都没有就不起进程；60 秒里读到就报 in，落到登录页报 out，到点没读到看最后停在哪。 */
+async function silentKit(site: Site, spec: SiteSpec, report: Report, signal: AbortSignal) {
+  const count = await countCookies(storeId(site));
+  if (signal.aborted) return;
+  if (count === undefined) return report("fail", undefined, "helper");
+  if (!count) return report("fail", undefined, "cookies");
+  const p = openWebKit(kitOpts(site, spec, false, 60));
+  signal.addEventListener("abort", () => p.stop(), { once: true });
+  let state: WebReport["state"] | undefined, host = "", ready = false;
   await new Promise<void>((done) => {
-    const timer = setTimeout(() => p.stop(), 25_000);
+    const timer = setTimeout(() => p.stop(), 60000);
     p.on((e) => {
       if (state) return;
+      if (e.t === "ready") ready = true;
       if (e.t === "at") {
         host = e.host;
-        if (LOGIN.includes(host)) { state = "out"; report(site, "out"); p.stop(); done(); }
+        if (LOGIN.includes(host)) { state = "out"; report("out"); p.stop(); done(); }
       } else if (e.t === "text") {
         const r = kitReading(spec, e.text);
-        if (r) { state = "in"; report(site, "in", r); p.stop(); done(); }
+        if (r) { state = "in"; report("in", r); p.stop(); done(); }
       }
     });
     p.onExit(() => { clearTimeout(timer); done(); });
   });
-  if (kitQuiet.get(site) === p) kitQuiet.delete(site);
-  // 中途被登录窗口顶掉的，那边自己会报
-  if (!state && kitOpen.has(site)) return;
-  // 没读到：最后停在别人家的域名上（被送去登录了）算没登录，别的算读不出来
-  if (!state) report(site, host && !hostIn(host, hostsOf(site)) ? "out" : "fail");
+  if (!state) report("fail", undefined, !ready ? "helper" : !host ? "timeout" : undefined);
 }
 
 /** 退出登录：清空那个分区的存储。 */
 export function forgetWeb(site: Site) {
-  if (SPECS[site].webkit) {
-    kitOpen.get(site)?.stop();
-    kitOpen.delete(site);
-    last.delete(site);
-    void clearStore(storeId(site)).then(() => report(site, "out"), () => report(site, "fail"));
-    return;
-  }
+  if (clearing.has(site)) return;
+  clearing.add(site);
+  advance(site);
+  const report = reporter(site);
+  kitOpen.get(site)?.stop();
+  kitOpen.delete(site);
   const w = open.get(site);
   if (w) { open.delete(site); kill(w); }
-  last.delete(site);
-  void Promise.resolve().then(() => session.fromPartition(part(site)).clearStorageData())
-    .then(() => report(site, "out"), () => report(site, "fail"));
+  void Promise.resolve().then(() => SPECS[site].webkit
+    ? clearStore(storeId(site))
+    : session.fromPartition(part(site)).clearStorageData()
+  ).then(() => report("out"), () => report("fail")).finally(() => clearing.delete(site));
 }
 
 /** 应用退出时。 */
 export function closeWeb() {
-  for (const w of [...open.values(), ...quiet]) kill(w);
-  open.clear(); quiet.clear();
-  killAllWebKit(); kitOpen.clear(); kitQuiet.clear();
+  for (const site of new Set([...open.keys(), ...kitOpen.keys(), ...quiet.keys(), ...clearing])) advance(site);
+  for (const w of open.values()) kill(w);
+  open.clear();
+  killAllWebKit(); kitOpen.clear();
 }
-

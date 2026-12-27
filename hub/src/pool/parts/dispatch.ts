@@ -101,6 +101,15 @@ export function dispatch(ctx: PoolState, s: Saved, a: Record<string, unknown>, l
       no(`job ${where} "${clash.job.title}" is writing the same files. Send it after that one is done.`);
       continue;
     }
+    // 原会话接回后，模型可能重放刚才派过的同一件活。只拦本回合中断前的派单。
+    const prior = lively(ctx, s).priorJobs;
+    const existing = prior?.size && s.talk.jobs.find(j =>
+      prior.has(j.id) && !j.cut && j.lane === lane.id && j.title === title && j.task === task &&
+      (j.dir ?? p.path) === dir && (!wid || j.who === wid));
+    if (existing) {
+      out.push(`${num(s, existing)} already dispatched (${existing.state}). Do not repeat it.`);
+      continue;
+    }
     const loads = new Map<string, number>();
     const account = (who: string) => getMember(ctx, who)?.agent?.of ?? who;
     for (const q of ctx.plans.values()) {

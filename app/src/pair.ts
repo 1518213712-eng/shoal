@@ -13,7 +13,7 @@ import { computers, powerPanel, connectClick, readPower, demoConnect, demoHas } 
 import "./pair.css";
 
 type Device = Remote["devices"][number] & { kind?: "app" | "mac" };
-type RemoteState = Omit<Remote, "devices"> & { devices: Device[] };
+type RemoteState = Omit<Remote, "devices"> & { devices: Device[]; route?: import("../../product/phone").Route };
 // 老后台只在连接时带种类。只沿用这个设备号实报过的值。
 const KIND_KEY = "sharkpool.remote.kinds";
 function deviceKinds() {
@@ -277,7 +277,17 @@ const permissionGuide = (s: RemoteState) => {
     : `<li>${t("点击「开启辅助功能权限」")}</li><li>${t("在系统设置 › 隐私与安全性 › 辅助功能中打开群游")}</li><li>${t("回到此窗口，状态会重新检查")}</li>`}</ol>${openedPerms.has(screen ? "screen" : "input") ? `<small role="status">${t("列表里没有群游的话，点列表下面的 +，在「应用程序」里选群游。")}</small>` : ""}</div>`;
 };
 
+function routeHint(s: RemoteState) {
+  if (s.phone?.idle || !s.phone?.link) return "";
+  if (s.phone.link === "direct") return t("画面和操作直接在两台设备之间传送。");
+  if (s.route?.link !== "relay") return "";
+  if (s.route.same && s.near && !s.near.here && s.phone.kind === "app")
+    return t("手机和电脑在同一个网络。在电脑的「连接」页打开「在这个 Wi‑Fi 里随时能连」，下次连接会更快。");
+  return s.route.why === "lost" ? t("直连断开了，先走中转，正在自己接回来。")
+    : s.route.why === "failed" ? t("两边的网络不让直接连，先走中转，会一直自己再试。") : t("先走中转，正在试着直连。");
+}
 function action(s: RemoteState): string {
+  const hint = routeHint(s);
   const panel = (inner: string) => `<div class="pair-panel${shown === s.stage ? "" : " pair-stage-in"}">${inner}</div>`, title = (q: string, hint: string) => `<h3 class="pair-q">${q}</h3><p class="pair-hint">${hint}</p>`;
   switch (s.stage) {
     case "off": {
@@ -291,7 +301,7 @@ function action(s: RemoteState): string {
     case "starting": return panel(`${title(t("正在连接"), s.via !== "lan" ? t("通常需要几秒") : t("即将就绪"))}${tunnelBox(false, t("设备"))}<div class="pair-actions"><button class="btn" type="button" data-pair="stop">${t("取消")}</button></div>`);
     case "ready": return panel(`<div class="pair-scan-grid"><div class="pair-qr-col"><div class="pair-qr-frame">${renderQrSvg(s.url ?? "", drawn !== s.url)}</div>${lanChoice(s)}</div><div class="pair-code-col"><h3 class="pair-q">${t("扫码或复制链接")}</h3>${steps(s.stage, s.via === "lan" ? SCAN() : [t("两台设备能上网即可"), t("手机扫码或在 Mac 上粘贴链接"), t("在电脑上点允许")])}<p class="pair-qr-meta"><span data-countdown>${left(s)}</span><button class="pair-text-btn" type="button" data-pair="start">${t("重新生成")}</button><button class="pair-text-btn" type="button" data-pair="stop">${t("取消")}</button></p>${manualUrl(s)}${s.via === "lan" ? checks() : ""}</div></div>`);
     case "asking": return panel(`${title(esc(t("{name} 请求连接", { name: s.phone?.name ?? t("设备") })), t("允许后，该设备可查看整个屏幕并控制键鼠。非本人设备请拒绝") + (s.phone?.keepable ? `<br>${t("记住后，该设备可随时连接，无需再在电脑上确认")}` : s.via === "lan" && !s.phone?.kind ? `<br>${t("同一网络里的人可能篡改网页，不能在网页里保存长期钥匙。请用 App 或 Mac 连接。")}` : ""))}${tunnelBox(false, s.phone?.name ?? t("设备"))}<div class="pair-actions">${s.phone?.keepable ? `<button class="btn ink" type="button" data-pair="keep">${t("允许并记住")}</button><button class="btn" type="button" data-pair="yes">${t("仅允许此次")}</button>` : `<button class="btn ink" type="button" data-pair="yes">${t("允许")}</button>`}<button class="btn" type="button" data-pair="no">${t("拒绝")}</button></div>`);
-    case "live": return panel(`<div class="pair-conn-head">${`<div><h3 class="pair-q">${esc(s.phone?.name ?? t("设备"))}</h3></div>`}<button class="btn" type="button" data-pair="stop">${t("断开")}</button></div>${tunnelBox(true, t("设备"))}<dl class="pair-stats"><div><dt>${t("连接时间")}</dt><dd>${hm(s.phone?.since ?? Date.now())}</dd></div><div><dt>${t("网络")}</dt><dd>${s.via === "fixed" ? t("固定地址") : s.via === "tunnel" ? t("远程连接") : t("同一 Wi‑Fi")}</dd></div><div><dt>${t("传输方式")}</dt><dd>${s.phone?.idle ? t("设备在后台，暂停传画面") : s.phone?.link === "direct" ? t("设备直连") : s.phone?.link === "relay" ? t("加密通道中转") : t("正在连接")}</dd></div></dl><p class="pair-hint">${t("有 agent 待确认时，另一台设备同步提示")}</p>`);
+    case "live": return panel(`<div class="pair-conn-head">${`<div><h3 class="pair-q">${esc(s.phone?.name ?? t("设备"))}</h3></div>`}<button class="btn" type="button" data-pair="stop">${t("断开")}</button></div>${tunnelBox(true, t("设备"))}<dl class="pair-stats"><div><dt>${t("连接时间")}</dt><dd>${hm(s.phone?.since ?? Date.now())}</dd></div><div><dt>${t("网络")}</dt><dd>${s.via === "fixed" ? t("固定地址") : s.via === "tunnel" ? t("远程连接") : t("同一 Wi‑Fi")}</dd></div><div><dt>${t("传输方式")}</dt><dd>${s.phone?.idle ? t("设备在后台，暂停传画面") : s.phone?.link === "direct" ? t("设备直连") : s.phone?.link === "relay" ? t("加密通道中转") : t("正在连接")}</dd></div></dl>${hint ? `<p class="pair-hint">${hint}</p>` : ""}<p class="pair-hint">${t("有 agent 待确认时，另一台设备同步提示")}</p>`);
     case "error": return panel(`${title(t("连接失败"), WHY(s))}<div class="pair-ways">${ways(s)}</div><div class="pair-actions"><button class="btn ink" type="button" data-pair="start">${t("重试")}</button>${s.error === "no-lan" ? `<button class="btn" type="button" data-pair="remote">${t("改用远程连接")}</button>` : ""}${via === "tunnel" ? installBox(s) : ""}</div>`);
   }
 }
@@ -377,7 +387,8 @@ function nearby(s: RemoteState) {
   const name = t("在这个 Wi‑Fi 里随时能连");
   return `<div class="pair-perm-row pair-near"><div class="pair-perm-text"><strong>${name}</strong>
     <span>${t("只允许记住的 App 和 Mac 连接，换到未允许的网络会自动关闭。")}</span>
-    ${s.near.here && !s.near.open ? `<span>${t("目前还不能连接")}</span>` : ""}</div>
+    ${s.near.here && !s.near.open ? `<span>${t("目前还不能连接")}</span>` : ""}
+    ${!s.near.here && s.stage === "live" && s.phone?.kind === "app" && s.phone.link === "relay" ? `<span>${t("手机现在走中转。如果它和这台电脑在同一个 Wi‑Fi，打开以后再连会更快。")}</span>` : ""}</div>
     ${toggle(s.near.here, "", 'data-pair="near"', name)}</div>`;
 }
 
@@ -401,9 +412,10 @@ function current() {
   const as = (["off", "standby", "starting", "ready", "asking", "live", "error"] as const).find(demoHas) ?? "ready", bare = demoHas("bare");
   return sample ??= { ...A.remote, stage: as, via: "lan", tunnel: true, perms: { screen: !bare, input: !bare }, codes: demoHas("codes") ? 1 : 0,
     lan: ["192.0.2.1", "198.51.100.7"], ...(as === "error" ? { error: "no-lan" as const } : {}),
-    ...(as === "asking" || as === "live" ? { phone: { name: "iPhone", kind: "app" as const, since: Date.now() - 600000, link: "direct" as const, keepable: true } } : {}),
+    ...(as === "asking" || as === "live" ? { phone: { name: "iPhone", kind: "app" as const, since: Date.now() - 600000, link: demoHas("relay") ? "relay" as const : "direct" as const, keepable: true } } : {}),
     ...(demoHas("fixed") ? { fixed: { host: "shoal.example.com", state: "ok" as const } } : {}),
-    near: { here: true, open: true },
+    ...(demoHas("relay") && { route: { link: "relay" as const, why: "lost" as const, same: true as const } }),
+    near: { here: !demoHas("relay"), open: !demoHas("relay") },
     devices: ([
       { id: "1", kind: "app", name: "iPhone", added: Date.now(), seen: Date.now() - 900000 },
       { id: "2", kind: "mac", name: "MacBook Air", added: Date.now(), seen: Date.now() - 7200000 },

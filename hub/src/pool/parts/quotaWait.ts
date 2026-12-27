@@ -2,7 +2,7 @@ import type { QuotaWait, Win } from "../../../../product/contract";
 import type { Saved } from "../store";
 import { MIN, type PoolState, lively } from "./state";
 import { usable } from "./models";
-import { begin, resumed } from "./control";
+import { begin, resumed, holdForDisk } from "./control";
 import { refresh, settle } from "./settle";
 import { hasRoom } from "./jobs";
 
@@ -39,9 +39,19 @@ function query(ctx: PoolState, id: string, due: boolean) {
   const key = (due ? "due:" : "start:") + id;
   let pending = ctx.quotaChecks.get(key);
   if (!pending) {
-    pending = Promise.resolve().then(() => {
-      if (!ctx.closing) return ctx.o.accounts.fresh?.([id], due);
-    }).finally(() => ctx.quotaChecks.delete(key));
+    // 首次查询悬住也要归还 checking，否则到达恢复点以后再也查不了。
+    let timer: NodeJS.Timeout | undefined;
+    pending = Promise.race([
+      Promise.resolve().then(() => {
+        if (!ctx.closing) return ctx.o.accounts.fresh?.([id], due);
+      }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("quota check timeout")), 30000).unref();
+      }),
+    ]).finally(() => {
+      clearTimeout(timer);
+      ctx.quotaChecks.delete(key);
+    });
     ctx.quotaChecks.set(key, pending);
   }
   return pending;
@@ -136,7 +146,7 @@ export function waitLead(ctx: PoolState, s: Saved) {
   l.halt = "quota";
   ctx.o.accounts.spent(k.boss, hold.retry);
   refresh(ctx, s);
-  ctx.store.saveTalk(s, true, true);
+  if (!ctx.store.commit(s, ...k.jobs.map(j => j.ses))) return holdForDisk(ctx, s);
   l.cancelQuota = watchQuota(ctx, s, k.boss, k.model, hold, "lead", () => {
     ctx.autoLeads.add(s);
     resumed(ctx, s);

@@ -96,7 +96,7 @@ test("静默重读：存储里一条 cookie 都没有就不起进程", async () 
   expect(open).not.toHaveBeenCalled();
   count.mockRestore();
   open.mockRestore();
-  expect(reports).toEqual([]);
+  await vi.waitFor(() => expect(reports).toMatchObject([{ state: "fail", reason: "cookies" }]));
   expect(ran(log)).toEqual(["count"]);
   web.closeWeb();
 }, 12000);
@@ -163,3 +163,14 @@ test("页面脚本超时后，迟到结果不会恢复成成功", async () => {
     vi.useRealTimers();
   }
 });
+
+test("两次请求都查官网，五分钟内的手动重读不会被吞掉", async () => {
+  const { web, reports, log } = await fresh("in", "3");
+  for (const n of [1, 2]) {
+    web.askWeb(["google"]);
+    await until(() => reports.length === n, 12000);
+    expect(reports[n - 1]).toMatchObject({ site: "google", state: "in" });
+  }
+  expect(ran(log).filter(cmd => cmd === "open")).toHaveLength(2);
+  web.closeWeb();
+}, 30000);

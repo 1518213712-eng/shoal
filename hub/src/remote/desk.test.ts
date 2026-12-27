@@ -231,7 +231,7 @@ it("只推打开的线，翻历史不切换，切换、删除与断开即停", a
   await a.ok("desk.thread", { id: "a" });
   await b.ok("desk.thread", { id: "sub" });
   const events: Push[] = [
-    { t: "item", thread: "a", item }, { t: "add", thread: "a", id: "i", from: 0, text: "b" },
+    { t: "item", thread: "a", item, old: true }, { t: "add", thread: "a", id: "i", from: 0, text: "b" },
     { t: "step", thread: "a", id: "i", step }, { t: "item-gone", thread: "a", id: "i" }, { t: "thread-reset", thread: "a" },
   ];
   events.forEach(fire);
@@ -274,7 +274,7 @@ it("整帧按序列化字节计，正文、步骤、增量截短标记并保留�
     before = r.items[0].id;
   }
   expect(ids).toEqual(lines.a.map(x => x.id));
-  fire({ t: "item", thread: "a", item: lines.a[0] });
+  fire({ t: "item", thread: "a", item: lines.a[0]!, old: true });
   fire({ t: "add", thread: "a", id: "i", from: 0, text });
   fire({ t: "step", thread: "a", id: "group", step: huge });
   expect(d.pushes).toMatchObject([{ item: { cut: true } }, { cut: true }, { cut: true }]);
@@ -626,4 +626,104 @@ it("问文件在不在，一条不准看只空那一条；附件只给发它的�
   expect(await d.call("desk.file", { talk: "a", path: file, want: "image" })).toMatchObject({ ok: false, error: "文件已经不在了" });
   await d.ok("desk.open", { lang: "en" });
   expect(await d.call("desk.file", { talk: "a", path: file, want: "text" })).toMatchObject({ error: "This file is no longer there." });
+});
+
+it("手机冷开 8 MB 只取一页，超过帧的部分接着往前取", async () => {
+  const { Store } = await import("../pool/store");
+  const store = new Store(home, () => {});
+  const body = Array.from({length: 1024}, (_, n) => ({ ...item, id: "i"+n, text:"x".repeat(8192) }));
+  fs.writeFileSync(path.join(home,"threads/a.json"), JSON.stringify(body));
+  // 每次都换新的一份来冷开，取最省的一次：量的是读了多少，不是电脑忙不忙。
+  const costs: number[] = [];
+  for (let i = 0; i < 5; i++) {
+    const cold = new Store(home, () => {}), c = device({ thread: cold.thread.bind(cold), tail: cold.tail.bind(cold) });
+    now += 100;
+    const start = process.cpuUsage();
+    expect((await c.call("desk.thread", {id:"a"})).ok).toBe(true);
+    const {user,system} = process.cpuUsage(start);
+    costs.push(user + system);
+  }
+  expect(Math.min(...costs)).toBeLessThanOrEqual(30000);
+  const thread = vi.spyOn(store, "thread");
+  const d = device({ thread: store.thread.bind(store), tail: store.tail.bind(store) });
+  const ids: string[] = [];
+  do {
+    now += 100;
+    const reply = await d.call("desk.thread", {id:"a", ...(ids.length ? {before:ids[0]} : {})});
+    if (!reply.ok) throw Error(reply.error);
+    const page = reply.data as DeskCalls["desk.thread"][1];
+    expect(Buffer.byteLength(JSON.stringify(reply))).toBeLessThanOrEqual(FRAME_MAX);
+    if (!ids.length) expect(page.items.length).toBeLessThan(PAGE);
+    expect(page.items.length).toBeGreaterThan(0);
+    ids.unshift(...page.items.map(i=>i.id));
+    if (!page.more) break;
+  } while (ids.length <= body.length);
+  expect(thread).not.toHaveBeenCalled();
+  expect(ids).toEqual(store.thread("a").map(i=>i.id));
+});
+
+it("手机等页时的推送并进这一页，不另推；之后的排在回包后面，翻页游标失效时要求重取", async () => {
+  let finish!: (v: {items:Item[];lost?:boolean})=>void;
+  const d = device({tail:()=>new Promise(resolve=>{finish=resolve;})});
+  const open = d.ok<DeskCalls["desk.thread"][1]>("desk.thread",{id:"a"});
+  const say = {t:"say",id:"say",at:3,text:"",live:true} as const;
+  const delta = {t:"add",thread:"a",id:"say",from:0,text:"x"} as const;
+  const more = {...delta,from:1,text:"y"}, last = {...delta,from:2,text:"z"};
+  fire({t:"item",thread:"a",item}); fire({t:"item",thread:"a",item:{...say}}); fire(delta); fire({t:"item",thread:"a",item:edits}); fire(more);
+  // 盘上读到的只到第一段字
+  finish({items:[item,{...say,text:"x"}]});
+  // 读完了、回包还没发出去
+  queueMicrotask(()=>fire(last));
+  const {items} = await open;
+  expect(d.pushes).toEqual([]);
+  expect(items).toEqual([item,{...say,text:"xy"},edits]);
+  await new Promise(resolve=>setTimeout(resolve,10));
+  expect(d.pushes).toEqual([last]);
+  const older = d.ok("desk.thread",{id:"a",before:"i"});
+  finish({items:[],lost:true});
+  await older;
+  expect(d.pushes.at(-1)).toEqual({t:"thread-reset",thread:"a"});
+});
+
+it("读盘时新来的比一页还多：页外的不推到末尾，翻到时一条不重", async () => {
+  const rows = Array.from({length:PAGE+1},(_,i)=>({...item,id:"i"+i,at:i}));
+  let finish!: ()=>void;
+  const d = device({tail:(_,o)=>o.before ? Promise.resolve({items:rows.slice(0,rows.findIndex(x=>x.id===o.before))})
+    : new Promise(resolve=>{finish=()=>resolve({items:rows.slice(-PAGE),more:true});})});
+  const open = d.ok<DeskCalls["desk.thread"][1]>("desk.thread",{id:"a"});
+  for (const x of rows) fire({t:"item",thread:"a",item:x});
+  finish();
+  const page = await open;
+  await new Promise(resolve=>setTimeout(resolve,10));
+  expect(d.pushes).toEqual([]);
+  expect(page).toEqual({items:rows.slice(1),more:true});
+  // 还没翻到的旧行改了也不推，翻到的才推
+  fire({t:"item",thread:"a",item:rows[0]!,old:true});
+  expect(d.pushes).toEqual([]);
+  const older = await d.ok<DeskCalls["desk.thread"][1]>("desk.thread",{id:"a",before:page.items[0]!.id});
+  await new Promise(resolve=>setTimeout(resolve,10));
+  expect([...older.items,...page.items].map(x=>x.id)).toEqual(rows.map(x=>x.id));
+  fire({t:"item",thread:"a",item:rows[0]!,old:true});
+  expect(d.pushes).toEqual([{t:"item",thread:"a",item:rows[0],old:true}]);
+  // 挪到末尾的先撤再补，老手机才排得对
+  fire({t:"item",thread:"a",item:rows[2]!});
+  expect(d.pushes.slice(1)).toEqual([{t:"item-gone",thread:"a",id:"i2"},{t:"item",thread:"a",item:rows[2]}]);
+});
+
+it("手机翻页中切走，旧请求不能覆盖新订阅，更新记忆不读整份", async () => {
+  const thread = vi.fn(() => []);
+  const memo = {t:"memo", id:"m", kept:"saved", text:"x", at:1} as const;
+  let finish!: (v: {items:Item[]})=>void;
+  const d = device({thread,tail:id=>id==="a" ? new Promise(resolve=>{finish=resolve;}) : Promise.resolve({items:[memo]})});
+  const first = d.ok("desk.thread",{id:"a"});
+  fire({t:"item",thread:"a",item});
+  await d.ok("desk.thread",{id:"b"});
+  finish({items:[]});
+  await first;
+  await new Promise(resolve=>setTimeout(resolve,10));
+  const project = state.projects[1]!;
+  project.memo = [{id:"saved",text:"x",at:1}];
+  fire({t:"project",project});
+  expect(d.pushes).toEqual([{t:"item",thread:"b",item:{...memo,on:true}}]);
+  expect(thread).not.toHaveBeenCalled();
 });

@@ -1,8 +1,9 @@
-import { hire } from "../own";
+import { hire, killTree } from "../own";
 import type { Harness } from "../../../shared/contract";
 import { t } from "../../../shared/i18n";
 
 export interface Command {
+  slots?: ProbeSlots;
   output?(s: string): void;
   bin: string;
   env: NodeJS.ProcessEnv;
@@ -10,11 +11,60 @@ export interface Command {
   signal: AbortSignal;
 }
 
+// 一条命令占一个位置。排队不计时，收到 close 才让下一条启动。
+export class ProbeSlots {
+  constructor(private free = 3) {}
+  private waiting: (() => void)[] = [];
+
+  async use<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+    signal.throwIfAborted();
+    if (this.free) this.free--;
+    else await new Promise<void>((resolve, reject) => {
+      const take = () => {
+        signal.removeEventListener("abort", cancel);
+        resolve();
+      };
+      const cancel = () => {
+        this.waiting.splice(this.waiting.indexOf(take), 1);
+        reject(signal.reason);
+      };
+      this.waiting.push(take);
+      signal.addEventListener("abort", cancel, { once: true });
+    });
+    try {
+      signal.throwIfAborted();
+      return await work();
+    } finally {
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.free++;
+    }
+  }
+}
+
+export class ProbeError extends Error {
+  constructor(readonly reason: "timeout" | "start" | "reply" | "network") { super(reason); }
+}
+
 type Packet = Record<string, any>;
 type Send = (msg: Packet) => void;
 
 // 不把命令行的输出拼进异常。登录和状态命令可能回显账号、临时口令。
 export function run(c: Command, args: string[], onLine?: (line: string | null, send: Send, done: () => void) => void) {
+  if (!c.slots) return execute(c, args, onLine);
+  return c.slots.use(c.signal, async () => {
+    const timer = new AbortController();
+    const alarm = setTimeout(() => timer.abort(), 60000);
+    try {
+      return await execute({ ...c, signal: AbortSignal.any([timer.signal, c.signal]) }, args, onLine);
+    } catch (e) {
+      if (timer.signal.aborted) throw new ProbeError("timeout");
+      throw e instanceof ProbeError ? e : new ProbeError("start");
+    } finally { clearTimeout(alarm); }
+  });
+}
+
+function execute(c: Command, args: string[], onLine?: (line: string | null, send: Send, done: () => void) => void) {
   return new Promise<{ out: string; err: string; ok: boolean }>((resolve, reject) => {
     c.signal.throwIfAborted();
     const child = hire(c.bin, args, { cwd: c.cwd, env: c.env, stdio: "pipe" });
@@ -22,29 +72,35 @@ export function run(c: Command, args: string[], onLine?: (line: string | null, s
       err = "",
       start = 0,
       finished = false;
-    function abort() {
-      finish(false);
-    }
-    function finish(ok: boolean, closed = false) {
+    let completed = false, settled = false, error: ProbeError | undefined, late: NodeJS.Timeout | undefined;
+    function abort() { finish(false); }
+    function finish(ok: boolean) {
       if (finished) return;
       finished = true;
-      c.signal.removeEventListener("abort", abort);
-      if (!closed && child.pid) {
-        try {
-          process.kill(-child.pid, "SIGKILL");
-        } catch {
-          child.kill("SIGKILL");
-        }
-      }
-      if (!ok && !closed) reject(new Error(t("命令已取消或超时")));
-      else resolve({ out, err, ok });
+      completed = ok;
+      killTree(child);
+      leave(5000);
     }
+    // 命令行留下的后台进程可能还攥着输出管道，close 一直不来，占着的位置就再也放不出来。
+    // 后台卡顿之后计时器会比管道先轮到，所以到点后再让出一轮，把已经到的输出读完。
+    function leave(ms: number) { late ??= setTimeout(() => setImmediate(() => settle(child.exitCode)), ms); }
+    function settle(code: number | null) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(late);
+      c.signal.removeEventListener("abort", abort);
+      for (const pipe of [child.stdin, child.stdout, child.stderr]) pipe.destroy();
+      if (error) reject(error);
+      else if (finished && !completed) reject(new Error(t("命令已取消或超时")));
+      else resolve({ out, err, ok: completed || code === 0 });
+    }
+    child.once("exit", () => leave(2000));
+    child.once("close", settle);
     const send: Send = (msg) => {
       child.stdin.write(JSON.stringify(msg) + "\n");
     };
     child.stdin.on("error", () => {});
-    child.on("error", abort);
-    child.on("close", (code) => finish(code === 0, true));
+    child.on("error", () => { error = new ProbeError("start"); abort(); });
     c.signal.addEventListener("abort", abort, { once: true });
     child.stderr.setEncoding("utf8").on("data", (s) => {
       if (err.length < 65536) err += s;
@@ -67,6 +123,7 @@ export function run(c: Command, args: string[], onLine?: (line: string | null, s
 
 export async function text(c: Command, ...args: string[]) {
   const { out, err, ok } = await run(c, args);
+  if (c.slots && !ok && /ECONN|ENOTFOUND|EAI_AGAIN|network error|fetch failed|connection refused|connection timed out/i.test(out + err)) throw new ProbeError("network");
   return ok || out.trim() ? out : err;
 }
 
@@ -102,8 +159,8 @@ export async function rpc(c: Command, args: string[], requests: [string, Packet]
       if (serial && msg.error) return done();
       if (serial && next) send({ ...header, id: msg.id + 1, method: next[0], params: next[1] });
     }
-  }).catch(() => {});
-  if (!results.length) throw new Error(t("未收到命令行响应"));
+  });
+  if (!results.length) throw new ProbeError("reply");
   return results;
 }
 

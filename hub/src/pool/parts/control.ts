@@ -16,19 +16,46 @@ function cancelWait(ctx: PoolState, s: Saved, reason: string) {
   delete s.talk.quotaWait;
 }
 
+export function holdForDisk(ctx: PoolState, s: Saved) {
+  const l = lively(ctx, s);
+  if (ctx.closing || l.halt === "error" && s.back.manual) return;
+  ctx.o.log("进度写入失败，取消自动恢复");
+  const text = t("进度未保存，已暂停自动恢复，请检查磁盘空间");
+  halt(ctx, s, "error", false);
+  l.halt = "error";
+  s.back.manual = true;
+  cutItem(ctx, s, "error", text);
+  refresh(ctx, s);
+  // 正文不可写时也要尽力单独留下禁止自动重试的标记。
+  ctx.store.saveTalk(s, true, true);
+}
+
 export function stopTalk(ctx: PoolState, id: string, waitOnly = false) {
   const s = getSaved(ctx, id);
-  if (!waitOnly) return halt(ctx, s, "you");
+  if (!waitOnly) {
+    halt(ctx, s, "you");
+    saveStop(ctx, s);
+    return;
+  }
   if (!s.talk.quotaWait) return;
   cancelWait(ctx, s, "declined");
   s.back.manual = true;
   refresh(ctx, s);
+  saveStop(ctx, s);
+}
+
+function saveStop(ctx: PoolState, s: Saved) {
+  if (ctx.store.commit(s, ...s.talk.jobs.map(j => j.ses))) return;
+  // 正文暂时写不下，仍尽力阻止旧等待在重启时生效。
   ctx.store.saveTalk(s, true, true);
+  bad(t("已停止，但未能保存停止状态，请检查磁盘空间后重试"));
 }
 
 export function halt(ctx: PoolState, s: Saved, why: Why, note = true) {
   const l = lively(ctx, s),
     was =
+      (ctx.parked && s.talk.state === "work") ||
+      l.waits.size ||
       s.talk.quotaWait ||
       l.run ||
       l.starting ||
@@ -40,6 +67,8 @@ export function halt(ctx: PoolState, s: Saved, why: Why, note = true) {
   cancelWait(ctx, s, s.talk.gone === "deleted" ? "deleted" : "stopped");
   s.back.manual = true;
   l.halt = why;
+  l.waits.get("")?.cancel();
+  l.retries.delete("");
   l.run?.stop();
   l.voice?.abort();
   for (const a of ctx.asks.filter((x) => x.talk === s.talk.id)) close(ctx, a.id);
@@ -53,6 +82,13 @@ export function halt(ctx: PoolState, s: Saved, why: Why, note = true) {
 export function stopOne(ctx: PoolState, s: Saved, j: Job, why: Why) {
   const l = lively(ctx, s);
   l.stop.set(j.id, why);
+  // 进程真正退出前仍占着文件和调度名额，重启却不能再启动这件活。
+  j.cut = why;
+  const wait = l.waits.get(j.id);
+  if (wait) {
+    wait.cancel();
+    return finishJob(ctx, s, j, { ok: false, stopped: true, why });
+  }
   const r = l.jobs.get(j.id);
   if (r) r.stop();
   else if (!ctx.plans.get(j.id)?.started) finishJob(ctx, s, j, { ok: false, stopped: true, why });
@@ -63,6 +99,7 @@ export function stopJob(ctx: PoolState, talk: string, id: string) {
   const s = getSaved(ctx, talk),
     j = s.talk.jobs.find((x) => x.id === id && !x.ext) ?? bad(t("未找到该任务"));
   if (!isDone(j)) stopOne(ctx, s, j, "you");
+  saveStop(ctx, s);
 }
 
 export function cutItem(ctx: PoolState, s: Saved, why: Why, text: string) {
@@ -126,6 +163,10 @@ export function resumeTalk(ctx: PoolState, id: string) {
   const s = getSaved(ctx, id),
     l = lively(ctx, s),
     b = s.back;
+  if (l.waits.size) {
+    for (const wait of [...l.waits.values()]) wait.retry();
+    return;
+  }
   if (s.talk.away || l.run || l.starting) return;
   if (s.talk.quotaWait) {
     resumed(ctx, s);

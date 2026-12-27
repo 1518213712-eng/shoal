@@ -103,6 +103,7 @@ function stepped(sid: string, s: Step) {
 /** 人不在这个窗口的时候，系统通知喊一声。 */
 const ring = (title: string, k: RawTalk) => shell?.notify(title, k.title, k.id);
 
+let reconnecting = false;
 listen({
   hello: () => redraw(),
   set: (p, before) => {
@@ -114,7 +115,15 @@ listen({
   item: (p) => { felt(p.thread); redraw("live"); }, "item-gone": () => redraw("live"), add: (p) => { felt(p.thread); redraw("live"); },
   step: (p) => { felt(p.thread, true); stepped(p.thread, p.step); redraw("live"); },
   tray: trayPush, "tray-gone": trayPush,
-  thread: () => redraw(), link: () => { if (link.on) void loadTray(); if (!link.on && link.ever) ui.speak(t("后台服务已断开，正在重连")); redraw(); },
+  thread: () => redraw(),
+  link: () => {
+    if (link.on) {
+      void loadTray();
+      if (reconnecting) ui.speak(t("已重新连接后台服务"));
+    }
+    reconnecting = !link.on && link.ever;
+    redraw();
+  },
   oops: (p) => { ui.speak(p.text); redraw(); },
 });
 export { EFFORTS };

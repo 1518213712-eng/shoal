@@ -275,3 +275,15 @@ it("准看却不在了的说不在了；项目把附件目录包在里面也拿�
   items = [say("见 pasted/b.txt 和 pasted/no.txt")];
   for (const p of ["pasted/b.txt", "pasted/no.txt"]) await expect(pick(p)).rejects.toThrow("只能取这段对话");
 });
+
+it("续传补算和正文都异步读，断开时不给出迟到的块", async () => {
+  sized(CHUNK * 3);
+  const { ref } = await pick();
+  const sync = vi.spyOn(fs, "readSync");
+  const first = await get(ref, CHUNK);
+  expect(first.data).toBeTruthy();
+  expect(sync).not.toHaveBeenCalled();
+  const pending = get(ref, 0);
+  carry.close();
+  await expect(pending).rejects.toThrow("失效");
+});

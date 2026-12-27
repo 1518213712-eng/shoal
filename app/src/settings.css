@@ -5,7 +5,7 @@
 .settings-nav button { min-height: 36px; padding: 0 12px; border-radius: 11px; color: var(--soft); font-size: 14px; text-align: left; transition: color .16s, background .16s; }
 .settings-nav button:hover { color: var(--ink); background: var(--hover); }
 .settings-nav button[aria-selected="true"] { color: var(--w-on); background: var(--w-accent); font-weight: 500; }
-.settings-panels { min-width: 0; max-width: 780px; }
+.settings-panels { container-type: inline-size; min-width: 0; max-width: 780px; }
 .settings-panels > section { min-width: 0; padding: 0 0 48px; margin: 0; }
 .settings-panels > section[data-active="false"] { display: none; }
 .settings-panels .sh { padding-bottom: 18px; gap: 20px; }
@@ -44,9 +44,9 @@
 .account-tools { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; min-width: 0; padding: 10px 0; }
 .account-tools .cl { min-width: 0; }
 .account-tools .cl .nm { display: block; font-style: normal; font-size: 12px; color: var(--faint); }
-.account-more { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; padding-top: 2px; }
+.account-more { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; padding-top: 2px; }
 .account-full-quota { min-width: 0; }
-.account-more > .ib { width: 48px; height: 30px; color: var(--soft); display: inline-flex; align-items: center; justify-content: center; gap: 3px; }
+.account-more > .ib { flex: none; width: auto; min-width: 48px; margin-left: auto; padding-inline: 5px; height: 30px; color: var(--soft); display: inline-flex; align-items: center; justify-content: center; gap: 3px; }
 .account-more > .ib:hover, .account-more > .ib:focus-visible { color: var(--ink); background: var(--hover); }
 .account-more .cut-label { display: inline; font-size: 11px; }
 .account-row[data-missing] .account-head { opacity: .7; }
@@ -120,9 +120,18 @@
   .settings-nav button { flex: 0 0 auto; min-height: 32px; padding-inline: 11px; font-size: 13px; }
   .settings-panels { max-width: none; }
 }
-@media (max-width: 1100px) and (min-width: 641px) {
+@container (max-width: 700px) {
   .account-head { grid-template-columns: minmax(0, 1fr) 132px 150px 20px; gap: 14px; }
   .account-status { white-space: normal; line-height: 1.3; }
+}
+@container (max-width: 600px) {
+  .account-head { grid-template-columns: minmax(0, 1fr) 136px 20px; gap: 4px 10px; padding-block: 9px; }
+  .account-status { grid-area: 2 / 1; margin-left: 36px; }
+  .account-quota, .account-arrow { grid-row: 1 / 3; }
+  .account-tools { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #settings .c-syn { grid-column: 1 / -1; }
+  .account-full-quota .quota { align-items: flex-start; }
+  .account-full-quota .qline { justify-content: flex-start; }
 }
 @media (max-width: 640px) {
   .api-connect-grid { grid-template-columns: minmax(0, 1fr); align-items: stretch; }
@@ -148,6 +157,12 @@
 #settings .mem .mid b { font-size: 13px; color: var(--soft); }
 #settings .mem > i { min-width: 96px; text-align: right; }
 #settings .mem > span { min-width: 0; }
+#settings .mem.agent { grid-template-columns: 24px minmax(0, 1fr) auto 30px; }
+#settings .agent .wide2:is(:hover, :focus) b { white-space: normal; overflow-wrap: anywhere; }
+@container (max-width: 520px) {
+  #settings .mem.agent { grid-template-columns: 24px minmax(0, 1fr) 30px; row-gap: 6px; }
+  #settings .agent .call { grid-area: 2 / 2 / auto / -1; justify-self: start; }
+}
 #settings .toolcell { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; min-width: 0; font-size: 13px; color: var(--soft); overflow-wrap: anywhere; }
 #settings .toolcell { gap: 6px; }
 #settings .toolcell button { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px; color: var(--ink); border-radius: 7px; }
@@ -168,6 +183,13 @@
 /* 名字和说明有多宽用多宽；额度和按钮只占自己的宽度，一律靠右 */
 #settings .mem.api { grid-template-columns: 24px minmax(0, 1fr) auto 30px; }
 #settings .mem.api .qc { display: flex; flex-direction: column; align-items: flex-end; max-width: 300px; text-align: right; }
+@container (max-width: 640px) {
+  #settings .mem.api { grid-template-columns: 24px minmax(0, 1fr) 30px; row-gap: 6px; }
+  #settings .mem.api .qc { grid-area: 2 / 2 / auto / -1; max-width: none; text-align: left; align-items: flex-start; }
+  #settings .mem.api .quota { align-items: flex-start; }
+  #settings .mem.api .quota small { text-align: left; white-space: normal; }
+  #settings .mem.api .quota .qline { justify-content: flex-start; }
+}
 #settings .mem.api .qc .lk { margin: 0; padding: 2px 0; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--rail); }
 #settings .mem.api .qc .lk:hover { background: none; text-decoration-color: currentColor; }
 #settings .mem.api .api-note { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; white-space: normal; overflow-wrap: anywhere; text-wrap: pretty; }
@@ -193,9 +215,9 @@
 #settings .avpick [aria-checked="true"] { background: var(--on); box-shadow: inset 0 0 0 1.5px var(--ink); }
 #settings .avpick .person { border-radius: 50%; object-fit: cover; }
 #settings .sub-who { display: flex; align-items: center; gap: 12px; min-width: 0; }
-#settings .sub-who > span { min-width: 0; }
+#settings .sub-who > span { min-width: 0; flex: 1; }
 #settings .sub-who b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#settings .sub-who small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#settings .sub-who small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #settings .cl { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
 #settings .toolcell .ver { overflow-wrap: anywhere; }
 #settings .tnote { display: flex; flex-wrap: wrap; gap: 2px 16px; color: var(--faint); }

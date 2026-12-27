@@ -70,9 +70,14 @@ function grown(e: HTMLElement, next: HTMLElement) {
 export function patch(box: HTMLElement, list: Piece[], fresh: boolean) {
   if (fresh) box.replaceChildren();
   const old = new Map<string, HTMLElement>(); for (const e of [...box.children] as HTMLElement[]) e.dataset.k ? old.set(e.dataset.k, e) : e.remove();
+  // 先移除退窗的行，否则 insertBefore 会把整段仍在原位的选区搬空。
+  if (old.size) {
+    const wanted = new Set(list.map(x => x.k));
+    for (const [key, row] of old) if (!wanted.has(key)) row.remove();
+  }
   let at = box.firstElementChild;
   for (const { k, h } of list) {
-    let e = old.get(k); old.delete(k);
+    let e = old.get(k);
     // 秒表和逐字推送都很频繁，保留正在播放的动效。
     if (e && had.get(e) !== h && e.matches(".runline,.stepflow,.say.streaming")) {
       const next = parsePiece(h)!;
@@ -104,7 +109,6 @@ export function patch(box: HTMLElement, list: Piece[], fresh: boolean) {
     }
     if (e === at) at = at.nextElementSibling; else box.insertBefore(e, at);
   }
-  for (const e of old.values()) e.remove();
 }
 
 /** 整页重写一遍，但手里的东西不丢：滚到哪儿、填了一半的字、键盘停在哪一格。没变就不动。 */
@@ -128,10 +132,12 @@ export function flip(id: string, on?: boolean) {
   const b = document.getElementById(`fold-${id}`), box = b?.parentElement;
   if (!b || !box) return;
   const next = on ?? !box.classList.contains("on");
+  const body = box.querySelector<HTMLElement>(".fd-b")!;
+  if (!next && body.contains(document.activeElement)) b.focus({ preventScroll: true });
   folds.set(id, next);
   box.classList.toggle("on", next);
   b.setAttribute("aria-expanded", String(next));
-  (box.querySelector(".fd-b") as HTMLElement).inert = !next;
+  body.inert = !next;
 }
 /** 开关。 */
 export const toggle = (on: boolean, label: string, data: string, aria = "") => `<button type="button" class="call" role="switch" aria-checked="${on}"${aria ? ` aria-label="${esc(aria)}"` : ""} ${data}>${label}${sw(on)}</button>`;

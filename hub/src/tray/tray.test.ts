@@ -113,7 +113,7 @@ it.runIf(here)("锁定的、只读的原件放得进来，也清得掉", async (
   try {
     await tray.local["tray.put"]({ paths: [a, b] });
     expect((await list()).map(i => fs.readFileSync(i.path!, "utf8"))).toEqual(["b", "a"]);
-    await tray.local["tray.clear"]({});
+    await tray.local["tray.clear"]({ ids: (await list()).map(r => r.id) });
     expect(fs.readdirSync(path.join(home, "tray")).filter(n => n !== "index.json")).toEqual([]);
   } finally {
     execFileSync("/usr/bin/chflags", ["nouchg", a]);
@@ -314,7 +314,7 @@ it("打开、在访达里显示、拷贝：双击就会跑的只指给他看", a
   expect(opened).toEqual([[by["a.pdf"]!.path], ["-R", by["跑.command"]!.path], ["-R", by["a.pdf"]!.path]]);
   for (const n of ["a.pdf", "p.png", "字"]) await tray.local["tray.copy"]({ id: by[n]!.id });
   expect(placed).toEqual([{ op: "files", files: [by["a.pdf"]!.path] }, { op: "image", path: by["p.png"]!.path, bytes: 1 }, { op: "text", text: "字" }]);
-  await tray.local["tray.clear"]({});
+  await tray.local["tray.clear"]({ ids: (await list()).map(r => r.id) });
   expect(await list()).toEqual([]);
   expect(fs.readdirSync(path.join(home, "tray"))).toEqual(["index.json"]);
   await expect(async () => tray.local["tray.open"]({ id: by["a.pdf"]!.id })).rejects.toThrow("不在中转站");
@@ -416,4 +416,174 @@ it("剪贴板走会话：字直接给，图片给 ref 分块取；手机的图�
   for (const gone of ["clip.get", "clip.set", "windows.list", "windows.fit", "power.plan", "power.night", "notify.bark"]) await d.no(gone);
   const said = await d.no("power.unlock", { pass: "秘密 pa55" });
   expect(said + d.logs.join()).not.toMatch(/pa55|从手机来/);
+});
+
+it("重建索引不沿旁注链接读写", async () => {
+  const id = await tray.text("恢复测试", phone);
+  tray.close();
+  const index = path.join(home, "tray", "index.json");
+  const note = path.join(home, "tray", id, ".item.json"), outside = file("旁注.txt", "{}");
+  fs.unlinkSync(note);
+  fs.symlinkSync(outside, note);
+  fs.unlinkSync(index);
+  tray = make();
+  expect(fs.readFileSync(outside, "utf8")).toBe("{}");
+  expect(fs.lstatSync(note).isFile()).toBe(true);
+  expect((await list())[0]?.id).toBe(id);
+});
+
+it("1 满件复制失败保留原件", async () => {
+  tray.close(); tray = make("");
+  for (let i = 0; i < COUNT; i++) { now++; await tray.text(String(i), phone); }
+  const before = await list();
+  events.length = 0;
+  vi.spyOn(fs.promises, "copyFile").mockRejectedValueOnce(new Error("EIO"));
+  await expect(tray.copy(file("incoming"), phone)).rejects.toThrow("EIO");
+  expect((await list()).length).toBe(COUNT);
+  expect(events).toEqual([]);
+  expect(fs.readdirSync(path.join(home, "tray")).sort()).toEqual(["index.json", ...before.map(r => r.id)].sort());
+}, 20000);
+
+it("1 满容量校验失败保留原件", async () => {
+  tray.close(); tray = make("");
+  const source = file("incoming");
+  vi.spyOn(fs, "statfsSync").mockReturnValue({ bavail: 1e9, bsize: 4096 } as never);
+  for (let i = 0; i < 10; i++) {
+    const big = file("big" + i);
+    fs.truncateSync(big, MAX);
+    await tray.remote.add({ path: big }, { from: phone, uploaded: () => ({ name: "big" }), give: vi.fn() });
+  }
+  vi.spyOn(fs.promises, "copyFile").mockImplementationOnce(async (_, dest) => { fs.writeFileSync(dest, ""); });
+  await expect(tray.copy(source, phone)).rejects.toThrow("文件已变动");
+  expect(await list()).toHaveLength(10);
+  expect(fs.readdirSync(path.join(home, "tray"))).toHaveLength(11);
+});
+
+it("1 索引写失败回滚新件", async () => {
+  await tray.text("old", phone);
+  const index = path.join(home, "tray", "index.json");
+  fs.unlinkSync(index);
+  fs.mkdirSync(index);
+  const before = fs.readdirSync(path.join(home, "tray"));
+  await expect(tray.text("new", phone)).rejects.toThrow();
+  expect(fs.readdirSync(path.join(home, "tray"))).toEqual(before);
+  expect((await list()).map(r => r.name)).toEqual(["old"]);
+});
+
+it("2 只清确认清单", async () => {
+  const ids = [await tray.text("a", phone), await tray.text("b", phone)];
+  const latest = await tray.text("c", phone);
+  tray.drop(ids[0]!);
+  await tray.local["tray.clear"]({ ids });
+  expect((await list()).map(r => r.id)).toEqual([latest]);
+  expect(() => tray.local["tray.clear"]({} as never)).toThrow();
+  expect((await list()).map(r => r.id)).toEqual([latest]);
+});
+
+/** 让这几件的目录删不掉，像是正被别的程序占着。 */
+const stuck = (...ids: string[]) => {
+  const rm = fs.rmSync;
+  return vi.spyOn(fs, "rmSync").mockImplementation((p, o) => {
+    if (ids.some(id => String(p).endsWith(id))) throw new Error("EBUSY");
+    return rm(p, o);
+  });
+};
+const reopen = () => { tray.close(); tray = make(""); };
+const names = async () => (await list()).map(r => r.name);
+
+it.each(["EACCES", "EMFILE", "EIO"])("索引读取遇到 %s 时不重建，恢复后照待删名单清理", async code => {
+  const old = await tray.text("a", phone), keep = await tray.text("b", phone);
+  const root = path.join(home, "tray"), index = path.join(root, "index.json");
+  const busy = stuck(old);
+  tray.drop(old);
+  busy.mockRestore();
+  // 模拟刚写好待删名单、目录还没改名就退出。
+  fs.renameSync(path.join(root, ".gone-" + old), path.join(root, old));
+  const before = fs.readFileSync(index), open = fs.openSync;
+  const fault = vi.spyOn(fs, "openSync").mockImplementation((p, flags, mode) => {
+    if (p === index) throw Object.assign(new Error(code), { code });
+    return open(p, flags, mode);
+  });
+  reopen();
+  await expect(list()).rejects.toThrow("读不到中转站里的东西");
+  await expect(tray.text("c", phone)).rejects.toThrow("读不到中转站里的东西");
+  expect(() => tray.drop(keep)).toThrow("读不到中转站里的东西");
+  expect(await session().no("tray.list")).toBe("读不到中转站里的东西");
+  fault.mockRestore();
+  expect(fs.readFileSync(index).equals(before)).toBe(true);
+  expect(fs.existsSync(path.join(root, old))).toBe(true);
+  expect((await list()).map(r => r.id)).toEqual([keep]);
+  expect(fs.existsSync(path.join(root, old))).toBe(false);
+  await tray.text("c", phone);
+  expect(await names()).toEqual(["c", "b"]);
+});
+
+it("淘汰掉的目录没清掉，重启后不再出现，清得掉时补清", async () => {
+  tray.close(); tray = make("");
+  const first = await tray.text("0", phone);
+  for (let i = 1; i < COUNT; i++) { now++; await tray.text(String(i), phone); }
+  const left = () => fs.readdirSync(path.join(home, "tray")).some(x => x.endsWith(first)), busy = stuck(first);
+  now++;
+  const last = await tray.text("新来的", phone);
+  expect(events).toContainEqual({ t: "tray-gone", id: first });
+  // 腾出位置，免得靠件数上限挡住它
+  tray.drop(last);
+  reopen();
+  expect(left()).toBe(true);
+  expect(await list()).toHaveLength(COUNT - 1);
+  expect(await names()).not.toContain("0");
+  // 还占着时又写过索引，编号也不能丢
+  now++; await tray.text("再放一件", phone);
+  reopen();
+  expect(await names()).not.toContain("0");
+  busy.mockRestore();
+  reopen();
+  expect(left()).toBe(false);
+  expect(await names()).not.toContain("0");
+  expect(fs.readFileSync(path.join(home, "tray/index.json"), "utf8")).not.toContain(first);
+}, 20000);
+
+it("手动删的目录没清掉，重启后不再出现；没放成又撤不掉的新件也一样", async () => {
+  const [a, b] = [await tray.text("a", phone), await tray.text("b", phone)];
+  let busy = stuck(a);
+  tray.drop(a);
+  reopen();
+  expect(await names()).toEqual(["b"]);
+  busy.mockRestore();
+  // 索引写不进去，新件的目录又删不掉
+  const rename = fs.renameSync, rm = fs.rmSync;
+  let fresh = "";
+  const index = path.join(home, "tray/index.json");
+  const full = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => { if (!String(from).includes(".tmp")) fresh = path.basename(String(to)); rename(from, to); });
+  busy = vi.spyOn(fs, "rmSync").mockImplementation((p, o) => { if (fresh && String(p).endsWith(fresh)) throw new Error("EBUSY"); return rm(p, o); });
+  fs.unlinkSync(index); fs.mkdirSync(index);
+  await expect(tray.text("没放成", phone)).rejects.toThrow();
+  expect(fs.readdirSync(path.join(home, "tray"))).toContain(fresh);
+  full.mockRestore();
+  fs.rmdirSync(index);
+  await tray.text("c", phone);
+  reopen();
+  expect((await names()).sort()).toEqual(["b", "c"]);
+  expect((await list()).map(r => r.id)).toContain(b);
+});
+
+it("索引坏了，其余文件照样找回；索引写不进去时仍能删东西腾地方", async () => {
+  const [a, b] = [await tray.text("a", phone), await tray.text("b", phone)];
+  const busy = stuck(a);
+  tray.drop(a);
+  const index = path.join(home, "tray/index.json");
+  fs.writeFileSync(index, "[");
+  reopen();
+  expect(await names()).toEqual(["b"]);
+  busy.mockRestore();
+  now++; await tray.text("c", phone);
+  fs.unlinkSync(index); fs.mkdirSync(index);
+  tray.drop(b);
+  expect(await names()).toEqual(["c"]);
+  expect(fs.existsSync(path.join(home, "tray", b))).toBe(false);
+  // 删不掉又记不下来，就老实说没删
+  const c = (await list())[0]!.id;
+  stuck(c);
+  expect(() => tray.drop(c)).toThrow();
+  expect(await names()).toEqual(["c"]);
 });

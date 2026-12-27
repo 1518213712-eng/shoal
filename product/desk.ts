@@ -70,7 +70,8 @@ export type DeskItem = Item & { cut?: true; on?: true };
 export type DeskPush =
   | ({ t: "desk" } & Partial<Omit<Desk, "talks">>)
   | { t: "talk"; talk: DeskTalk } | { t: "talk-gone"; id: string }
-  | { t: "item"; thread: string; item: DeskItem }
+  /** 不带 old 的接到末尾，挪到末尾的会先来一条 item-gone；带 old 的原地换，手里没有就不理。 */
+  | { t: "item"; thread: string; item: DeskItem; old?: true }
   | (Extract<Push, { t: "item-gone" | "add" | "step" | "thread-reset" }> & { cut?: true })
   /** 电脑马上要睡或关机：接下来断线是正常的，照这个说，别写「连不上」。undo 是没做成，还连着。restart 只有老版本会发。 */
   | { t: "away"; do: "sleep" | "restart" | "off"; undo?: true }
@@ -99,7 +100,8 @@ export interface DeskCalls {
   /** 回一份左边栏要的全部，之后有变化就推。lang 是客户端自己选的语言：之后给它的状态、报错、待确认都用它说，换了语言再叫一次。 */
   "desk.open": [{ lang?: Lang }, Desk];
   "desk.close": [object, object];
-  /** 一段对话或一件活的内容，从新往旧一页页取；before 是手里最早那条的 id。取第一页就算打开了它。 */
+  /** 一段对话或一件活的内容，从新往旧一页页取；before 是手里最早那条的 id。取第一页就算打开了它。
+   * 读这一页期间的变化已经并在里面，之后的才推；推送不会赶到回包前面。 */
   "desk.thread": [{ id: string; before?: string }, { items: DeskItem[]; more: boolean }];
   /**
    * 看这段对话里的一个文件：改过的、话里提到过的项目文件，和自己发的附件，跟 file.pick 能存的一样。diff 只有改过的才有。

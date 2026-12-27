@@ -30,12 +30,14 @@ export class Figure {
   private cells: Cell[] = []; private dead = false;
   constructor(private cv: HTMLCanvasElement) { this.g = cv.getContext("2d")!; }
   size(W: number, H: number) {
-    this.W = W; this.H = H; this.dpr = Math.min(2, devicePixelRatio || 1);
+    const dpr = Math.min(2, devicePixelRatio || 1);
+    if (this.W === W && this.H === H && this.dpr === dpr) return;
+    this.W = W; this.H = H; this.dpr = dpr;
     this.cv.width = W * this.dpr; this.cv.height = H * this.dpr; this.cv.style.width = `${W}px`; this.cv.style.height = `${H}px`;
     if (this.img.complete && this.img.naturalWidth) this.cut();
   }
-  end() { this.dead = true; }
-  private load(night: boolean, avatar: "a" | "b") { this.night = night; this.avatar = avatar; this.ready = false; this.img = new Image(); this.img.onload = () => { if (!this.dead) this.cut(); }; this.img.src = bustSrc(avatar, night); }
+  end() { this.dead = true; this.img.onload = null; }
+  private load(night: boolean, avatar: "a" | "b") { this.night = night; this.avatar = avatar; this.ready = false; this.img.onload = null; this.img = new Image(); this.img.onload = () => { if (!this.dead) this.cut(); }; this.img.src = bustSrc(avatar, night); }
   /** 换了大小或主题才算一次：把图缩好，挑出那几道发光的线，再切成格子。 */
   private cut() {
     const d = this.dpr, h = this.H * 0.97, w = (h * this.img.naturalWidth) / this.img.naturalHeight; this.w = w; this.h = h;

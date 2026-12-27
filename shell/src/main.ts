@@ -109,12 +109,12 @@ async function startHub(at?: number) {
   c.on("error", (e) => log(`shell: hub ${e.message}`));
   c.on("exit", (code, sig) => { if (me === hub) fell(born, `${code ?? sig}`); });
 }
-type Said = Partial<Omit<ToShell, "t">> & { t?: string; port?: number; pid?: number; key?: string; why?: string; settings?: Settings; stage?: RemoteStage; sites?: unknown; perm?: unknown };
+type Said = Partial<Omit<ToShell, "t">> & { t?: string; port?: number; pid?: number; key?: string; why?: string; settings?: Settings; stage?: RemoteStage; sites?: unknown; request?: string; perm?: unknown };
 function hear(m: Said) {
   if (m.t === "woke" && m.n !== undefined && m.sent !== undefined) wake.reply({ t: "woke", n: m.n, sent: m.sent });
   if (m.t === "settings" && m.settings) dress(m.settings);
   if (m.t === "remote" && m.stage) watch(m.stage);
-  if (m.t === "web?") askWeb(m.sites);
+  if (m.t === "web?") askWeb(m.sites, m.request);
   if (m.t === "perm") askPerm(m.perm);
 }
 /** 后台没了：再起一个。没做完的活由新的那个自动接上。 */

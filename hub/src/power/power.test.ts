@@ -221,3 +221,19 @@ describe("状态", () => {
     await expect(state.state()).rejects.toThrow("laptop, ac, up, vault");
   });
 });
+
+it("读数耗时不扣缓存寿命，电池查询共用，省电模式只回本机", async () => {
+  let now = 0, ready!: (s: string) => void;
+  const run = vi.fn<Run>(async bin => bin === helper ? '{"lowPower":true}' : "");
+  run.mockImplementationOnce(() => new Promise(resolve => { ready = resolve; }));
+  const state = powerState({ helper, run, awake: () => true, now: () => now });
+  const one = state.snapshot(true);
+  now = 3100;
+  const cell = state.battery();
+  ready("Now drawing from 'AC Power'");
+  expect(await cell).toMatchObject({ ac: true });
+  expect(await one).toMatchObject({ lowPower: true });
+  now = 6000;
+  expect(await state.snapshot()).not.toHaveProperty("lowPower");
+  expect(run.mock.calls.filter(([, args]) => args.includes("batt"))).toHaveLength(1);
+});

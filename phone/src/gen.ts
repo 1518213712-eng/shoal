@@ -1092,6 +1092,11 @@ export const remote = {
   }
 };
 export const ui = {
+  "手机和电脑在同一个网络。在电脑的「连接」页打开「在这个 Wi‑Fi 里随时能连」，下次连接会更快。": "Your phone and Mac are on the same network. On the Mac, open Connect and turn on “Allow anytime on this Wi-Fi” for a faster connection next time.",
+  "两边的网络不让直接连，先走中转，会一直自己再试。": "These networks block a direct connection, so a relay is in use. Shoal keeps retrying.",
+  "直连断开了，先走中转，正在自己接回来。": "The direct connection dropped. Using a relay while Shoal reconnects.",
+  "画面和操作直接在两台设备之间传送。": "Screen and input travel directly between the two devices.",
+  "先走中转，正在试着直连。": "Using a relay while Shoal tries a direct connection.",
   "演示数据": "Demo data",
   "左边栏": "Sidebar",
   "电脑屏幕": "Mac screen",

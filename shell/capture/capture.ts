@@ -1,4 +1,4 @@
-import { STILL_MAX, type ToCapture as HostIn, type FromCapture as HostOut, type Control as InputMsg, type Quality } from "../../product/phone";
+import { STILL_MAX, type ToCapture as HostIn, type FromCapture as HostOut, type Control as InputMsg, type Quality, type Route, type RouteWhy } from "../../product/phone";
 import type { Display } from "../../shared/remote";
 
 interface SharkCaptureBridge {
@@ -36,6 +36,16 @@ const RUSH = { bits: 25_000_000, ms: 1500 };
 const THRIFTY = 5_000_000;
 /** 动的时候一级一级往上走的长边。 */
 const STEPS = [1280, 1600, 1920], RELAY_STEPS = [820, 1100, ...STEPS];
+/** 走着中转时隔多久再试一次直连，用完了一直隔最后那个数。电脑这头发起，旧的手机也跟着受益。 */
+const SEEK = [1000, 3000, 8000, 20_000, 60_000];
+/** 直连断了一下、通道还开着：多半自己会好，先等这么久再换新的一对。 */
+const HEAL_MS = 3000;
+/** 还在打洞的，这么久以内不去打断。 */
+const PUNCH_MS = 12_000;
+/** 人动过手以后，这么久以内每张图都往小里挑，大图等着。停得下来的大图可以早点发。 */
+const HOT_MS = 1000, CALM = { parts: 250, whole: 600 };
+/** 刚动过手，第一张最多占路多少毫秒。 */
+const HOT_COST = 30;
 const DIFF_W = 64;
 const DIFF_H = 36;
 const DIFF_THRESHOLD = 2;
@@ -57,6 +67,28 @@ function evenScale(w: number, h: number, edge: number): number {
 }
 /** 码率上限跟着像素走：静止的原画要在两三百毫秒里送完，动着的一直在发，够看就行，别替手机烧流量。真发多少由网络估计管着，慢网到不了这个数。 */
 const bitsFor = (px: number, moving: boolean) => moving ? Math.max(8_000_000, px * 5) : Math.min(90_000_000, Math.max(12_000_000, px * 15));
+
+const spread = (list: number[]): [number, number] | undefined => {
+  if (!list.length) return;
+  const l = [...list].sort((a, b) => a - b);
+  return [Math.round(l[l.length >> 1]!), Math.round(l[Math.floor(l.length * .9)]!)];
+};
+/** 一个地址候选是哪一种、从外面看是什么。地址只在这里比一比，不外传、不记。 */
+const candidate = (line: string) => {
+  const p = line.split(" "), i = p.indexOf("typ");
+  return i > 4 ? { type: p[i + 1]!, address: p[4]! } : undefined;
+};
+class Finds {
+  types = new Set<string>();
+  outside = new Set<string>();
+  add(line: string) {
+    const c = candidate(line);
+    if (!c || !["host", "srflx", "prflx", "relay"].includes(c.type)) return;
+    this.types.add(c.type);
+    if (c.type === "srflx") this.outside.add(c.address);
+  }
+  get text() { return ["host", "srflx", "prflx", "relay"].filter(t => this.types.has(t)).join("+"); }
+}
 
 const previewVideo = document.getElementById("preview") as HTMLVideoElement;
 
@@ -208,7 +240,7 @@ function resolveBridge(): SharkCaptureBridge | undefined {
   return window.sharkCapture;
 }
 
-class CaptureHost {
+export class CaptureHost {
   private readonly bridge: SharkCaptureBridge;
   private ws: WebSocket | null = null;
   private reconnectTimer: number | null = null;
@@ -256,6 +288,16 @@ class CaptureHost {
   private pendingIce: RTCIceCandidateInit[] = [];
   private currentLink: "direct" | "relay" | null = null;
   private sessionSeq = 0;
+  private ice: { urls: string }[] = [];
+  private pcAt = 0;
+  private mine = new Finds();
+  private theirs = new Finds();
+  private seekTimer?: number;
+  private tries = 0;
+  /** 这一轮采集里直连通过没有：没通过和通过又断了，是两回事。 */
+  private wasDirect = false;
+  private seconds = { at: 0, frames: 0, ms: {} as Record<string, number[]>, encoded: 0, encodeMs: 0, sent: 0, sendMs: 0 };
+  private minuteTimer?: number;
 
   // 中转模式状态
   private relayActive = false;
@@ -272,8 +314,20 @@ class CaptureHost {
   private relayStep = { edge: 1280, at: 0, calm: 0 };
   /** 每像素多少字节，跟着画面内容学。 */
   private bytesPer = { still: 0.3, moving: 0.2 };
+  private stillSeen = false;
+  // 局部补丁也要给直连逐张计数，但不能让中转反复撤掉正在送的原画。
+  private relayNo = 0;
+  private relayAt = 0;
+  private patchPending = false;
+  private patchAfter = 0;
   /** 眼下这张已经送过多清楚的了。 */
   private relayed = { no: 0, edge: 0, full: false };
+  /** 正在路上的那张大图，和它发之前手机上有多清楚：半路停下时退回去。 */
+  private heavy?: { n: number; no: number; edge: number };
+  private hotAt = -Infinity;
+  private previewDue = false;
+  /** 手机收得下小块：大图随时停得下来，不用为了操作少发。 */
+  private parts = false;
   private readonly sentAt = new Map<number, { at: number; bytes: number }>();
   private lastRelayAt = 0;
   private lastDiffData: Uint8ClampedArray | null = null;
@@ -291,6 +345,7 @@ class CaptureHost {
     this.jpegCtx = this.jpegCanvas.getContext("2d")!;
     window.addEventListener("beforeunload", () => this.stopAll());
     bridge.onScreens?.(() => this.ws && void this.tellScreens(this.ws));
+    window.addEventListener("online", () => this.retry());
     this.connect();
   }
 
@@ -379,15 +434,37 @@ class CaptureHost {
       case "ack":
         if (typeof msg.n === "number" && msg.n > this.relayAcked && msg.n <= this.relaySent) {
           const sent = this.sentAt.get(msg.n);
-          if (sent) {
+          if (sent && !msg.cut) {
             const now = performance.now(), cost = Math.min(1500, now - sent.at);
             this.relayCost = this.relayCost ? .8 * this.relayCost + .2 * cost : cost;
+            this.note("ship", now - sent.at);
             this.clock(sent, now, msg.lag ?? 0);
+            if (this.heavy?.n === msg.n && this.heavy.no === this.relayNo)
+              this.patchAfter = now + Math.max(1000, 2 * (now - sent.at));
+          }
+          if (msg.parts) this.parts = true;
+          if (this.heavy && msg.n >= this.heavy.n) {
+            if (msg.cut && this.relayed.no === this.heavy.no) this.relayed = { no: this.heavy.no, edge: this.heavy.edge, full: false };
+            this.heavy = undefined;
           }
           for (const n of this.sentAt.keys()) if (n <= msg.n) this.sentAt.delete(n);
           this.relayAcked = msg.n;
           if (this.relayActive) this.scheduleRelayTick(0);
         }
+        break;
+      case "hot":
+        this.hotAt = performance.now();
+        this.previewDue = true;
+        this.parts = msg.parts;
+        break;
+      case "again":
+        if (!this.relayActive) break;
+        this.relayed = { no: 0, edge: 0, full: false };
+        this.lastDiffData = null;
+        this.scheduleRelayTick(0);
+        break;
+      case "retry":
+        this.retry();
         break;
       case "stop":
         this.stopAll();
@@ -448,6 +525,7 @@ class CaptureHost {
     ready.catch(() => {});
     this.drawing = this.drawing.then(async () => {
       const { w, h, tiles, took } = await ready;
+      this.note("paint", performance.now() - began);
       const drop = () => tiles.forEach(t => t.image.close());
       if (canvas !== this.native || (patch && (id !== this.pictureId || this.picture?.width !== w))) return drop();
       this.pace.decodeMs = .7 * this.pace.decodeMs + .3 * took;
@@ -465,12 +543,22 @@ class CaptureHost {
         : this.picture && this.picture !== canvas ? this.picture : document.createElement("canvas");
       if (sheet.width !== w || sheet.height !== h) { sheet.width = w; sheet.height = h; }
       const ctx = sheet.getContext("2d")!;
+      // 助手会把自上次整图以来变过的地方合成一个矩形，面积按解码后的实际像素算。
+      const tiny = patch && !moving && tiles.length <= 4 &&
+        tiles.reduce((area, t) => area + t.image.width * t.image.height, 0) <= w * h * .03;
       for (const t of tiles) ctx.drawImage(t.image, t.x, t.y);
       drop();
       if (sheet !== canvas) canvas.getContext("2d")!.drawImage(sheet, 0, 0, size.w, size.h);
       this.pictureId = id;
       this.pictureNo++;
       this.pictureAt = performance.now();
+      this.patchPending = tiny && this.relayActive && this.pictureAt - this.hotAt >= HOT_MS;
+      if (!this.patchPending) {
+        this.relayNo = this.pictureNo;
+        this.relayAt = this.pictureAt;
+        this.patchAfter = 0;
+      }
+      this.seconds.frames++;
       if (first) {
         this.activeW = w;
         this.activeH = h;
@@ -689,6 +777,10 @@ class CaptureHost {
     this.stopRelay();
     this.closePeer();
     this.currentLink = null;
+    this.ice = ice;
+    this.tries = 0;
+    this.wasDirect = this.answered = this.parts = false;
+    this.count();
     this.frameReady?.();
     this.auto = quality === "auto";
     this.activeQuality = quality === "smooth" ? "smooth" : "sharp";
@@ -800,6 +892,9 @@ class CaptureHost {
   ): Promise<void> {
     const pc = new RTCPeerConnection({ iceServers: ice });
     this.pc = pc;
+    this.pcAt = performance.now();
+    this.mine = new Finds();
+    this.theirs = new Finds();
     this.pendingIce = [];
 
     const sender = pc.addTrack(videoTrack, stream);
@@ -809,11 +904,15 @@ class CaptureHost {
 
     const dc = pc.createDataChannel("input", { ordered: true });
     this.dc = dc;
+    // 只给新手机启用编号和回音。探测走不重传的通道，免得短暂丢包后的重传堵住探测本身。
+    const pulse = () => { if (this.dc === dc && dc.readyState === "open") dc.send("shoal:pulse"); };
+    dc.onopen = pulse;
     if (this.epoch) {
       const motion = pc.createDataChannel("motion", { ordered: false, maxRetransmits: 0 });
       motion.onmessage = ev => {
         if (this.pc !== pc || typeof ev.data !== "string" || ev.data.length > 512) return;
         try {
+          if (/^shoal:ping:\d{1,16}$/.test(ev.data)) return motion.send(ev.data);
           const e = JSON.parse(ev.data) as InputMsg;
           if (e.k === "point" || e.k === "drag") this.send({t:"input", e});
         } catch { /* 丢弃损坏的移动 */ }
@@ -821,10 +920,20 @@ class CaptureHost {
     }
     dc.onmessage = (ev) => {
       if (typeof ev.data !== "string" || this.pc !== pc || this.dc !== dc) return;
-      if (ev.data === "shoal:frame-ready") { handleConnected(); return; }
+      if (ev.data === "shoal:frame-ready") {
+        // iOS 在主线程安装接收回调，可能错过开通时的通知。首帧回执说明此时已经能收。
+        pulse();
+        handleConnected();
+        return;
+      }
       try {
-        const e = JSON.parse(ev.data) as InputMsg;
-        this.send({ t: "input", e });
+        if (/^shoal:ping:\d{1,16}$/.test(ev.data)) return dc.send(ev.data);
+        const msg = JSON.parse(ev.data);
+        if (msg.t === "input" && Number.isSafeInteger(msg.id)) {
+          if (this.currentLink !== "direct" || this.ws?.readyState !== WebSocket.OPEN) return;
+          this.send({ t: "input", e: msg.e, id: msg.id, epoch: msg.epoch });
+          if (msg.epoch === undefined) dc.send("shoal:ack:" + msg.id);
+        } else this.send({ t: "input", e: msg });
       } catch {
         // 忽略非法输入帧
       }
@@ -832,6 +941,7 @@ class CaptureHost {
 
     pc.onicecandidate = (ev) => {
       if (this.pc !== pc || !ev.candidate) return;
+      this.mine.add(ev.candidate.candidate ?? "");
       this.send({ t: "rtc", ice: ev.candidate.toJSON() });
     };
 
@@ -841,9 +951,13 @@ class CaptureHost {
       // 已经切到中转后如果直连又通了，停掉截图并切回直连
       if (this.relayActive) {
         this.stopRelay();
+        // 助手还按中转的节奏一秒给十来张
+        this.setPace(1280);
       }
       if (this.currentLink !== "direct") {
         this.currentLink = "direct";
+        this.wasDirect = true;
+        void this.arrived(pc);
         this.updateDimensions(videoTrack, this.activeDisplay);
         // 刚开始时可能还不知道真实尺寸，连上了再按真的算一次
         void (this.crisp ? this.applySender() : this.applySenderBitrate(sender, this.activeQuality));
@@ -855,12 +969,20 @@ class CaptureHost {
     // 对端收到视频首帧才报告可切换，期间 JPEG 仍可操作。
     // 助手只在画面变了时给图：连上时屏幕要是没动，就得自己重画，不然对方一直等不到首帧。
     let nudges = 0;
+    let nudging: number | undefined;
     const nudge = () => {
+      clearTimeout(nudging);
       if (this.pc !== pc || !this.native || this.currentLink === "direct" || nudges++ >= 40) return;
       if (!this.moving) this.emit();
-      window.setTimeout(nudge, 100);
+      nudging = window.setTimeout(nudge, 100);
     };
-    pc.onconnectionstatechange = () => { if (pc.connectionState === "connected" && !nudges) nudge(); };
+    pc.onconnectionstatechange = () => {
+      if (this.pc !== pc) return;
+      // 断了又好了的也要推一把：画面没变就没有新的一帧，手机等不到就不肯切回来
+      if (pc.connectionState === "connected") { nudges = 0; nudge(); }
+      else if (pc.connectionState === "failed" && this.relayActive) this.seek();
+    };
+    dc.onclose = () => { if (this.pc === pc && this.relayActive) this.seek(); };
 
     try {
       const offer = await pc.createOffer();
@@ -923,8 +1045,13 @@ class CaptureHost {
   ): Promise<void> {
     const pc = this.pc;
     if (!pc) return;
+    const found = (ice as RTCIceCandidateInit | null | undefined)?.candidate;
+    if (found) this.theirs.add(found);
+    for (const line of sdp?.sdp.match(/^a=candidate:.*$/gm) ?? []) this.theirs.add(line);
     try {
       if (sdp) {
+        if (!this.answered && this.relayActive && this.seekTimer === undefined) this.seek();
+        this.answered = true;
         this.answer = { sdp: sdp.sdp, tuned: this.crisp };
         await pc.setRemoteDescription({ type: sdp.type, sdp: this.crisp ? this.tuned(sdp.sdp) : sdp.sdp });
         if (this.pc !== pc) return;
@@ -962,6 +1089,10 @@ class CaptureHost {
     if (!this.relayActive) {
       this.relayActive = true;
       this.relayEpoch++;
+      this.relayNo = this.pictureNo;
+      this.relayAt = this.pictureAt;
+      this.patchPending = false;
+      this.patchAfter = 0;
       this.sentAt.clear(); this.relayCost = this.relayRate = 0;
       this.relayed = { no: 0, edge: 0, full: false };
       this.relayStep = { edge: 1280, at: 0, calm: 0 };
@@ -974,8 +1105,107 @@ class CaptureHost {
     if (this.currentLink !== "relay") {
       this.currentLink = "relay";
       this.sendLook("relay");
+      this.tellRelay();
     }
     this.scheduleRelayTick(0);
+    if (this.seekTimer === undefined) this.seek();
+  }
+
+  // ---------- 走着中转，自己找回直连 ----------
+
+  /** 排下一次。旧的手机一断就把它那头拆了，只有电脑重新发起才回得去；每次都用新的一对，两头新旧都认。 */
+  private seek(): void {
+    clearTimeout(this.seekTimer);
+    this.seekTimer = undefined;
+    if (!this.relayActive || !this.activeStream) return;
+    // 上一轮的应答可能一直没到，不能靠收到应答才能排下一次。
+    const pc = this.pc, open = this.dc?.readyState === "open", age = performance.now() - this.pcAt;
+    let wait = SEEK[Math.min(this.tries, SEEK.length - 1)]!;
+    if (pc && (pc.connectionState === "new" || pc.connectionState === "connecting")) wait = Math.max(wait, PUNCH_MS - age);
+    else if (open && pc?.connectionState !== "failed") wait = Math.max(wait, HEAL_MS);
+    this.seekTimer = window.setTimeout(() => { this.seekTimer = undefined; void this.redial(); }, wait);
+  }
+  private async redial(): Promise<void> {
+    const stream = this.activeStream, track = stream?.getVideoTracks()[0];
+    if (!this.relayActive || !stream) return;
+    if (!track) return this.seek();
+    // 先说上一次成什么样了，两边各找到哪几种地址这时才齐
+    if (this.tries) this.tellRelay();
+    this.tries++;
+    this.closePeer();
+    const seq = this.sessionSeq;
+    // 创建 offer 本身也可能等不到结果。新的一对已经建好就先计时，切回直连会取消。
+    const ready = this.setupPeer(stream, track, this.activeQuality, this.ice, seq);
+    this.seek();
+    try { await ready; } catch { /* 这次没起来，等下一轮 */ }
+  }
+  /** 换了网络：前面等得再久也不算，马上试。 */
+  private retry(): void {
+    if (!this.relayActive || performance.now() - this.pcAt < 1500) return;
+    this.tries = 0;
+    clearTimeout(this.seekTimer);
+    this.seekTimer = undefined;
+    void this.redial();
+  }
+  private tellRelay(): void {
+    const state = this.pc?.connectionState;
+    const why: RouteWhy = this.wasDirect && this.tries < 3 ? "lost" : this.tries || state === "failed" ? "failed" : "slow";
+    // 两边从外面看是同一个地址：多半在同一个 Wi‑Fi 里
+    const same = [...this.mine.outside].some(a => this.theirs.outside.has(a));
+    this.same ||= same;
+    this.tellRoute({ link: "relay", why, ...(this.same && { same: true as const }) });
+  }
+  private same = false;
+  private answered = false;
+  private tellRoute(route: Route): void {
+    this.send({ t: "route", route, mine: this.mine.text, theirs: this.theirs.text, tries: this.tries });
+  }
+  /** 直连接上了：看看是哪一对地址通的。 */
+  private async arrived(pc: RTCPeerConnection): Promise<void> {
+    let pair = "";
+    try {
+      const stats = await pc.getStats();
+      for (const r of stats.values()) if (r.type === "candidate-pair" && r.nominated && r.state === "succeeded")
+        pair = `${stats.get(r.localCandidateId)?.candidateType}/${stats.get(r.remoteCandidateId)?.candidateType}`;
+    } catch { /* 只是少写几个字 */ }
+    if (this.pc !== pc || this.currentLink !== "direct") return;
+    this.tellRoute({ link: "direct", ...(/^[a-z]+\/[a-z]+$/.test(pair) && !pair.includes("undefined") && { pair }) });
+    this.tries = 0;
+  }
+
+  // ---------- 每分钟说一声各段花了多久 ----------
+
+  private note(what: string, ms: number): void {
+    const list = this.seconds.ms[what] ??= [];
+    if (list.length < 4000) list.push(ms);
+  }
+  private count(): void {
+    if (this.minuteTimer !== undefined) return;
+    this.seconds.at = performance.now();
+    this.minuteTimer = window.setInterval(() => {
+      if (this.currentLink === "direct") void this.sample();
+      if (performance.now() - this.seconds.at >= 60_000) this.report();
+    }, 5000);
+  }
+  /** 直连的几段浏览器自己记着，五秒看一次。 */
+  private async sample(): Promise<void> {
+    const pc = this.pc, s = this.seconds;
+    try {
+      for (const r of (await pc!.getStats()).values()) {
+        if (r.type === "candidate-pair" && r.nominated && r.currentRoundTripTime) this.note("rtt", r.currentRoundTripTime * 1000);
+        if (r.type !== "outbound-rtp") continue;
+        const encoded = r.framesEncoded ?? 0, encodeMs = 1000 * (r.totalEncodeTime ?? 0), sent = r.packetsSent ?? 0, sendMs = 1000 * (r.totalPacketSendDelay ?? 0);
+        if (encoded > s.encoded && s.encoded) this.note("encode", (encodeMs - s.encodeMs) / (encoded - s.encoded));
+        if (sent > s.sent && s.sent) this.note("queue", (sendMs - s.sendMs) / (sent - s.sent));
+        Object.assign(s, { encoded, encodeMs, sent, sendMs });
+      }
+    } catch { /* 正好断了 */ }
+  }
+  private report(): void {
+    const s = this.seconds, ms: Record<string, [number, number]> = {};
+    for (const [k, list] of Object.entries(s.ms)) { const p = spread(list); if (p) ms[k] = p; }
+    if (this.currentLink) this.send({ t: "stats", link: this.currentLink, frames: s.frames, ms });
+    this.seconds = { at: performance.now(), frames: 0, ms: {}, encoded: 0, encodeMs: 0, sent: 0, sendMs: 0 };
   }
 
   private scheduleRelayTick(delayMs: number): void {
@@ -1116,17 +1346,30 @@ class CaptureHost {
   private relayNative(): void {
     const pic = this.picture, now = performance.now();
     if (!pic || this.relayEncoding) return;
-    const busy = this.relaySent - this.relayAcked, rate = this.relayRate, no = this.pictureNo;
+    const busy = this.relaySent - this.relayAcked, rate = this.relayRate, no = this.relayNo;
     const w = pic.width, h = pic.height, long = Math.max(w, h), area = (e: number) => e * e * Math.min(w, h) / long;
     const done = this.relayed.no === no ? this.relayed : { no, edge: 0, full: false };
+    // 路上那张大图说的已经是旧画面：没送完的不送了，名额让出来
+    if (this.heavy && this.heavy.no !== no && this.parts) { this.heavy = undefined; this.send({ t: "cut" }); }
+    const since = now - this.hotAt, hot = since < HOT_MS;
+    // 即使带宽充足，全幅 JPEG 编解码也会多用几十毫秒。先让人看到反馈，停稳再补原画。
+    if (hot && this.previewDue && !done.edge && this.pictureAt >= this.hotAt && this.quality !== "sharp" && busy < MAX_IN_FLIGHT) {
+      this.previewDue = false;
+      const narrow = !rate || area(960) * this.bytesPer.moving > rate * HOT_COST;
+      return this.relayShot(Math.min(long, narrow ? 680 : 960), narrow ? .42 : .55, false);
+    }
     // 助手已经按间隔给图，这里只挡住挨得太近的
     const wait = RELAY_INTERVAL_MS * .7 - (now - this.lastRelayAt);
     const small = this.moving || this.quality === "smooth";
+    const brisk = (edge: number) => !hot || !rate ? edge
+      : RELAY_STEPS.findLast(e => e <= edge && area(e) * this.bytesPer.moving / rate <= HOT_COST) ?? RELAY_STEPS[0]!;
+    // 最小的一档也要走很久：先糊一点，紧跟着就补
+    const fast = hot && rate && area(RELAY_STEPS[0]!) * this.bytesPer.moving / rate > 2 * HOT_COST ? .4 : .6;
     if (small && this.quality !== "sharp") {
       if (done.edge || busy >= MAX_IN_FLIGHT) return;
       if (wait > 2) return this.scheduleRelayTick(wait);
-      const edge = Math.min(long, this.relayEdge(w, h, now));
-      return this.relayShot(edge, edge <= 820 ? .48 : .6, false);
+      const edge = Math.min(long, brisk(this.relayEdge(w, h, now)));
+      return this.relayShot(edge, edge <= 820 ? .48 : fast, false);
     }
     const top = Math.min(this.still, long), cost = (e: number, per = this.bytesPer.still) => area(e) * per / rate;
     if (small) {
@@ -1135,34 +1378,47 @@ class CaptureHost {
       if (wait > 2) return this.scheduleRelayTick(wait);
       return this.relayShot(top, .6, false);
     }
-    if (done.full) return;
-    // 刚滚完的，手机上那张小图还新着，不用再补一张小的，路全留给原画
-    const quick = rate > 0 && (cost(top) < 350 || (cost(top) <= 900 && now - this.lastRelayAt < 300));
+    if (done.full) {
+      if (!this.patchPending || busy) return;
+      if (now < this.patchAfter) return this.scheduleRelayTick(this.patchAfter - now);
+      // 保持已经送到的尺寸。慢网靠两次补图之间的空闲让路。
+      return this.relayShot(done.edge, .85, true, Infinity);
+    }
+    // 整张原画最多占路多久。停不下来的只能少占：人这时点一下，得等它走完
+    const room = this.parts ? 900 : 500;
+    // 刚滚完的，手机上那张小图还新着，不用再补一张小的，路全留给原画。刚动过手的先要快，再要清楚
+    const quick = rate > 0 && !hot && (cost(top) < 350 || (cost(top) <= room && now - this.lastRelayAt < 300));
     if (!done.edge && !quick) {
       if (busy >= MAX_IN_FLIGHT) return;
-      return this.relayShot(Math.min(top, this.relayEdge(w, h, now)), .6, false);
+      return this.relayShot(Math.min(top, brisk(this.relayEdge(w, h, now))), fast, false);
     }
     if (!rate) return;
+    const calm = this.parts ? CALM.parts : CALM.whole;
+    if (since < calm && !quick) return this.scheduleRelayTick(calm - since + 5);
     // 走得快的不用等前一张的确认，省一个来回
-    if (busy >= (cost(top) <= 900 ? MAX_IN_FLIGHT : 1)) return;
-    if (cost(top) <= 900) return this.relayShot(top, .85, true, 900);
-    // 整张走不完：停稳了先补一张半秒以内的，再停两秒多，补一张四分之三秒以内的
-    const idle = now - this.pictureAt, late = idle >= 2500, most = late ? 750 : 500;
+    if (busy >= (cost(top) <= room ? MAX_IN_FLIGHT : 1)) return;
+    if (cost(top) <= room) return this.relayShot(top, .85, true, room);
+    // 整张走不完：停稳了先补一张小点的，再停两秒多，补一张大点的
+    const idle = now - this.relayAt, late = idle >= 2500, most = this.parts ? (late ? 1000 : 500) : late ? 500 : 350;
     if (idle < 400) return this.scheduleRelayTick(405 - idle);
     const edge = Math.min(top, Math.floor(Math.sqrt(most * rate / this.bytesPer.still * long / Math.min(w, h)) / 2) * 2);
-    if (edge > done.edge * 1.15) return this.relayShot(edge, .85, late, most);
-    if (late) this.relayed = { ...done, full: true };
+    // 头几张太小，网速和压缩后多大都算不准。补过这张再照新的数看一次，补不动了才算完。
+    if (edge > done.edge * 1.15) return this.relayShot(edge, .85, edge >= top, most);
+    if (late) {
+      this.relayed = { ...done, full: true };
+      if (this.patchPending) this.scheduleRelayTick(0);
+    }
     else this.scheduleRelayTick(2505 - idle);
   }
 
   /** 截一张发出去。most 是最多许它占路多少毫秒，超了就缩一次再编。 */
   private relayShot(edge: number, quality: number, full: boolean, most?: number, again = false): void {
-    const pic = this.picture!, no = this.pictureNo, epoch = this.relayEpoch;
+    const pic = this.picture!, no = this.relayNo, frame = this.pictureNo, epoch = this.relayEpoch;
     const k = Math.min(1, edge / Math.max(pic.width, pic.height));
     const w = Math.max(2, Math.round(pic.width * k)), h = Math.max(2, Math.round(pic.height * k));
     this.shrink(pic, w, h);
     this.relayEncoding = true;
-    const now = performance.now();
+    const now = performance.now(), before = this.relayed.no === no ? this.relayed.edge : 0;
     if (!again) this.lastRelayAt = now;
     this.jpegCanvas.toBlob(async blob => {
       if (epoch !== this.relayEpoch) return;
@@ -1171,14 +1427,28 @@ class CaptureHost {
       this.relayEncoding = false;
       if (!buf || !this.ws || this.ws.readyState !== WebSocket.OPEN) return this.scheduleRelayTick(RELAY_INTERVAL_MS);
       const per = buf.byteLength / (w * h);
-      if (quality > .8) this.bytesPer.still = per; else this.bytesPer.moving = .5 * this.bytesPer.moving + .5 * per;
+      if (quality > .8) { this.bytesPer.still = per; this.stillSeen = true; }
+      else {
+        this.bytesPer.moving = .5 * this.bytesPer.moving + .5 * per;
+        // 还没补过原画，先照同一画面的小图估，省得空白多的画面被当成走不动。
+        if (!this.stillSeen) this.bytesPer.still = Math.min(.3, 2.5 * per);
+      }
       // 编的这会儿画面又变了：大图不发了，路让给新的
-      if (most !== undefined && no !== this.pictureNo) return this.scheduleRelayTick(0);
-      const over = Math.max(buf.byteLength / RELAY_MOST, most && this.relayRate ? buf.byteLength / this.relayRate / most / 1.15 : 0);
-      if (over > 1) return this.relayShot(Math.floor(edge * Math.sqrt(.95 / over)), quality, full, most, true);
+      if (most !== undefined && no !== this.relayNo) return this.scheduleRelayTick(0);
+      const big = buf.byteLength / RELAY_MOST, slow = most && this.relayRate ? buf.byteLength / this.relayRate / most / 1.15 : 0, over = Math.max(big, slow);
+      // 因为太慢缩小的不算补完，等这张走完再看。大到装不下的，缩多少次都一样。
+      const last = full && big >= slow;
+      if (over > 1 && before && edge <= before && quality > .4)
+        return this.relayShot(before, quality - .1, last, most, true);
+      if (over > 1) return this.relayShot(Math.floor(edge * Math.sqrt(.95 / over)), quality, last, most, true);
       this.ws.send(buf);
       this.sentAt.set(++this.relaySent, { at: performance.now(), bytes: buf.byteLength });
-      if (no === this.pictureNo) this.relayed = { no, edge, full };
+      this.note("encode", performance.now() - now);
+      if (most !== undefined) this.heavy = { n: this.relaySent, no, edge: before };
+      if (no === this.relayNo) {
+        this.relayed = { no, edge, full };
+        this.patchPending = frame !== this.pictureNo;
+      }
       this.scheduleRelayTick(0);
     }, "image/jpeg", quality);
   }
@@ -1198,6 +1468,9 @@ class CaptureHost {
 
   private stopRelay(): void {
     this.waitingRelay = false;
+    clearTimeout(this.seekTimer);
+    this.seekTimer = undefined;
+    this.heavy = undefined;
     this.relayEpoch++; this.sentAt.clear();
     this.relayActive = false;
     if (this.relayTimer !== null) {
@@ -1256,6 +1529,10 @@ class CaptureHost {
 
   private stopAll(): void {
     this.sessionSeq++;
+    clearInterval(this.minuteTimer);
+    this.minuteTimer = undefined;
+    if (performance.now() - this.seconds.at > 10_000) this.report();
+    this.same = false;
     this.stopRelay();
     this.closePeer();
     this.stopStream();

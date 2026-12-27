@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Job } from "../../product/contract";
+import type { Item, Job } from "../../product/contract";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -62,5 +62,15 @@ describe("额度各页一个说法", () => {
     d = await load({});
     expect([d.left("x"), d.dry("x"), d.leftText("x")]).toEqual([null, false, ""]);
     expect([5, 4.96, 0.04, 100].map(d.percent)).toEqual(["5", "5", "0", "100"]);
+  });
+});
+
+describe("子 agent 房间只取了末尾", () => {
+  it("第几件活按时间对，和从头数的一样", async () => {
+    vi.stubGlobal("window", {}); vi.stubGlobal("location", { hash: "", pathname: "/", search: "" }); vi.stubGlobal("sessionStorage", { getItem: () => null, setItem: () => undefined });
+    const { jobsBefore } = await import("./data");
+    const jobs = [10_000, 50_000, 90_000].map((from) => ({ job: { from } }));
+    const l = jobs.flatMap((j, i): Item[] => [{ id: "b" + i, t: "say", by: "claude", at: j.job.from + 5, text: "派" }, { id: "x" + i, t: "say", at: j.job.from + 9000, text: "做" }, { id: "y" + i, t: "say", at: j.job.from + 18_000, text: "完" }]);
+    for (let i = 0; i < l.length; i++) expect(jobsBefore(jobs, l.slice(i))).toBe(l.slice(0, i).filter((x) => x.t === "say" && x.by).length);
   });
 });

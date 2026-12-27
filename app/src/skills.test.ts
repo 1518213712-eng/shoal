@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SkillBook } from "../../shared/contract";
 import {
   applyOptimisticSet,
@@ -191,5 +191,78 @@ describe("公共区优先级与范围", () => {
     expect(merged.refs.map((x) => x.name)).toEqual(["same", "shared", "native"]);
     expect(merged.conflicts).toEqual(["same"]);
     expect(skillPriorityPrompt(shared)).toContain('<shoal-public-skills priority="high">');
+  });
+});
+
+describe("技能页操作", () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); });
+
+  async function mount() {
+    const state = { project: "p1" };
+    const conflict = { old: "claude", next: "codex", key: "key" };
+    const call = vi.fn(async (op: string, args: { replace?: unknown }) => {
+      if (op === "skills.list") return { agents: [], skills: [], selected: [], sources: {} };
+      if (op === "skills.add") return args.replace ? { name: "same" } : { name: "same", conflict };
+      return { ok: true };
+    });
+    vi.doMock("./live", () => ({ call, shell: { pickFolder: async () => ({ path: "/mock/same" }) } }));
+    vi.doMock("./state", () => ({ S: state }));
+    vi.doMock("./data", () => ({ ai: (name: string) => ({ name }) }));
+    vi.doMock("./water", () => ({ colorOf: () => "" }));
+    vi.doMock("./md", () => ({ md: () => "" }));
+    vi.doMock("./bits", () => ({ esc: String, pageHeadRow: () => "", ic: () => "", logo: () => "", fold: () => "" }));
+    vi.stubGlobal("document", { activeElement: null });
+    vi.stubGlobal("CSS", { escape: String });
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    const { openSkills, closeSkills } = await import("./skills");
+    let listener!: EventListener;
+    const slots = new Map<string, HTMLElement>();
+    function querySelector(key: string): HTMLElement {
+      if (!slots.has(key)) slots.set(key, {
+        parentElement: { scrollIntoView() {} }, querySelector, setAttribute() {}, focus() {}, scrollIntoView() {},
+      } as unknown as HTMLElement);
+      return slots.get(key)!;
+    }
+    const host = {
+      dataset: {}, classList: { remove() {} }, setAttribute() {}, removeAttribute() {}, querySelector, querySelectorAll: () => [],
+      addEventListener(k: string, fn: EventListener) { if (k === "click") listener = fn; }, removeEventListener() {},
+    };
+    const toast = vi.fn();
+    openSkills(host as unknown as HTMLElement, toast);
+    await vi.waitFor(() => expect(querySelector(".sk-shelf").innerHTML).toContain("公共区"));
+    const click = (sk: string, v = "") => {
+      const target = { dataset: { sk, name: "same", who: "codex", choice: "scope", v }, classList: { contains: () => false }, closest: () => target };
+      listener({ target } as unknown as Event);
+    };
+    return { click, state, call, closeSkills, toast, conflict, bars: () => querySelector('[data-sk-slot="bars"]').innerHTML };
+  }
+
+  it.each(["global", "project"])("6 撤销锁定原范围 %s", async scope => {
+    const { click, call, state, closeSkills } = await mount();
+    if (scope === "project") click("choiceOption", scope);
+    click("choose");
+    await vi.waitFor(() => expect(call.mock.calls.filter(([op]) => op === "skills.list")).toHaveLength(2));
+    state.project = "p2";
+    click("choiceOption", "project");
+    click("undoPick");
+    expect(call).toHaveBeenCalledWith("skills.set", { name: "same", who: "shoal:codex", on: false, scope, ...(scope === "project" ? { project: "p1" } : {}) });
+    closeSkills();
+  });
+
+  it("7 管理页确认后替换", async () => {
+    const { click, call, closeSkills, bars, toast, conflict } = await mount();
+    click("manage");
+    click("add");
+    await vi.waitFor(() => expect(bars()).toContain("更换来源"));
+    expect(bars()).toContain("claude");
+    expect(bars()).toContain("codex");
+    expect(toast).not.toHaveBeenCalled();
+    click("keep");
+    expect(bars()).not.toContain("更换来源");
+    click("add");
+    await vi.waitFor(() => expect(bars()).toContain("更换来源"));
+    click("replace");
+    expect(call).toHaveBeenCalledWith("skills.add", { path: "/mock/same", public: true, scope: "global", replace: conflict });
+    closeSkills();
   });
 });

@@ -56,6 +56,7 @@ export async function askUser(
   if (q.questions) {
     const answers: Record<string, string> = {};
     for (const x of q.questions) {
+      if (ctx.closing || (job ? l.stop.has(job.id) || isDone(job) : l.halt)) return { ok: false };
       const r = await wait({
         ...base,
         kind: "choice",
@@ -163,6 +164,7 @@ export function answerAsk(ctx: PoolState, r: Reply) {
     delete s.back.open;
     resumed(ctx, s);
     if (clips && r.do === "choose" && r.picks?.includes(a.options![0]!.title)) return void voiced(ctx, s, clips);
+    if (!s.talk.pause?.ask && s.talk.pause?.why === "net") lively(ctx, s).waits.get("")?.cancel();
     s.back.reply = text ? `Answer to "${a.title}": ${text}` : `No answer to "${a.title}". Decide yourself.`;
     begin(ctx, s);
     settle(ctx, s);

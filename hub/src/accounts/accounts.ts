@@ -1,5 +1,7 @@
 import { checkStitch, Stitch } from "./stitch";
 import { canSpeak, speak, type Clip, type Spoken } from "./speech";
+import { randomUUID } from "node:crypto";
+import type { SiteReport } from "../../../product/web";
 import fs from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
@@ -14,14 +16,32 @@ import { balance, xaiTeam, baseOf, type Memo, channel, choose, discover, isTool,
 import { BENCH_SERVICE, benchToChannel, parseBenchPlist, readBenchPlist, type BenchItem, readInbox, keepInbox, inboxAt } from "./bench";
 import { claudeModels, model, modelArg } from "./quota";
 import { harnesses, missing, probe, subs } from "./subscriptions";
-import { signIn } from "./run";
-import { tokenReader } from "./tokens";
+import { restoreQuota, saveQuota } from "./cli-quota";
+import { ProbeError, ProbeSlots, signIn } from "./run";
+import { kimiExpired, tokenReader } from "./tokens";
 import { Relay } from "./relay";
 import { harnessSetup } from "./harness";
 import { identify, Queue, type Progress } from "../setup/queue";
 import { SetupError } from "../setup/app-install";
 import { appPath, environment, executor, inspectTool, install, loginInfo, openApp, type Exec } from "../setup/tools";
 export { modelArg };
+
+const MIN = 60000;
+// 回拨后旧时刻可能远在将来，下一次检查就允许重查。
+const elapsed = (now: number, since = -Infinity) => now < since ? Infinity : now - since;
+type Retry = { since: number; count: number };
+const backoff = (retry: Retry, web = false) => Math.min(web ? 60 : 30, (web ? 15 : 1) * 2 ** (retry.count - 1)) * MIN;
+type Mode = "auto" | "work" | "due" | "manual";
+type Check = { task: Promise<void>; next?: Mode };
+type Failure = NonNullable<Member["refreshError"]>;
+function probeReason(e: unknown) {
+  if (e instanceof ProbeError) {
+    if (e.reason === "timeout") return t("命令行超时，稍后会自动重试");
+    if (e.reason === "start") return t("命令行未能启动，请检查安装");
+    if (e.reason === "network") return t("无法连接接口，请检查接口地址和网络");
+  }
+  return t("命令行没有返回有效数据，稍后会自动重试");
+}
 
 type ClaudeOptions = { dynamic: boolean; toolSearch: boolean };
 export interface Launch {
@@ -46,7 +66,7 @@ interface Options {
   fetchFn?: typeof fetch;
   now?: () => number;
   hidden?: () => string[];
-  reread?: (sites: Site[]) => void;
+  reread?: (sites: Site[], request: string) => void;
   /** 读取 Mac 实用工作台偏好设置 XML plist（测试注入假输出，不读宿主偏好设置）。 */
   benchPlist?: () => string | undefined;
 }
@@ -72,15 +92,23 @@ export class Accounts {
   private readonly stopSignal = new AbortController();
   private readonly logins = new Map<string, Promise<void>>();
   private queue: Queue;
-  private versions = new Map<string, Map<string, Promise<Tool>>>();
   /** 命令行更新跑完后记下：这一家在什么时候确认过是哪一版。一天之内、版本没变就标成最新。 */
   private confirmed = new Map<string, { version: string; at: number }>();
   private townList?: { at: number; items: { id: string; name: string }[] };
   private benchList?: { at: number; items: BenchItem[] };
   private special = new Map<string, Win>();
   private authType?: string;
-  private checking?: Promise<void>;
-  private checked = -Infinity;
+  private readonly slots = new ProbeSlots();
+  private readonly running = new Map<string, Check>();
+  private readonly fullAt = new Map<string, number>();
+  private readonly retry = new Map<string, Retry & { unavailable: number }>();
+  private readonly webSlots = new ProbeSlots(2);
+  private readonly webJobs = new Map<Site, { task: Promise<void>; cancel: AbortController }>();
+  private readonly webReply = new Map<Site, { request: string; finish(): void }>();
+  private readonly webErrors = new Map<Site, Failure>();
+  private readonly webRetry = new Map<Site, Retry>();
+  private readonly generation = new Map<Site, number>();
+  private scanned = -Infinity;
   private readonly memo: Memo = new Map();
   private readonly asked = new Map<string, number>();
   vendors = vendors;
@@ -107,14 +135,7 @@ export class Accounts {
         await this.doLogin(who, signal, progress);
         return t("已登录");
       } finally {
-        // 其它成员可能还要查二十秒，不能让它们拖住停止按钮。
-        const recheck = () => {
-          if (step !== "login") this.versions.delete(who);
-          this.checked = -Infinity;
-          void this.check();
-        };
-        if (this.checking) void this.checking.then(recheck);
-        else recheck();
+        void this.check(true, who);
       }
     }, o.changed, this.now);
     this.file = join(o.dir, "channels.json");
@@ -141,6 +162,7 @@ export class Accounts {
       }
     } catch { /* 第一次启动还没有缓存 */ }
     this.sync();
+    this.special = restoreQuota(o.dir, this.cliCache(), this.now());
   }
 
   private validate(input: WebReport) {
@@ -150,12 +172,47 @@ export class Accounts {
     return report;
   }
 
-  web(input: WebReport): void {
-    const report = this.validate(input);
+  private webFailure(site: Site, reason?: string) {
+    const at = this.now();
+    const why = reason === "load" ? t("官网加载失败，请检查网络后重试")
+      : reason === "helper" ? t("官网读取工具未能启动，请重启群游后重试")
+      : reason === "timeout" ? t("官网读取超时，请稍后重试")
+      : reason === "cookies" ? t("没有官网登录记录，请先登录官网")
+      : site === "stitch" ? t("没读到每日积分，请打开官网检查设置页")
+      : site === "google" ? t("没读到余额，请打开官网检查账单页")
+      : site === "zcode" ? t("没收到智谱的额度数据，请打开官网检查用量页")
+      : t("官网没有返回额度，请打开官网查看");
+    this.webErrors.set(site, { at, why });
+    const count = (this.webRetry.get(site)?.count ?? 0) + 1;
+    this.webRetry.set(site, { count, since: at });
+    this.o.changed();
+    return this.o.log("quota web " + site + ": fail");
+  }
+
+  web(input: SiteReport): void {
+    if (this.stopSignal.signal.aborted) return;
+    // 外壳发出退出后即使系统回拨，也不能继续使用退出前的读数。
+    const report = this.validate(input?.state === "out" && Number.isSafeInteger(input.at)
+      ? { ...input, at: Math.min(input.at, this.now()) } : input);
     if (!report) return;
     const { site, state, at } = report;
-    if (state === "fail") return this.o.log("quota web " + site + ": fail");
-    if ((this.reports.get(site)?.at ?? -1) > at) return;
+    const reply = this.webReply.get(site);
+    if (input.request !== undefined && input.request !== reply?.request) return;
+    const generation = input.generation ?? 0;
+    const previous = this.generation.get(site) ?? 0;
+    if (!Number.isSafeInteger(generation) || generation < previous) return;
+    if (state === "out") {
+      this.generation.set(site, Math.max(previous + 1, generation));
+      this.cancelSite(site);
+    } else {
+      // 静默回复由请求编号定序。旧版无编号的报告才需要比较墙钟。
+      if (input.request !== undefined) reply?.finish();
+      else if (!generation && Math.max(this.reports.get(site)?.at ?? -1, this.webErrors.get(site)?.at ?? -1) > at) return;
+      if (generation) this.generation.set(site, generation);
+      if (state === "fail") return this.webFailure(site, input.reason);
+    }
+    this.webErrors.delete(site);
+    this.webRetry.delete(site);
     if (state === "out") this.reports.delete(site);
     else this.reports.set(site, report);
     const tmp = this.webFile + "." + newId("api");
@@ -187,8 +244,20 @@ export class Accounts {
 
   /** 用户在群游里加的智谱 GLM 渠道（国内站或国际站）：ZCode 读额度时优先用它的密钥。 */
   private zhipuChannel() {
-    const c = this.#store.connections.find(c => { if (isTool(c)) return false; try { const h = new URL(c.baseUrl).hostname; return h === "api.z.ai" || /(^|\.)bigmodel\.cn$/.test(h); } catch { return false; } });
-    return c && { apiKey: c.apiKey, baseUrl: c.baseUrl };
+    return this.#store.connections.find(c => { if (isTool(c)) return false; try { const h = new URL(c.baseUrl).hostname; return h === "api.z.ai" || /(^|\.)bigmodel\.cn$/.test(h); } catch { return false; } });
+  }
+
+  // 借用 API 密钥的额度没有可跨重启核对的版本，不能混进订阅缓存。
+  private cliCache() {
+    if (!this.zhipuChannel()) return this.cache;
+    const members = new Map(this.cache);
+    members.delete("zcode");
+    return members;
+  }
+
+  private saveCliQuota() {
+    try { saveQuota(this.o.dir, this.cliCache(), this.special, this.now()); }
+    catch { this.o.log("quota cli: write failed"); }
   }
 
   private hiddenSet() {
@@ -209,21 +278,27 @@ export class Accounts {
   // 网页读数只在读取时合并，过期、退出不会污染命令行和接口缓存。
   private withQuota(m: Member): Member {
     // 命令行的令牌问到了但没有额度数据（Kimi 套餐不含 Kimi Code）：照实说读过了，不再催用户去官网。
-    if (m.wins?.length || m.money || m.quota?.via === "cli") return m;
+    if ((m.wins?.length || m.money || m.quota?.via === "cli") && !m.refreshError) return m;
     const preset = m.kind === "api" ? this.#store.connections.find(c => c.id === m.id)?.preset : undefined;
     const site = this.site(m, preset);
     if (site) {
       const report = this.reports.get(site);
-      if (report && this.now() - report.at <= 86400000)
-        return { ...m, ...report.reading, quota: { via: "web", at: report.at } };
-      return { ...m, quota: { via: "web", need: true, ...(preset && pages[preset] ? { page: pages[preset] } : {}) } };
+      const webError = this.webErrors.get(site);
+      const refreshError = webError && webError.at >= (m.refreshError?.at ?? -1) ? webError : m.refreshError;
+      const base = { ...m, quotaSite: site, refreshError };
+      if (report && elapsed(this.now(), report.at) <= 86400000 && report.at >= (m.quota?.at ?? -1))
+        return { ...base, ...report.reading, quota: { via: "web", at: report.at },
+          refreshError: !webError && report.at >= (m.refreshError?.at ?? 0) && m.state === "ready" && !this.retry.get(m.id)?.unavailable ? undefined : refreshError };
+      if (m.wins?.length || m.money || m.quota?.via === "cli") return base;
+      return { ...base, quota: { via: "web", need: true, ...(preset && pages[preset] ? { page: pages[preset] } : {}) } };
     }
-    if (preset && pages[preset]) return { ...m, quota: { page: pages[preset] } };
+    if (!m.quota && preset && pages[preset]) return { ...m, quota: { page: pages[preset] } };
     return m;
   }
 
-  private sync() {
+  private sync(only?: string) {
     const prepare = (id: string, h: Harness, name: string, api?: Channel) => {
+      if (only !== undefined && only !== id) return;
       const old = this.cache.get(id);
       const tool = !!api && isTool(api);
       const bin = tool ? undefined : findBin(h, this.env);
@@ -241,7 +316,6 @@ export class Accounts {
         why: installed ? (old?.state === "missing" ? undefined : old?.why) : api ? needCli(api) : missing(h),
         ...(api ? {
           ...(api.preset === "xai" ? { hasMgmt: !!api.mgmtKey } : {}),
-          ...(old?.hasMgmt && !api.mgmtKey ? { money: undefined, quota: undefined } : {}),
           ...(tool ? { tool: true, models: [] } : { harnesses: choices(api.preset, api.protocol) }),
           plan: old?.quota?.via === "api" ? old.plan : vendors().find((v) => v.id === api.preset)?.name,
         } : {
@@ -276,14 +350,34 @@ export class Accounts {
       } catch { }
       throw new Error(t("无法保存账号文件"));
     }
-    for (const old of this.#store.connections)
-      if (!connections.some(c => c.id === old.id)) {
-        this.cache.delete(old.id);
-        this.relay.drop(old.id);
+    const previous = this.zhipuChannel();
+    // 渠道对象本身就是在途查询的版本。换凭据后不能按相同 id 继承读数和退避。
+    for (const old of this.#store.connections) {
+      const next = connections.find(c => c.id === old.id);
+      if (!next || next.mgmtKey !== old.mgmtKey || next.apiKey !== old.apiKey || next.baseUrl !== old.baseUrl) {
+        this.invalidate(old.id);
+        if (!next) this.relay.drop(old.id);
       }
+    }
     this.#store = { connections, agents };
+    const current = this.zhipuChannel();
+    if (current?.apiKey !== previous?.apiKey || current?.baseUrl !== previous?.baseUrl) {
+      this.invalidate("zcode");
+      this.saveCliQuota();
+    }
     this.sync();
     this.o.changed();
+  }
+
+  private invalidate(id: string) {
+    this.cache.delete(id);
+    this.retry.delete(id);
+    this.fullAt.delete(id);
+    this.asked.delete(id);
+    this.memo.delete(id);
+    this.stale.delete(id);
+    this.exhausted.delete(id);
+    this.blocked.delete(id);
   }
 
   private current(w: Win): Win {
@@ -303,7 +397,8 @@ export class Accounts {
       .filter((raw) => !(raw.kind === "sub" && hidden.has(raw.id)))
       .map((raw) => {
         const m = this.withLatest(this.withQuota(raw));
-        return { ...m, wins: m.wins?.map(w => this.current(w)) };
+        const check = this.running.get(m.id);
+        return { ...m, ...(check ? { refreshing: true, queued: !!check.next } : {}), wins: m.wins?.map(w => this.current(w)) };
       });
     for (const { id, name, ...agent } of this.#store.agents) {
       const base = result.find((m) => m.id === agent.of);
@@ -335,8 +430,9 @@ export class Accounts {
     this.o.changed();
   }
   /** 用户点了「再试一次」：也许已经续费了，重新算。 */
-  unbar() {
-    this.blocked.clear();
+  unbar(id?: string) {
+    if (id !== undefined) this.blocked.delete(this.source(id));
+    else this.blocked.clear();
   }
   spent(id: string, until = this.now() + 1800000) {
     this.exhausted.set(this.source(id), until);
@@ -365,134 +461,284 @@ export class Accounts {
     const timer = setTimeout(() => controller.abort(), ms);
     return { signal: AbortSignal.any([this.stopSignal.signal, controller.signal]), clear: () => clearTimeout(timer) };
   }
-  /** within：距上一轮不到这么久就不再问（毫秒）。界面看得见窗口时带 soft 来问，这里放宽到 45 秒。 */
-  check(force = false, within = 180000): Promise<void> {
-    if (this.checking) return this.checking;
-    if (this.stopSignal.signal.aborted || (!force && this.now() - this.checked < within)) return Promise.resolve();
-    if (force) this.versions.clear();
-    this.sync();
-    const snapshot = this.#store.connections;
-    const hidden = this.hiddenSet();
-    const active = [...this.cache.values()].filter((m) => !(m.kind === "sub" && hidden.has(m.id)));
-    this.checking = Promise.all(active.flatMap((m) => m.kind === "sub" ? [this.refresh(m), this.detect(m)] : [this.refresh(m)]))
-      .then(() => {
-        for (const m of this.members()) {
-          const summary = [m.quota?.via ?? "none", ...(m.wins ?? []).map(w => w.name + " " + w.left)];
-          if (m.money) summary.push("money");
-          this.o.log("quota " + m.id + ": " + summary.join(" "));
-        }
-        if (this.#store.connections === snapshot) this.checked = this.now();
-      })
-      .finally(() => {
-        this.checking = undefined;
-      });
-    return this.checking;
-  }
-  /** 活做完后只查涉及的成员，20 秒内不重复问。等额度到点时强制重查。 */
-  async fresh(ids: string[], force = false): Promise<void> {
-    if (this.stopSignal.signal.aborted) return;
-    if (this.checking) await this.checking.catch(() => undefined);
-    const at = this.now();
-    const hidden = this.hiddenSet();
-    const todo = [...new Set(ids.map((id) => this.source(id)))].flatMap((id) => {
-      const m = this.cache.get(id);
-      return m && !(m.kind === "sub" && hidden.has(m.id)) && m.state !== "missing" && (force || at - (this.asked.get(id) ?? -Infinity) >= 20000) ? [m] : [];
-    });
-    if (!todo.length) return;
-    if (force && todo.some(m => this.withQuota(m).quota?.via === "web")) {
-      const sites = this.webSites();
-      if (sites.length) this.o.reread?.(sites);
+  check(force = false, id?: string): Promise<void> {
+    if (this.stopSignal.signal.aborted) return Promise.resolve();
+    const at = this.now(), only = id === undefined ? undefined : this.source(id);
+    if (force || elapsed(at, this.scanned) >= 15 * MIN) {
+      this.sync(only);
+      if (only === undefined) this.scanned = at;
     }
-    for (const m of todo) this.asked.set(m.id, at);
-    await Promise.all(todo.map((m) => this.refresh(m)));
-    this.o.changed();
+    const ids = only === undefined ? [...this.cache.keys()] : [only];
+    return this.request(ids, force ? "manual" : "auto");
+  }
+
+  /** 到点核验必须等本次的实测结果，不能把上次的数当成已经恢复。 */
+  async fresh(ids: string[], force = false) {
+    const sources = [...new Set(ids.map(id => this.source(id)))];
+    await this.request(sources, force ? "due" : "work");
+    if (!force) return;
+    for (const id of sources) {
+      const m = this.cache.get(id);
+      if (!m) continue;
+      const result = this.withQuota(m);
+      if (result.refreshError || result.wins?.some(w => w.reset !== undefined && w.reset <= this.now())) throw new ProbeError("reply");
+    }
+  }
+
+  private async request(ids: string[], mode: Mode) {
+    const hidden = this.hiddenSet(), at = this.now();
+    const tasks: Promise<void>[] = [];
+    for (const id of ids) {
+      const m = this.cache.get(id);
+      if (!m || hidden.has(id) || this.stopSignal.signal.aborted) continue;
+      if (mode === "manual") this.stale.delete(id);
+      const running = this.running.get(id);
+      const age = elapsed(at, this.asked.get(id));
+      if (mode === "work" && age < 20000) continue;
+      if (running) {
+        if (mode !== "auto" && running.next !== "manual" && (mode !== "work" || !running.next)) {
+          running.next = mode;
+          this.o.changed();
+        }
+        tasks.push(running.task);
+        continue;
+      }
+      if (mode === "auto") {
+        const retry = this.retry.get(id);
+        if (retry ? elapsed(at, retry.since) < backoff(retry) : age < 15 * MIN && elapsed(at, this.fullAt.get(id)) < 60 * MIN) continue;
+      }
+      const job: Check = { task: Promise.resolve() };
+      this.running.set(id, job);
+      job.task = Promise.resolve().then(async () => {
+        let next: Mode | undefined = mode;
+        try {
+          while (next && !this.stopSignal.signal.aborted && !this.hiddenSet().has(id)) {
+            const member = this.cache.get(id);
+            if (!member) break;
+            await this.round(member, next);
+            next = job.next;
+            if (next) {
+              delete job.next;
+              this.o.changed();
+            }
+          }
+        } finally {
+          this.running.delete(id);
+          this.o.changed();
+        }
+      });
+      tasks.push(job.task);
+    }
+    if (tasks.length) {
+      this.o.changed();
+      await Promise.all(tasks);
+    }
+  }
+
+  private async round(m: Member, mode: Mode) {
+    const { id } = m, manual = mode === "manual";
+    const inventory = manual || elapsed(this.now(), this.fullAt.get(id)) >= 60 * MIN;
+    // Kimi 的短期令牌由命令行自己续期，只有到期时才补一次握手。
+    const renew = m.harness === "kimi" && m.kind === "sub" && m.cli?.has && !inventory && kimiExpired(this.env.HOME!, this.now());
+    const full = inventory || renew || !!this.retry.get(id)?.unavailable || m.state === "checking" ||
+      m.state === "off" || m.state === "login" || this.stale.has(id);
+    this.asked.set(id, this.now());
+    if (manual) {
+      const note = this.memo.get(id);
+      if (note) delete note.none;
+    }
+    const channel = this.#store.connections.find(c => c.id === id);
+    const spent = this.exhausted.get(id);
+    const previousQuota = m.quota;
+    if (inventory) this.fullAt.set(id, this.now());
+    if (m.state !== "missing" || m.kind === "api") await this.refresh(m, undefined, full);
+    else this.retry.delete(id);
+    const current = this.cache.get(id);
+    if (!current || this.stopSignal.signal.aborted || (channel && !this.#store.connections.includes(channel))) return;
+    const site = this.withQuota(current).quotaSite;
+    const previousReport = site && this.reports.get(site);
+    const retry = site && this.webRetry.get(site);
+    const askWeb = manual || mode === "due" || !retry || elapsed(this.now(), retry.since) >= backoff(retry, true);
+    const web = askWeb && site && (current.kind === "api" || current.state !== "missing") && this.o.reread ? this.readSite(site) : undefined;
+    const version = inventory && current.kind === "sub" ? this.detect(current) : undefined;
+    await web;
+    const updated = this.cache.get(id) ?? current;
+    const result = this.withQuota(updated);
+    // 用本轮写入的对象识别实测结果，同毫秒重查和回拨都不能把缓存当新读数。
+    const measured = result.quota?.via === "web" ? site && previousReport !== this.reports.get(site) : updated.quota !== previousQuota;
+    if ((manual || mode === "due") && spent !== undefined && spent === this.exhausted.get(id) &&
+        result.state === "ready" && !result.refreshError && result.quota?.at !== undefined &&
+        measured && result.wins?.length &&
+        [...result.wins, ...(id === "claude" ? this.special.values() : [])].every(w =>
+          !w.guess && w.left >= 5 && (w.reset === undefined || w.reset > this.now()))) {
+      this.exhausted.delete(id);
+      this.o.changed();
+    }
+    if (result.kind === "sub" && result.state !== "missing") {
+      const summary = [result.quota?.via ?? "none", ...(result.wins ?? []).map(w => w.name + " " + w.left)];
+      if (result.money) summary.push("money");
+      this.o.log("quota " + id + ": " + summary.join(" "));
+    }
+    await version;
+  }
+
+  private cancelSite(site: Site) {
+    this.webJobs.get(site)?.cancel.abort();
+    this.webJobs.delete(site);
+    this.webReply.get(site)?.finish();
+  }
+
+  private readSite(site: Site) {
+    const pending = this.webJobs.get(site);
+    if (pending) return pending.task;
+    const cancel = new AbortController();
+    const signal = AbortSignal.any([cancel.signal, this.stopSignal.signal]);
+    const task = this.webSlots.use(signal, () => new Promise<void>(resolve => {
+      const request = randomUUID();
+      const finish = () => {
+        clearTimeout(timer);
+        this.webReply.delete(site);
+        resolve();
+      };
+      // 先交还名额，墙钟和读数是否有效都不影响本次结算。
+      const timer = setTimeout(() => {
+        if (this.webReply.get(site)?.request !== request) return;
+        finish();
+        this.webFailure(site, "timeout");
+      }, 90000);
+      this.webReply.set(site, { request, finish });
+      try { this.o.reread?.([site], request); }
+      catch { finish(); this.webFailure(site, "load"); }
+    })).catch(() => {}).finally(() => {
+      if (this.webJobs.get(site)?.task === task) this.webJobs.delete(site);
+    });
+    this.webJobs.set(site, { task, cancel });
+    return task;
   }
   private exec(signal: AbortSignal) {
     return this.o.exec ?? executor(this.clean(), signal);
   }
   private async detect(m: Member) {
-    const cache = this.versions.get(m.id) ?? new Map<string, Promise<Tool>>();
-    this.versions.set(m.id, cache);
-    const read = (path: string | undefined, app: boolean) => {
-      const key = JSON.stringify([app, path]);
-      if (!cache.has(key)) cache.set(key, inspectTool(path, app, this.exec(this.stopSignal.signal)).catch(() => ({ has: !!path, ...(!app && isBundled(path) ? { bundled: true } : {}) })));
-      return cache.get(key)!;
+    const signal = this.stopSignal.signal;
+    const exec: Exec = (bin, args, options) => this.slots.use(signal, () =>
+      this.exec(signal)(bin, args, { ...options, timeout: 30000 }));
+    const read = async (path: string | undefined, app: boolean, previous?: Tool) => {
+      const tool = await inspectTool(path, app, exec).catch(() => previous ?? { has: !!path });
+      return tool.has && !tool.version && previous?.version ? { ...tool, version: previous.version } : tool;
     };
-    const [cli, app] = await Promise.all([read(findBin(m.harness, this.env), false), read(appPath(m.harness, this.env), true)]);
+    const cli = await read(findBin(m.harness, this.env), false, m.cli);
+    const app = await read(appPath(m.harness, this.env), true, m.app);
     const target = this.cache.get(m.id);
-    if (target && !this.stopSignal.signal.aborted) {
+    if (target && !signal.aborted) {
       Object.assign(target, { cli, app });
       this.o.changed();
     }
   }
-  private async refresh(m: Member, parent?: AbortSignal) {
-    const deadline = this.deadline();
-    const signal = parent ? AbortSignal.any([parent, deadline.signal]) : deadline.signal;
-    const c = this.#store.connections.find((c) => c.id === m.id);
-    let patch: Partial<Member> = {};
-    this.asked.set(m.id, this.now());
+  private async refresh(m: Member, parent?: AbortSignal, full = true) {
+    const signal = parent ? AbortSignal.any([parent, this.stopSignal.signal]) : this.stopSignal.signal;
+    const c = this.#store.connections.find(c => c.id === m.id);
+    const borrowed = m.id === "zcode" ? this.zhipuChannel() : undefined;
+    const stale = this.stale.get(m.id);
+    let patch: Partial<Member> = {}, failure: string | undefined;
     try {
-      if (c && isTool(c)) {
-        const status = await checkStitch(c, signal);
-        patch = status === "ok"
-          ? { state: "ready", why: undefined, models: [] }
-          : { state: "off", why: status === "auth" ? t("密钥验证未通过，请更换后重试") : t("无法连接接口，请检查接口地址和网络") };
-      } else if (c) {
-        let why: string | undefined;
-        const [found, usage] = await Promise.all([discover(c, this.env, signal).catch((e: Error) => { why = e.message; return undefined; }), balance(c, signal, this.now(), this.memo).catch(() => undefined)]);
-        const models = found?.models;
-        if (found) {
-          c.protocol = found.protocol;
-          c.harness = found.harness;
-          patch.harnesses = choices(c.preset, found.protocol);
-          patch.harness = found.harness;
+      if (c) {
+        const api = AbortSignal.any([signal, AbortSignal.timeout(60000)]);
+        const denied = t("密钥验证未通过，请更换后重试");
+        if (isTool(c)) {
+          if (full) {
+            const status = await checkStitch(c, api);
+            if (status === "ok") patch = { state: "ready", why: undefined, models: [] };
+            else if (status === "auth") patch = { state: "off", why: denied };
+            else failure = t("无法连接接口，请检查接口地址和网络");
+          }
+        } else {
+          const memo: Memo = new Map([[c.id, { ...this.memo.get(c.id) }]]);
+          const [found, usage] = await Promise.all([
+            full ? discover(c, this.env, api).catch((e: unknown) => {
+              if (e instanceof Error && e.message === denied) Object.assign(patch, { state: "off", why: denied });
+              else failure = t("无法连接接口，请检查接口地址和网络");
+            }) : undefined,
+            balance(c, api, this.now(), memo).catch(() => {
+              failure = t("无法连接接口，请检查接口地址和网络");
+            }),
+          ]);
+          if (!this.#store.connections.includes(c) || signal.aborted) return;
+          if (c.preset === "custom") this.memo.set(c.id, memo.get(c.id)!);
+          if (found) {
+            c.protocol = found.protocol;
+            c.harness = found.harness;
+            patch.harnesses = choices(c.preset, found.protocol);
+            patch.harness = found.harness;
+            if (found.models.length) patch.models = found.models;
+            if (m.state !== "missing") Object.assign(patch, { state: "ready", why: undefined });
+          }
+          if (usage) {
+            const { none, ...rest } = usage;
+            if (usage.money || usage.wins?.length) {
+              Object.assign(patch, rest);
+              patch.quota = { via: "api", at: this.now() };
+            } else if ("wins" in usage || "money" in usage) {
+              Object.assign(patch, rest, { quota: undefined });
+            } else if (c.mgmtKey || m.quota?.via === "api" || (!none && !this.site(m, c.preset) && !pages[c.preset])) {
+              failure ??= t("接口没有返回额度，请稍后重试");
+            } else if (none) patch.quota = { none: true };
+          }
         }
-        if (c.preset === "xai" && !usage?.money) Object.assign(patch, { money: undefined, quota: undefined });
-        if (models?.length) patch.models = models;
-        if (usage) {
-          const { none, ...rest } = usage;
-          Object.assign(patch, rest);
-          if (usage.money || usage.wins?.length) patch.quota = { via: "api", at: this.now() };
-          else if (none) patch.quota = { none: true };
-          else if ("wins" in usage) patch.quota = undefined;
-        }
-        if (m.state !== "missing")
-          Object.assign(patch, models ? { state: "ready", why: undefined } : { state: "off", why });
+        if (m.state === "missing") Object.assign(patch, { state: "missing", why: m.why });
       } else if (m.state !== "missing") {
         const cwd = fs.mkdtempSync(join(os.tmpdir(), "shark-check-"));
         try {
-          const r = await probe(m.harness, { bin: findBin(m.harness, this.env)!, env: this.clean(), cwd, signal }, this.now());
+          const r = await probe(m.harness, { bin: findBin(m.harness, this.env)!, env: this.clean(), cwd, signal, slots: this.slots }, this.now(), full);
           patch = r.member;
-          if (patch.wins?.length) patch.quota = { via: "cli", at: this.now() };
-          if (r.special && r.member.wins) this.special = r.special;
-          if (m.id === "qwen") this.authType = r.authType;
-          // 命令行自己不给查额度的几家：探测完（它自己会刷新令牌）再拿它存的登录问官方接口。
-          const read = patch.state === "ready" ? tokenReader(m.harness) : undefined;
-          const got = read && (await read({ home: this.env.HOME!, now: this.now(), signal, channel: m.harness === "zcode" ? this.zhipuChannel() : undefined }).catch(() => undefined));
-          if (got) {
-            if (got.wins?.length) patch.wins = got.wins;
-            else if (got.none) patch.wins = undefined;
-            if (got.plan) patch.plan = got.plan;
-            patch.quota = { via: "cli", at: this.now(), ...(got.none ? { none: true } : {}) };
+          if (patch.wins?.length || patch.quota?.via === "cli") patch.quota = { via: "cli", at: this.now() };
+          if (r.special && patch.wins?.length) this.special = r.special;
+          if (full && m.id === "qwen" && patch.state === "ready") this.authType = r.authType;
+          if (full && !patch.state) failure = m.harness === "zcode" ? t("未读到 ZCode 配置，请在 ZCode 中检查登录") : probeReason(r.error);
+          if (patch.state !== "login") {
+            const read = tokenReader(m.harness);
+            if (read && (patch.state === "ready" || !full)) {
+              // ZCode 的配置只给一个网址，不能拿它盖掉上次有效的读数。
+              if (patch.quota?.page) delete patch.quota;
+              const got = await read({ home: this.env.HOME!, now: this.now(), signal, channel: borrowed });
+              if (got?.wins?.length || got?.none) {
+                patch.wins = got.wins;
+                if (got.plan) patch.plan = got.plan;
+                patch.quota = { via: "cli", at: this.now(), ...(got.none ? { none: true } : {}) };
+              } else if (m.quota?.via === "cli") failure = t("接口没有返回额度，请稍后重试");
+            } else if (!this.site(m) && !patch.quota) failure = probeReason(r.error);
           }
         } finally {
           fs.rmSync(cwd, { recursive: true, force: true });
         }
       }
-    } catch {
-      patch = { state: "off", why: t("未收到命令行响应") };
+    } catch (e) {
+      failure = probeReason(e);
     }
-    deadline.clear();
     const target = this.cache.get(m.id);
-    if (target && !parent?.aborted && !this.stopSignal.signal.aborted && (!c || this.#store.connections.includes(c))) {
-      Object.assign(target, patch);
-      this.o.changed();
+    if (!target || signal.aborted || (c && !this.#store.connections.includes(c))) return;
+    if (m.id === "zcode" && borrowed !== this.zhipuChannel()) return;
+    if (patch.state === "ready" && stale === this.stale.get(m.id)) this.stale.delete(m.id);
+    if (failure) {
+      const old = this.retry.get(m.id);
+      const count = (old?.count ?? 0) + 1;
+      // 余额接口单独失败不代表不能接活。连续三次连可用性都无法确认，才暂停派活。
+      const unavailable = patch.state || (!full && (c || tokenReader(m.harness))) ? 0 : (old?.unavailable ?? 0) + 1;
+      const at = this.now();
+      this.retry.set(m.id, { count, unavailable, since: at });
+      patch.refreshError = { why: failure, at };
+      if (unavailable >= 3 && m.state !== "login") Object.assign(patch, { state: "off", why: failure });
+    } else {
+      this.retry.delete(m.id);
+      patch.refreshError = undefined;
     }
+    Object.assign(target, patch);
+    if (patch.quota?.via === "cli") this.saveCliQuota();
+    this.o.changed();
   }
 
   setups() { return this.queue.list(); }
   setup(a: Calls["tool.setup"][0]) { return this.queue.add(a); }
-  stopTool(who: string) { this.queue.stop(identify(who)); }
+  stopTool(who: string, form?: "app" | "cli") { this.queue.stop(identify(who), form); }
   async open(who: string) { await openApp(identify(who), this.env, this.exec(this.stopSignal.signal)); }
 
   async login(id: string): Promise<void> {
@@ -587,7 +833,6 @@ export class Accounts {
     const c = channel(a);
     await this.verifyChannel(c);
     this.save([...this.#store.connections, c]);
-    this.checked = -Infinity;
     return { id: c.id };
   }
   setApi({ id, harness, mgmt }: Calls["api.set"][0]) {
@@ -619,19 +864,19 @@ export class Accounts {
     }
     if (typeof mgmt !== "string" || !mgmt.trim()) throw new Error(invalid);
     next.mgmtKey = mgmt.trim();
-    const task = xaiTeam(next, AbortSignal.timeout(15000)).then(team => {
+    const task = xaiTeam(next, AbortSignal.timeout(15000)).catch(() => undefined).then(team => {
       if (!team) throw new Error(invalid);
       commit();
       const member = this.cache.get(id);
       if (member) {
         delete member.mgmtFailure;
-        void this.refresh(member);
+        void this.check(true, id);
       }
     });
     // api.set 的入口立即应答。界面靠成员推送确认保存或失败，重复失败也要能分辨。
     void task.catch(() => {
       const member = this.cache.get(id);
-      if (!member) return;
+      if (!member || !this.#store.connections.includes(c)) return;
       member.mgmtFailure = { n: (member.mgmtFailure?.n ?? 0) + 1, text: invalid };
       this.o.changed();
     });
@@ -661,7 +906,7 @@ export class Accounts {
   }
   town() {
     const at = this.now();
-    if (!this.townList || at - this.townList.at >= 30000)
+    if (!this.townList || elapsed(at, this.townList.at) >= 30000)
       this.townList = { at, items: this.#town().map(({ id, name }) => ({ id, name })) };
     return structuredClone(this.townList.items);
   }
@@ -682,7 +927,6 @@ export class Accounts {
         ),
       );
     if (imported.length) this.save([...this.#store.connections, ...imported]);
-    this.checked = -Infinity;
   }
   #bench(): BenchItem[] {
     // 工作台交过来的收件文件里有的排在前面（那几条不用再问钥匙串）；清单里另有的照旧。
@@ -692,7 +936,7 @@ export class Accounts {
   }
   bench(): { id: string; name: string }[] {
     const at = this.now();
-    if (!this.benchList || at - this.benchList.at >= 30000)
+    if (!this.benchList || elapsed(at, this.benchList.at) >= 30000)
       this.benchList = { at, items: this.#bench() };
     const existing = new Set(this.#store.connections.map((c) => c.name.trim()));
     return structuredClone(
@@ -746,7 +990,6 @@ export class Accounts {
     }
     // 取走的从收件文件里去掉，取完就删；群游里已经有同名渠道的那几条也不留。
     if (hadInbox) keepInbox(this.o.dir, inbox.filter((x) => !this.#store.connections.some((c) => c.name.trim() === x.name)), exportedAt);
-    if (added) this.checked = -Infinity;
     return { added, skipped };
   }
   addAgent(a: Calls["agent.add"][0]) {
@@ -846,6 +1089,7 @@ export class Accounts {
   stop() {
     this.queue.stop();
     this.stopSignal.abort();
+    for (const reply of this.webReply.values()) reply.finish();
     this.relay.stop();
   }
 }

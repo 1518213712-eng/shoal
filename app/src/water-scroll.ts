@@ -95,3 +95,20 @@ export function decorate(groups: Group[], _width: number, layout: () => void) {
     info.textContent = summary; info.hidden = !shut;
   }
 }
+
+/** 消息由上到下排列，二分找第一条，避免为定位视口逐条触发布局。 */
+export function visibleRows(box: Element, view: DOMRect) {
+  const rows = box.children, seen: HTMLElement[] = [];
+  let lo = 0, hi = rows.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (rows[mid]!.getBoundingClientRect().bottom < view.top) lo = mid + 1;
+    else hi = mid;
+  }
+  for (let i = lo; i < rows.length; i++) {
+    const row = rows[i] as HTMLElement;
+    if (row.getBoundingClientRect().top > view.bottom) break;
+    seen.push(row);
+  }
+  return seen;
+}

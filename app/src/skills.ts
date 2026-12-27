@@ -1,5 +1,6 @@
 // 技能页：按来源挑选群游清单，另在管理模式下操作本机目录。
 import "./skills.css";
+import type { SkillConflict } from "../../product/contract";
 import type { Skill } from "../../shared/contract";
 import type { SkillScope, SkillSelection } from "../../hub/src/skills/skills";
 import { t } from "../../product/i18n";
@@ -62,7 +63,7 @@ const errMsg = (e: unknown) => {
 
 let host: HTMLElement | null = null;
 let toast = (_: string, _u?: () => void) => {};
-let book: LocalBook | null = null;
+let book: (LocalBook & { skipped?: number }) | null = null;
 let loading = false;
 let loadError = "";
 let query = "";
@@ -223,14 +224,17 @@ let localFilter = freshFilter();
 let localQuery = "";
 let managing = false, selecting = false;
 type Picked = { name: string; who: string };
-let dragging: Picked | undefined, undoPick: (Picked & { on: boolean }) | undefined;
-let replacing: Picked | undefined;
+type Target = { scope: SkillScope; project?: string };
+type Undo = Picked & { on: boolean; target: Target };
+let dragging: Picked | undefined, undoPick: Undo | undefined;
+let replacing: (Picked & { old: string; target: Target; folder?: { path: string; conflict: SkillConflict } }) | undefined;
 let inspecting: (Picked & {text?:string}) | undefined;
 let scope: SkillScope = "global";
 
 const currentProject = () => S.project || "";
 const currentScope = () => ({ scope, ...(scope === "project" && currentProject() ? { project: currentProject() } : {}) });
-const isTargetSelection = (x: SkillSelection) => (x.scope ?? "global") === scope && (scope !== "project" || x.project === currentProject());
+const matchesTarget = (x: Pick<SkillSelection, "scope" | "project">, target: Target) => (x.scope ?? "global") === target.scope && x.project === target.project;
+const isTargetSelection = (x: SkillSelection) => matchesTarget(x, currentScope());
 
 async function inspect(pick:Picked) {
   if (inspecting?.who === pick.who && inspecting.name === pick.name) {
@@ -285,8 +289,15 @@ function localRows(local: ReturnType<typeof localSkills> | null) {
   }).join("");
 }
 
+function replacementQuestion() {
+  if (!replacing) return "";
+  return `<div class="sk-change" role="alert"><span>${esc(t("「{name}」从 {old} 换成 {next}？",{name:replacing.name, old:sourceName(replacing.old), next:sourceName(replacing.who)}))}</span>
+    <button type="button" class="btn" data-sk="keep">${esc(t("取消"))}</button>
+    <button type="button" class="btn ink" data-sk="replace">${esc(t("更换来源"))}</button></div>`;
+}
+
 function shelf() {
-  const list = selected().filter(isTargetSelection), current = list.find(x => x.name === replacing?.name);
+  const list = selected().filter(isTargetSelection);
   const buttons = list.map(x => {
     const state = selectionState(x), label = x.name + " · " + sourceName(x.who), attrs = `data-name="${esc(x.name)}" data-who="${esc(x.who)}"`;
     const meta = [x.scope === "project" ? t("当前项目") : t("所有项目"), x.version ? t("版本 {v}", { v: x.version }) : "", x.sourceVersion ? t("来源版本 {v}", { v: x.sourceVersion.slice(0, 24) }) : "", x.hash ? t("哈希 {h}", { h: x.hash.slice(0, 12) }) : ""].filter(Boolean).join(" · ");
@@ -297,9 +308,6 @@ function shelf() {
       <button type="button" data-sk="unpick" ${attrs} title="${esc(t("撤销加入"))}" aria-label="${esc(t("撤销加入")+" "+label)}"${selecting ? " disabled" : ""}>${ic("close")}</button>
     </div>`;
   }).join("");
-  const question = replacing && current && `<div class="sk-change" role="alert"><span>${esc(t("「{name}」从 {old} 换成 {next}？",{name:replacing.name, old:sourceName(current.who), next:sourceName(replacing.who)}))}</span>
-    <button type="button" class="btn" data-sk="keep">${esc(t("取消"))}</button>
-    <button type="button" class="btn ink" data-sk="replace">${esc(t("更换来源"))}</button></div>`;
   const audit = (book?.audit ?? []).filter(x => x.status === "revoked" && isTargetSelection(x));
   const auditHtml = audit.length
     ? fold("audit", `${esc(t("审计"))} <b>${audit.length}</b>`, `<div class="sk-audit-list">${audit.map(x => {
@@ -311,7 +319,7 @@ function shelf() {
   return `<div class="sk-caption"><strong>${ic("skills")}${esc(t("公共区"))}<b>${list.filter(x=>x.available).length}</b></strong>
     <span>${esc(t("加入清单的技能，所有 agent 都能用"))}</span>
     ${undoPick ? `<button type="button" data-sk="undoPick" class="btn" title="${esc(undoPick.name)}">${esc(t("撤销"))}</button>` : ""}</div>
-    ${question || ""}<div class="sk-tray">${buttons || `<div class="sk-invite">${ic("down")}<span>${esc(t("把技能拖到这里，或点「加入」。清单为空时不启用任何技能。"))}</span></div>`}</div>${auditHtml}`;
+    ${replacementQuestion()}<div class="sk-tray">${buttons || `<div class="sk-invite">${ic("down")}<span>${esc(t("把技能拖到这里，或点「加入」。清单为空时不启用任何技能。"))}</span></div>`}</div>${auditHtml}`;
 }
 function choiceFocus(pick: Picked, added: boolean) {
   if (!host || managing) return;
@@ -327,11 +335,12 @@ function cancelChange() {
   replacing = undefined; redrawSkills(); choiceFocus(pick,false);
 }
 
-async function setChoice(pick: Picked, on: boolean, force = false, undo = false) {
+async function setChoice(pick: Picked, on: boolean, force = false, undo?: Undo) {
   if (selecting || !pick.who) return;
-  const old = selected().find(x => x.name === pick.name && isTargetSelection(x));
+  const target = undo?.target ?? currentScope();
+  const old = selected().find(x => x.name === pick.name && matchesTarget(x, target));
   if (on && old && !force) {
-    replacing = pick;
+    replacing = { ...pick, old: old.who, target };
     redrawSkills();
     host?.querySelector<HTMLElement>('[data-sk="keep"]')?.focus();
     return;
@@ -341,12 +350,12 @@ async function setChoice(pick: Picked, on: boolean, force = false, undo = false)
   root?.setAttribute("aria-busy","true");
   let saved = false;
   try {
-    const res = await call("skills.set", { name: pick.name, who: "shoal:" + pick.who, on, ...currentScope(), ...(force && on ? { refresh: true } : {}) });
+    const res = await call("skills.set", { name: pick.name, who: "shoal:" + pick.who, on, ...target, ...(force && on ? { refresh: true } : {}) });
     if (!res.ok) throw new Error(res.note);
     // 失效项的原路径不在快照里，按 who 重新加入可能授权另一个目录。
     if (undo || (!on && !old?.available)) undoPick = undefined;
-    else if (old?.available) undoPick = { name: old.name, who: old.who, on: true };
-    else undoPick = { ...pick, on: false };
+    else if (old?.available) undoPick = { name: old.name, who: old.who, on: true, target };
+    else undoPick = { name: pick.name, who: pick.who, on: false, target };
     await fetchList(true);
     saved = true;
   } catch (err) { toast((err as Error).message); }
@@ -542,6 +551,7 @@ export function redrawSkills() {
 
   if (!managing && scope === "project" && !currentProject()) scope = "global";
   if (!managing) { localFilter.scope = scope; localFilter.project = scope === "project" ? currentProject() : undefined; }
+  if (replacing && !matchesTarget(currentScope(), replacing.target)) replacing = undefined;
   const local = !managing && book ? localSkills(book, query, localFilter) : null;
   const totalSkills = book?.skills.length ?? 0;
   const totalAgents = book ? realAgents(book.agents).length : 0;
@@ -658,7 +668,8 @@ export function redrawSkills() {
         <button type="button" class="ib" data-sk="dismiss" aria-label="${esc(t("关闭提示"))}">${ic("close")}</button>
       </div>`
     : "";
-  setSlot(host.querySelector<HTMLElement>('[data-sk-slot="bars"]'), confirmHtml + addHtml + noticeHtml);
+  const warning = book?.skipped ? `<div class="sk-strip err" role="alert">${esc(t("已跳过 {n} 条格式异常的技能记录，原记录已保留", { n: book.skipped }))}</div>` : "";
+  setSlot(host.querySelector<HTMLElement>('[data-sk-slot="bars"]'), warning + (managing ? replacementQuestion() : "") + confirmHtml + addHtml + noticeHtml);
 
   const legendSlot = host.querySelector<HTMLElement>('[data-sk-slot="legend"]');
   if (legendSlot) {
@@ -906,15 +917,24 @@ async function unifySkill(name: string, from: string) {
   }
 }
 
-async function addSkillFromPath(folderPath: string) {
+async function addSkillFromPath(folderPath: string, replace?: SkillConflict) {
   const p = folderPath.trim();
   if (!p || addingBusy) return;
+  const target = currentScope();
+  replacing = undefined;
   addingBusy = true;
   notice = null;
   redrawSkills();
   try {
-    const res = await call("skills.add", { path: p, public: true, ...currentScope() });
+    const res = await call("skills.add", { path: p, public: true, ...target, ...(replace ? { replace } : {}) });
     addingBusy = false;
+    if (res.conflict) {
+      replacing = { name: res.name, who: res.conflict.next, old: res.conflict.old, target, folder: { path: p, conflict: res.conflict } };
+      redrawSkills();
+      host?.querySelector<HTMLElement>('[data-sk="keep"]')?.focus();
+      return;
+    }
+    undoPick = undefined;
     addingOpen = false;
     addingPath = "";
     expanded = res.name;
@@ -1004,9 +1024,13 @@ function onClick(e: Event) {
     }
     case "refresh": void refreshPick({ name: b.dataset.name!, who: b.dataset.who! }); return;
     case "unpick": void setChoice({name:b.dataset.name!, who:b.dataset.who!}, false); return;
-    case "replace": if (replacing) void setChoice(replacing, true, true); return;
+    case "replace":
+      if (!replacing || !matchesTarget(currentScope(), replacing.target)) return cancelChange();
+      if (replacing.folder) void addSkillFromPath(replacing.folder.path, replacing.folder.conflict);
+      else void setChoice(replacing, true, true);
+      return;
     case "keep": cancelChange(); return;
-    case "undoPick": if (undoPick) void setChoice(undoPick, undoPick.on, true, true); return;
+    case "undoPick": if (undoPick) void setChoice(undoPick, undoPick.on, true, undoPick); return;
     case "inspect": return void inspect({ name: b.dataset.name!, who: b.dataset.who! });
     case "manage":
       replacing = undefined; inspecting = undefined; stopDrag();

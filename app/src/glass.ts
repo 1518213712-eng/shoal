@@ -586,6 +586,7 @@ export function glass(el: HTMLElement, o: GlassOptions): Glass {
         next.depth !== opts.depth ||
         next.cell !== opts.cell ||
         next.magnify !== opts.magnify;
+      if (!mapChanged && next.blur === opts.blur && next.saturate === opts.saturate) return;
       opts = next;
 
       if (!mapChanged) {
@@ -606,11 +607,12 @@ export function glass(el: HTMLElement, o: GlassOptions): Glass {
 
     refresh(): void {
       if (destroyed) return;
+      const [w, h] = readBorderBoxSize(el);
+      if (resizeTimer === null && gen && w === curW && h === curH) return;
       if (resizeTimer !== null) {
         window.clearTimeout(resizeTimer);
         resizeTimer = null;
       }
-      const [w, h] = readBorderBoxSize(el);
       if (w > 0 && h > 0) {
         curW = w;
         curH = h;

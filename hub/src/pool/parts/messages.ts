@@ -9,7 +9,7 @@ import { sameDelivery, bad, getSaved, lively, PoolState } from "./state";
 import { getMember, leadEffort, leadFast, leadUltra, modelOf, modelCap } from "./models";
 import { setTalkLanes, led } from "./lanes";
 import { getProject, checkLead, folders } from "./projects";
-import { begin, resumed, recordMark } from "./control";
+import { begin, resumed, recordMark, holdForDisk } from "./control";
 import { refresh, settle } from "./settle";
 import { close } from "./approval";
 
@@ -27,7 +27,7 @@ export function send(ctx: PoolState, c: Calls["talk.send"][0]): { talk: string }
   if (m.tool) bad(t("{name} 是出图工具，不能直接接活", { name: m.name }));
   if (c.mode !== "solo" && c.mode !== "split") bad(t("请选择单独或分工"));
   if (c.mode === "split") checkLead(ctx, c.boss);
-  if (m.state === "login" || m.state === "missing") bad(m.why ?? t("{name} 尚未登录", { name: m.name }));
+  if ((m.state === "login" && c.to !== "same") || m.state === "missing") bad(m.why ?? t("{name} 尚未登录", { name: m.name }));
   const model = modelOf(m, c.model),
     effort = leadEffort(ctx, m, c.model, model, c.effort, c.to !== "same"),
     perm: Mode = ["ask", "edits", "plan", "bypass"].includes(c.perm) ? c.perm : "ask",
@@ -44,9 +44,6 @@ export function send(ctx: PoolState, c: Calls["talk.send"][0]): { talk: string }
     // 一段对话的总控定了就不换：换人等于在里面又开了一段，层层套着看不清。要换就新开一段（追问能带着结论过去）
     if (m.id !== s.talk.boss) bad(t("主对话不能更换总控，请新建主对话"));
     if (s.talk.mode !== mode) bad(t("这段对话的分工模式已固定，请新建对话"));
-    led(s.talk);
-    s.talk.seen = now;
-    delete s.talk.gone;
   } else {
     const title = clip(firstLine(text) || path.basename(files[0] ?? ""), 40);
     s = {
@@ -73,8 +70,14 @@ export function send(ctx: PoolState, c: Calls["talk.send"][0]): { talk: string }
       back: { ses: {}, queue: [], inbox: [], round: 0 },
     };
   }
+  const previous = ctx.checkpoints.get(s);
+  const before = { talk: { ...s.talk }, back: { ...s.back } };
+  if (c.to === "same") {
+    led(s.talk);
+    s.talk.seen = now;
+    delete s.talk.gone;
+  }
   if (c.lanes !== undefined && mode === "split") setTalkLanes(ctx, s.talk, c.lanes as unknown as Lane[]);
-  ctx.store.saveTalk(s, true);
   const l = lively(ctx, s),
     item: ItemOf<"me"> & { id: string; at: number } = {
       id: newId("i"),
@@ -83,30 +86,45 @@ export function send(ctx: PoolState, c: Calls["talk.send"][0]): { talk: string }
       text,
       ...(files.length ? { files } : {}),
     };
+  s.talk.marks = [...s.talk.marks];
+  s.talk.rounds = [...s.talk.rounds];
   recordMark(s, { at: now, kind: "say", who: "me", text });
-  resumed(ctx, s);
-  (s.back.deliveries ??= {})[item.id] = choice;
-  s.back.queue.push(item.id);
+  delete s.back.manual;
+  delete s.talk.quotaWait;
+  s.back.deliveries = { ...s.back.deliveries, [item.id]: choice };
+  s.back.queue = [...s.back.queue, item.id];
   begin(ctx, s, now);
-  // 它问过你、你直接打字回了：那个问题就不用再答。早就在写的那句不算
-  if (s.back.open && c.aside !== true) {
-    close(ctx, s.back.open);
-    delete s.back.open;
-  }
-  if (l.run || l.starting) {
+  const open = c.aside !== true && s.back.open;
+  if (open) delete s.back.open;
+  if (l.run || l.starting || l.waits.has("")) {
     // 不马上送：它下一步动手时才送过去（那时它本来就要停下来看结果），送过去之前用户能撤回、能改
     item.wait = true;
     if (hears(ctx, s) && l.active && s.back.queue.every((id) => sameDelivery(l.active!, s.back.deliveries?.[id] ?? s.talk)))
       item.soon = true;
-    // 这条消息已经展示给用户，连同队列状态先落盘，崩溃后才能恢复发送。
-    ctx.store.saveTalk(s, true, true);
-    ctx.store.item(s.talk.id, item, true);
-    refresh(ctx, s);
-  } else {
-    ctx.store.saveTalk(s, true, true);
-    ctx.store.item(s.talk.id, item, true);
-    settle(ctx, s);
   }
+  if (!ctx.stage(() => {
+    ctx.store.item(s.talk.id, item);
+    if (ctx.store.commit(s)) return true;
+    if (c.to !== "same") {
+      ctx.store.talks.set(s.talk.id, s);
+      ctx.store.dropTalk(s.talk.id);
+      ctx.live.delete(s);
+    } else {
+      // 运行中的回调持有原对象，回滚时保留对象身份。
+      for (const key of ["talk", "back"] as const) {
+        for (const field of Object.keys(s[key])) if (!(field in before[key])) Reflect.deleteProperty(s[key], field);
+        Object.assign(s[key], before[key]);
+      }
+      if (previous) ctx.checkpoints.set(s, previous);
+      ctx.store.unitem(s.talk.id, item.id);
+      ctx.store.commit(s);
+    }
+    return false;
+  })) bad(t("消息未保存，草稿仍在，请检查磁盘空间后重试"));
+  resumed(ctx, s);
+  if (open) close(ctx, open);
+  if (item.wait) refresh(ctx, s);
+  else settle(ctx, s);
   return { talk: s.talk.id };
 }
 
@@ -133,12 +151,16 @@ function inject(ctx: PoolState, s: Saved, id: string) {
   // 点了停下之后那家还能活一秒多，这时送进去等于丢了
   if (!l.run || l.halt || ctx.closing || !it?.wait || !s.back.queue.includes(id)) return;
   l.unheard.push(id);
-  if (!l.run.say([unanswered(ctx, s), words([it])].filter(Boolean).join("\n\n"))) {
+  // say 可能在返回前就确认，必须先登记。
+  s.back.queue.shift();
+  (s.back.sent ??= []).push(id);
+  if (!ctx.store.commit(s) || !l.run.say([unanswered(ctx, s), words([it])].filter(Boolean).join("\n\n"), id)) {
+    s.back.queue.unshift(id);
+    s.back.sent = s.back.sent.filter(x => x !== id);
     l.unheard = l.unheard.filter((x) => x !== id);
+    if (!ctx.store.commit(s)) holdForDisk(ctx, s);
     return;
   }
-  s.back.queue = s.back.queue.filter((x) => x !== id);
-  (s.back.sent ??= []).push(id);
   const { wait: _, soon: __, ...rest } = it;
   ctx.store.item(s.talk.id, { ...rest, at: Date.now(), mid: true });
   ctx.store.saveTalk(s, true);

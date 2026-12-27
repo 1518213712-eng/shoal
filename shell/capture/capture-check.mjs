@@ -175,11 +175,32 @@ async function test() {
   pic = await dims();
   for (let i = 0; i < 60 && pic.w < 2560; i++) { await sleep(50); pic = await dims() }
   check(pic.at(130,130)==="000" && pic.at(10,200)==="100" && pic.at(2000,600)==="010","patch in place");
-  // 换清晰度不重开：没有新的 look，也没有新的连接
-  const before2 = [looks().length,tracks.length];
+  // 前一张还在路上时光标又闪了：不能撤图，确认后歇够再送最后的状态。
+  const cursor = color => pack(20,2560,1600,1,false,[[100,100,64,64,color]]);
+  const one = await cursor("#fff"), two = await cursor("#00f");
+  const beforeBlink = sent.length;
+  socket.onmessage({data:one});
+  await until(()=>sent.length>beforeBlink);
+  const cuts = () => messages.filter(m=>m.t==="cut").length, hadCuts = cuts();
+  socket.onmessage({data:two});
+  await sleep(550);
+  check(cuts()===hadCuts && sent.length===beforeBlink+1,"blink interrupted the previous frame");
+  shots++; seenAt = sent.length;
+  message({t:"ack",n:shots,parts:true});
+  const rested = performance.now();
+  await until(()=>sent.length>beforeBlink+1);
+  check(performance.now()-rested>=1050,"blink used the wire too soon");
+  pic = await dims();
+  check(pic.w===2560 && pic.at(130,130)==="001","blink lost the final state");
+  message({t:"hot",parts:true});
+  socket.onmessage({data:one});
+  await until(()=>sent.length>beforeBlink+2);
+  check((await dims()).w<=960,"hot input still previews");
+  // 换清晰度不重开：没有新的 look，还是那一路画面。走中转时本来就隔几秒重拨一次直连，不算
+  const before2 = [looks().length,tracks.at(-1)];
   message({t:"fit",quality:"smooth",still:1280});
   await sleep(100);
-  check(looks().length===before2[0] && tracks.length===before2[1],"fit keeps capture");
+  check(looks().length===before2[0] && tracks.at(-1)===before2[1],"fit keeps capture");
   check(params.at(-1).degradationPreference==="maintain-framerate","smooth params");
   message({t:"fit",quality:"sharp",still:4096});
   // 编码器放不下的：直连那块缩到放得下的偶数尺寸，中转照样是原来的像素

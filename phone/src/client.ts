@@ -3,7 +3,7 @@ import type {} from "../../product/far";
 import { ui } from "./gen";
 const far = typeof window === "undefined" ? undefined : window.shoalFar;
 import { pointer, type LocalInput } from "./pointer";
-import type { Hello, FromPhone as PhoneMsg, ToPhone as MacMsg, Quality, MobileReview } from "../../product/phone";
+import { PARCEL, type Hello, type FromPhone as PhoneMsg, type ToPhone as MacMsg, type Quality, type MobileReview, type Route } from "../../product/phone";
 import { commit, half, other, PAIR, settle, type PairDown, type PairUp } from "../../product/pair";
 import {
   FRAME,
@@ -71,11 +71,14 @@ export interface ClientSnapshot {
   water?: Water;
   mac: string;
   lang?: Lang;
+  changingDisplay?: boolean;
   displays: Display[];
   display: string;
   screenW: number;
   screenH: number;
   link: "direct" | "relay" | null;
+  /** 电脑说的：为什么在走中转。near 是在电脑上打开附近连接会更快。 */
+  route?: Route & { near?: true };
   rttMs: number | null;
   perms: { screen: boolean; input: boolean };
   asks: MobileReview[];
@@ -91,7 +94,7 @@ export interface ClientCallbacks {
   /** 页面看不见了，画面停掉：留住最后一帧，回来时先看见它，不是一块黑。 */
   onRest?: () => void;
   onStream: (stream: MediaStream | null, ready?: () => void) => void;
-  onJpeg: (jpeg: Uint8Array, ack: () => void) => void;
+  onJpeg: (jpeg: Uint8Array, ack: () => void, displayed: () => void) => void;
   /** 电脑上鼠标真在哪（0–1）。 */
   onCursor?: (x: number, y: number) => void;
 }
@@ -100,6 +103,8 @@ const KEY_PSK = "sp_remote_psk";
 const KEY_TOKEN = "sp_remote_token";
 const KEY_DEVICE = "sp_remote_device";
 const RELAY_TIMEOUT_MS = 800;
+/** ICE 说断了，其实已经两三秒没收到东西。再等这么一下，没好就先让中转顶着，直连那条留着等它自己好。 */
+const SHAKY_MS = 300;
 const FIRST_RETRY_MS = 450;
 const PING_INTERVAL_MS = 3000;
 /** 三次心跳都没回音就当断了。 */
@@ -221,6 +226,10 @@ export class RemoteClient {
   private iceServers: { urls: string }[] = [];
   private pendingIce: RTCIceCandidateInit[] = [];
   private relayRequested = false;
+  /** 直连那条正断着：操作改走 WebSocket，不然攒在通道里，好了才一起冲过去。 */
+  private shaky = false;
+  /** 正在收的那张切成小块的图。 */
+  private parcel?: { n: number; got: number; data: Uint8Array };
   private jpegSeq = 0;
   private lastMessage = 0;
   private frameReady = false;
@@ -236,6 +245,7 @@ export class RemoteClient {
     this.cb.onStream(stream, () => {
       if (this.pc !== pc || this.directStream !== stream) return;
       this.frameReady = true;
+      if (!this.switching && this.snap.link === "direct" && this.snap.changingDisplay) this.setSnap({ changingDisplay: false });
       this.confirmFrame();
     });
   }
@@ -309,7 +319,13 @@ export class RemoteClient {
     });
     window.addEventListener("pagehide", () => this.onBackground());
     window.addEventListener("pageshow", () => { if (this.sleeping) this.onForeground(); });
-    window.addEventListener("online", () => this.onForeground());
+    window.addEventListener("online", () => { this.onForeground(); this.moved(); });
+    (navigator as Navigator & { connection?: EventTarget }).connection?.addEventListener?.("change", () => this.moved());
+  }
+
+  /** 换了网络：走着中转的马上再试一次直连。 */
+  private moved(): void {
+    if (this.snap.phase === "live" && !this.sleeping && this.snap.link === "relay") this.sendJson({ t: "retry" });
   }
 
   start(): void {
@@ -348,8 +364,10 @@ export class RemoteClient {
     if (!on) {
       this.clearRelayTimer();
       this.relayRequested = false;
+      this.endInputs();
       pointer.begin("", 0, false);
     } else if (!first) {
+      this.switching = true;
       this.lastPicture = Date.now();
       this.armRelayFallback();
       this.asker.repeat();
@@ -368,31 +386,124 @@ export class RemoteClient {
   /** 画面页排好版、放大、转屏以后，说现在占多少个物理像素。 */
   fit(w: number, h: number): void { this.asker.want(askPx(w, h)); }
 
+  private pulse?: number;
+  private echo = 0;
+  private lastTick = 0;
+  private nextInput = 0;
+  private inputEpoch = 0;
+  private switching = false;
+  private relayed = 0;
+  private sentDirect = 0;
+  private resend?: number;
+  private pending = new Map<number, Extract<PhoneMsg, { t: "input" }>>();
+
+  private endInputs() {
+    if (this.resend !== undefined) window.clearTimeout(this.resend);
+    this.resend = undefined;
+    this.pending.clear();
+    this.parcel = undefined;
+    this.inputEpoch = this.nextInput = this.relayed = this.sentDirect = 0;
+  }
+
+  private flushInputs() {
+    for (const [id,msg] of this.pending) {
+      if (id <= this.relayed) continue;
+      this.sendJson(msg);
+      this.relayed = id;
+    }
+    if (!this.inputEpoch) this.pending.clear();
+  }
+
+  private reliable(e: Extract<PhoneMsg, { t: "input" }>["e"]) {
+    const id = ++this.nextInput;
+    const msg = { t: "input" as const, e, id, ...(this.inputEpoch && {epoch:this.inputEpoch}) };
+    this.pending.set(id, msg);
+    if (this.snap.link === "direct" && !this.shaky && !this.relayRequested && this.dc?.readyState === "open") {
+      try {
+        // 恢复时先把中转上还没确认的前缀送到同一条有序通道，慢路不会挡住松手。
+        if (this.inputEpoch && this.relayed > this.sentDirect) {
+          for (const [n,old] of this.pending) if (n > this.sentDirect && n < id) this.dc.send(JSON.stringify(old));
+        }
+        this.dc.send(JSON.stringify(msg));
+        this.sentDirect = id;
+        // 通道看起来还通但最后一次松手没到，也要有补送机会。
+        if (this.inputEpoch && this.resend === undefined) this.resend = window.setTimeout(() => {
+          this.resend = undefined;
+          this.flushInputs();
+        }, 220);
+        return;
+      } catch { /* 通道刚关闭，沿用同一个编号 */ }
+    }
+    this.flushInputs();
+  }
+
+  private hear(dc: RTCDataChannel, data: string) {
+    if (dc !== this.dc || typeof data !== "string") return;
+    if (!this.inputEpoch && data.startsWith("shoal:ack:")) return void this.pending.delete(Number(data.slice(10)));
+    if (data.startsWith("shoal:ping:")) {
+      const sent = Number(data.slice(11));
+      if (sent <= performance.now()) this.echo = Math.max(this.echo, sent);
+      return;
+    }
+    if (data !== "shoal:pulse" || this.pulse !== undefined) return;
+    this.lastTick = this.echo = performance.now();
+    this.pulse = window.setInterval(() => {
+      const now = performance.now(), late = now - this.lastTick > 450;
+      this.lastTick = now;
+      if (dc !== this.dc || dc.readyState !== "open" || this.sleeping || document.hidden ||
+          this.watching === false || this.snap.link !== "direct" || this.relayRequested) {
+        this.echo = now;
+        return;
+      }
+      // 自己刚从卡顿中恢复，先让排队的回音有机会进来。
+      if (late) this.echo = now;
+      if (now - this.echo >= 1300) {
+        this.shaky = true;
+        this.requestRelay();
+        return;
+      }
+      const lane = this.motion?.readyState === "open" ? this.motion : dc;
+      try { lane.send("shoal:ping:" + Math.floor(now)); } catch { /* 通道关闭另有通知 */ }
+    }, 150);
+  }
+
   sendInput(e: LocalInput): void {
     if (e.k === "raw" && !this.snap.can?.includes("keys")) return;
     if (this.snap.phase !== "live" || this.sleeping || (document.hidden && !(e.k === "raw" && !e.down))) return;
     if (e.k !== "raw" && e.k !== "media" && this.point && !pointer.epoch && e.k !== "text" && e.k !== "key") return;
+    if (this.switching || this.snap.changingDisplay || this.watching === false) {
+      if (e.k === "media") this.sendJson({ t: "input", e });
+      return;
+    }
     const input = e.k === "raw" || e.k === "media" ? e : pointer.encode(e);
     const moving = input.k === "point" || input.k === "drag";
+    if (!moving && (this.inputEpoch || this.pulse !== undefined)) return this.reliable(input);
     const lane = moving ? this.motion : this.dc;
-    if (this.snap.link === "direct" && lane?.readyState === "open") {
+    if (this.snap.link === "direct" && !this.shaky && !this.relayRequested && lane?.readyState === "open") {
       try {
         if (moving && lane.bufferedAmount > 8192) return;
         lane.send(JSON.stringify(input));
         return;
-      } catch {
-        // 数据通道刚断时退回 WebSocket
-      }
+      } catch { /* 通道关闭后退回 WebSocket */ }
     }
     this.sendJson({ t: "input", e:input });
   }
 
-  selectDisplay(displayId: string): void {
-    if (this.snap.phase !== "live") return;
-    if (displayId === this.snap.display) return;
+  private displayRound = 0;
+  private changeDisplay(): void {
+    this.switching = true;
+    this.displayRound++;
+    this.endInputs();
+    pointer.begin("", 0, false);
     this.cb.onSwap?.();
-    pointer.begin("",0,false);
-    this.setSnap({ display: displayId });
+    this.closePeer();
+  }
+
+  selectDisplay(displayId: string): void {
+    if (this.snap.phase !== "live" || displayId === this.snap.display) return;
+    this.releaseKeys?.();
+    this.changeDisplay();
+    this.setSnap({ display: displayId, link: null, changingDisplay: true });
     this.sendJson({ t: "look", display: displayId, quality: this.snap.quality });
     this.armRelayFallback();
     this.asker.repeat();
@@ -411,6 +522,9 @@ export class RemoteClient {
       return this.asker.told();
     }
     if (quality === "auto" && !this.point) return;
+    this.releaseKeys?.();
+    this.endInputs();
+    this.switching = true;
     this.cb.onSwap?.();
     pointer.begin("",0,false);
     this.setSnap({ quality });
@@ -571,6 +685,7 @@ export class RemoteClient {
   private onBackground(): void {
     if (this.sleeping) return;
     this.releaseKeys?.();
+    this.endInputs();
     this.sleeping = true;
     this.leftAt = Date.now();
     pointer.begin("",0,false);
@@ -797,18 +912,8 @@ export class RemoteClient {
         }
         this.handleMacMsg(msg);
         if (this.snap.phase === "live") this.settled();
-      } else if (opened.kind === FRAME.jpeg) {
-        this.lastPicture = Date.now();
-        this.awaiting = false;
-        const n = ++this.jpegSeq;
-        if (this.sleeping) return;
-        if (this.snap.link !== "relay") {
-          this.setSnap({ link: "relay" });
-        }
-        this.cb.onJpeg(opened.body, () => {
-          if (ws === this.ws && this.snap.link === "relay" && n <= this.jpegSeq) this.sendJson({ t: "ack", n });
-        });
-      }
+      } else if (opened.kind === PARCEL) this.piece(ws, opened.body);
+      else if (opened.kind === FRAME.jpeg) this.picture(ws, ++this.jpegSeq, opened.body);
     };
 
     ws.onclose = () => {
@@ -857,6 +962,36 @@ export class RemoteClient {
       // 由 onclose 统一接管清理和重连
     };
     if (ws.readyState === WebSocket.OPEN) greet();
+  }
+
+  /** 收一小块，马上说收到哪儿了。来了新的编号，没收完的那张就不要了。 */
+  private piece(ws: WebSocket, body: Uint8Array): void {
+    if (this.snap.link !== "relay" || this.switching || body.length <= 12) return;
+    const head = new DataView(body.buffer, body.byteOffset), n = head.getUint32(0), at = head.getUint32(4), size = head.getUint32(8), part = body.subarray(12);
+    if (!at) this.parcel = size > 0 && size <= 8 * 1024 * 1024 ? { n, got: 0, data: new Uint8Array(size) } : undefined;
+    const p = this.parcel;
+    if (!p || p.n !== n || p.got !== at || p.data.length !== size || at + part.length > size) return;
+    p.data.set(part, at);
+    p.got += part.length;
+    this.sendJson({ t: "got", n, at: p.got });
+    // 图在一块块地来，就不算停了
+    this.lastPicture = Date.now();
+    if (p.got < size) return;
+    this.parcel = undefined;
+    this.picture(ws, this.jpegSeq = n, p.data);
+  }
+  private picture(ws: WebSocket, n: number, jpeg: Uint8Array): void {
+    if (this.sleeping || this.switching || this.snap.link !== "relay") return;
+    this.lastPicture = Date.now();
+    this.awaiting = false;
+    const round = this.displayRound;
+    this.cb.onJpeg(jpeg, () => {
+      if (ws === this.ws && this.snap.link === "relay" && n <= this.jpegSeq) this.sendJson({ t: "ack", n });
+    }, () => {
+      // 解码失败或清空队列也会确认收包，只有真正画上去的这轮画面才能放行。
+      if (ws === this.ws && round === this.displayRound && this.snap.link === "relay" && this.snap.changingDisplay)
+        this.setSnap({ changingDisplay: false });
+    });
   }
 
   private handleHelloReply(
@@ -976,6 +1111,8 @@ export class RemoteClient {
         }
         if (far && !msg.keep && msg.near && this.deviceId && this.psk)
           far.keep({ id: this.deviceId, key: b64(this.psk) }, msg.near);
+        this.endInputs();
+        this.switching = false;
         this.watching = undefined;
         this.point = msg.can?.includes("point") === true;
         pointer.begin("",0,false);
@@ -997,12 +1134,14 @@ export class RemoteClient {
           home: msg.home === true,
           mac: msg.mac,
           lang: msg.lang,
-          displays: msg.displays,
+          changingDisplay: false, displays: msg.displays,
           display: msg.display,
           screenW: active?.w ?? this.snap.screenW,
           screenH: active?.h ?? this.snap.screenH,
-          link: null,
+          link: null, route: undefined,
         });
+        this.parcel = undefined;
+        this.sendJson({ t: "able", parts: true });
         if (this.sleeping || document.hidden) {
           this.sleeping = true;
           this.sendJson({ t:"rest" });
@@ -1019,8 +1158,9 @@ export class RemoteClient {
       case "displays": {
         const d = msg.list.find((x) => x.id === msg.display) ?? msg.list[0];
         const previous = this.snap.displays.find(x=>x.id === this.snap.display);
-        if (this.point && (d?.id !== previous?.id || d?.w !== previous?.w || d?.h !== previous?.h)) pointer.begin("",0,false);
-        this.setSnap({ displays: msg.list, display: msg.display, screenW: d?.w ?? this.snap.screenW, screenH: d?.h ?? this.snap.screenH });
+        const changed = msg.display !== this.snap.display || d?.w !== previous?.w || d?.h !== previous?.h;
+        if (changed) this.changeDisplay();
+        this.setSnap({ ...(changed && { link: null, changingDisplay: true }), displays: msg.list, display: msg.display, screenW: d?.w ?? this.snap.screenW, screenH: d?.h ?? this.snap.screenH });
         break;
       }
       case "no": {
@@ -1053,29 +1193,54 @@ export class RemoteClient {
       case "rtc":
         if (!far && !this.sleeping) void this.handleRtc(msg.sdp, msg.ice);
         break;
+      case "applied":
+        if (msg.epoch === this.inputEpoch && msg.id <= this.nextInput) {
+          for (const id of this.pending.keys()) {
+            if (id > msg.id) break;
+            this.pending.delete(id);
+          }
+        }
+        break;
       case "look": {
+        if (this.sleeping || this.watching === false || (this.switching && msg.display !== this.snap.display)) return;
         if (this.point) {
           if (msg.display !== this.snap.display || !msg.epoch || msg.epoch < pointer.epoch) return;
           if (pointer.epoch !== msg.epoch) { this.awaiting = true; this.lastPicture = Date.now(); }
           if (pointer.epoch && pointer.epoch !== msg.epoch) this.cb.onSwap?.();
           pointer.begin(msg.display, msg.epoch, msg.local === true, this.snap.displays.find(d=>d.id === msg.display));
         }
+        if (msg.order && msg.order !== this.inputEpoch) {
+          if (msg.order < this.inputEpoch) return;
+          this.endInputs();
+          this.inputEpoch = msg.order;
+        }
+        this.switching = false;
         const wasRelay = this.snap.link === "relay";
         if (msg.link === "direct") {
+          this.parcel = undefined;
+          // 整张 JPEG 的编号跨屏连续，只有切回直连才从头算。
+          this.jpegSeq = 0;
+          this.shaky = false;
+          this.echo = performance.now();
           this.clearRelayTimer();
           this.relayRequested = false;
         } else if (!wasRelay) {
-          this.jpegSeq = 0;
+          this.sentDirect = 0;
+          this.flushInputs();
           if (this.pc && this.directStream) this.watchStream(this.pc, this.directStream);
         }
         this.setSnap({
           display: msg.display,
+          changingDisplay: this.snap.changingDisplay && !(msg.link === "direct" && this.frameReady),
           screenW: msg.w,
           screenH: msg.h,
           link: msg.link,
         });
         break;
       }
+      case "route":
+        this.setSnap({ route: { ...msg.route, ...(msg.near && { near: true as const }) } });
+        break;
       case "perms":
         this.setSnap({ perms: { screen: msg.screen, input: msg.input } });
         break;
@@ -1113,9 +1278,11 @@ export class RemoteClient {
     ice?: unknown,
   ): Promise<void> {
     if (sdp && sdp.type === "offer") {
-      this.cb.onSwap?.();
+      // 中转正顶着：电脑在背后重试直连，眼前的画面和操作都不动，等新的一路真出了画面再切
+      const behind = this.snap.link === "relay";
+      if (!behind) this.cb.onSwap?.();
       this.closePeer();
-      this.armRelayFallback();
+      if (!behind) this.armRelayFallback();
       if (typeof RTCPeerConnection === "undefined") {
         this.requestRelay();
         return;
@@ -1152,9 +1319,13 @@ export class RemoteClient {
 
       pc.ondatachannel = (ev) => {
         if (this.pc !== pc) return;
-        if (ev.channel.label === "motion") this.motion = ev.channel;
+        if (ev.channel.label === "motion") {
+          this.motion = ev.channel;
+          ev.channel.onmessage = e => { if (this.pc === pc && this.dc) this.hear(this.dc, e.data); };
+        }
         if (ev.channel.label === "input") {
           this.dc = ev.channel;
+          ev.channel.onmessage = e => this.hear(ev.channel, e.data);
           ev.channel.onopen = () => { if (this.pc === pc && this.dc === ev.channel) this.confirmFrame(); };
           ev.channel.onclose = () => {
             if (this.pc === pc && this.dc === ev.channel) { this.signalled = false; this.requestRelay(); }
@@ -1173,10 +1344,13 @@ export class RemoteClient {
         const state = pc.connectionState;
         const iceState = pc.iceConnectionState;
         if (state === "failed" || iceState === "failed") {
+          this.shaky = true;
           this.requestRelay();
         } else if (state === "disconnected" || iceState === "disconnected") {
+          this.shaky = true;
           if (this.disconnectFallbackTimer !== null) return;
           this.disconnectFallbackTimer = window.setTimeout(() => {
+            this.disconnectFallbackTimer = null;
             if (
               this.pc === pc &&
               (pc.connectionState === "disconnected" ||
@@ -1185,8 +1359,9 @@ export class RemoteClient {
             ) {
               this.requestRelay();
             }
-          }, 600);
+          }, SHAKY_MS);
         } else if (state === "connected" || iceState === "connected" || iceState === "completed") {
+          this.shaky = false;
           this.clearDisconnectFallback();
           this.confirmFrame();
         }
@@ -1243,6 +1418,7 @@ export class RemoteClient {
 
   private requestRelay(): void {
     if (this.snap.phase !== "live" || this.sleeping || this.relayRequested || this.watching === false) return;
+    this.flushInputs();
     this.relayRequested = true;
     this.lastPicture = Date.now();
     this.awaiting = true;
@@ -1296,10 +1472,14 @@ export class RemoteClient {
   }
 
   private closePeer(): void {
+    if (this.pulse !== undefined) window.clearInterval(this.pulse);
+    this.pulse = undefined;
+    if (!this.inputEpoch) this.pending.clear();
+    this.sentDirect = 0;
     this.motion?.close();
     this.motion = null;
     this.directStream = null;
-    this.frameReady = this.signalled = false;
+    this.frameReady = this.signalled = this.shaky = false;
     this.clearDisconnectFallback();
     if (this.dc) {
       try {
@@ -1371,7 +1551,7 @@ export class RemoteClient {
 
   private setSnap(patch: Partial<ClientSnapshot>): void {
     if (this.snap.phase === "live" && patch.phase && patch.phase !== "live") this.releaseKeys?.();
-    if (patch.phase && patch.phase !== "live") pointer.begin("",0,false);
+    if (patch.phase && patch.phase !== "live") { this.endInputs(); pointer.begin("",0,false); }
     this.snap = { ...this.snap, ...patch };
     if(far && patch.phase) {
       const p=patch.phase;

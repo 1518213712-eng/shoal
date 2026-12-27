@@ -1,5 +1,5 @@
 import { S, project } from "../state";
-import { type DraftValue, makeDraftStorage } from "../drafts";
+import { type DraftValue, draftPrefix, makeDraftStorage } from "../drafts";
 import { target, asking, ui } from "../act";
 import { who, editor, grow, drawBox } from "./composer";
 import { type Mode } from "../../../product/contract";
@@ -29,15 +29,79 @@ export const drafts = new Map<string, Draft>();
 const draftStore = makeDraftStorage();
 for (const [key, value] of draftStore.entries()) drafts.set(key, value as Draft);
 export let draftId = "";
+let active: Draft | undefined, activeVersion: symbol | undefined;
+const pending = new Map<string, symbol>();
+let retryTimer = 0;
+let warning: HTMLElement | undefined;
+let unsavedVersion: symbol | undefined;
+function updateSaving() {
+  const retry = draftStore.unsaved();
+  if (!retry && retryTimer) {
+    clearTimeout(retryTimer);
+    retryTimer = 0;
+  }
+  // 别窗改过时停止重试，但还留在输入框里的这一版并没有存下。
+  const conflict = draftId && activeVersion && activeVersion === unsavedVersion &&
+    !draftStore.unsaved(draftId) && draftStore.snapshot(draftId)?.version !== activeVersion;
+  if (!retry && !conflict) {
+    unsavedVersion = undefined;
+    if (warning) warning.hidden = true;
+    return;
+  }
+  if (!warning) {
+    warning = document.createElement("p");
+    warning.setAttribute("role", "status");
+    warning.style.cssText = "font: 13px/1.55 var(--sans); color: var(--amber); padding: 9px 20px 0";
+    $("#files").before(warning);
+  }
+  warning.hidden = false;
+  warning.textContent = conflict ? tr("另一窗口改过这份草稿，当前内容未保存") : tr("有草稿还没保存到本机，将自动重试");
+  // 重画和输入都很频繁，只在有未存草稿时共用一个低频定时器。
+  if (retry && !retryTimer) retryTimer = window.setTimeout(retryDrafts, 30_000);
+}
+function retryDrafts() {
+  if (!retryTimer) return;
+  clearTimeout(retryTimer);
+  retryTimer = 0;
+  draftStore.retry();
+  updateSaving();
+}
+updateSaving();
+for (const event of ["blur", "focus", "pagehide", "beforeunload"]) addEventListener(event, retryDrafts);
+function savedDraft(id: string) {
+  const saved = draftStore.snapshot(id);
+  if (!saved || pending.get(id) === saved.version) return;
+  return saved as Draft & { version: symbol };
+}
+addEventListener("storage", (event) => {
+  if (!event.key?.startsWith(draftPrefix)) return;
+  const key = event.key.slice(draftPrefix.length);
+  // 当前输入框继续用本窗口的版本，切回来时再取最新的。
+  if (key === draftId) return;
+  const value = savedDraft(key);
+  if (value) drafts.set(key, value);
+  else drafts.delete(key);
+});
+/** 等回执时暂时隐藏发出的版本，重启仍能读到。后续输入即使同文也有自己的版本。 */
+export function beginSend() {
+  const id = draftId, version = activeVersion;
+  if (version !== undefined) pending.set(id, version);
+  drafts.delete(id);
+  active = { text: "", files: [], route: draftTarget() };
+  activeVersion = undefined;
+  updateSaving();
+  return (ok: boolean) => {
+    if (pending.get(id) === version) pending.delete(id);
+    if (version) draftStore.delete(id, version);
+    updateSaving();
+    // 另一窗口在等待期间写了下一句，恢复原文时也要一起保留。
+    if (!ok && draftStore.snapshot(id) && id === draftId && !written(inBox())) openDraft(id);
+  };
+}
 /** 各段对话里还没发出去的附件，包括框里正放着的。 */
 export const draftFiles = () => new Set([...S.files, ...[...drafts.values()].flatMap((d) => d.files)]);
-export function draftFor(id: string) {
-  let value = drafts.get(id);
-  if (!value) {
-    value = { text: "", files: [] };
-    drafts.set(id, value);
-  }
-  return value;
+export function draftFor(id: string): Draft {
+  return savedDraft(id) ?? { text: "", files: [] };
 }
 export function scopeKey() {
   const dest = target();
@@ -46,21 +110,36 @@ export function scopeKey() {
 export function saveDraft(id: string, text: string, files: string[], route = draftTarget()) {
   if (!id) return;
   const value = { text, files: [...files], route };
+  // 重画和离开对话都会走这里，未编辑时不能用旧内容覆盖别的窗口。
+  if (id === draftId && active && active.text === text && active.files.length === files.length &&
+      active.files.every((f, i) => f === files[i]) && JSON.stringify(active.route) === JSON.stringify(route)) return;
   drafts.set(id, value);
-  draftStore.set(id, value);
+  const version = draftStore.set(id, value);
+  if (id === draftId) {
+    active = value;
+    activeVersion = version;
+    unsavedVersion = draftStore.unsaved(id) ? version : undefined;
+  }
+  updateSaving();
 }
 export function forgetDraft(id: string) {
   drafts.delete(id);
   draftStore.delete(id);
+  if (draftId === id) unsavedVersion = undefined;
+  updateSaving();
 }
 export function forgetConversationDrafts(projectId: string, talkId: string) {
   const prefix = projectId + "/" + talkId;
+  if (draftId === prefix || draftId.startsWith(prefix + "/")) draftId = "";
   for (const key of drafts.keys()) if (key === prefix || key.startsWith(prefix + "/")) drafts.delete(key);
   draftStore.removeConversation(projectId, talkId);
+  updateSaving();
 }
 export function forgetProjectDrafts(projectId: string) {
+  if (draftId.startsWith(projectId + "/")) draftId = "";
   for (const key of drafts.keys()) if (key === projectId || key.startsWith(projectId + "/")) drafts.delete(key);
   draftStore.removeProject(projectId);
+  updateSaving();
 }
 export function startingMode(): Mode {
   const m = target().of?.perm;
@@ -127,7 +206,8 @@ export function openDraft(next: string) {
   editor.expandedDraft = false;
   // 即使输入框为空，也要保存收件人、模型、模式和推理强度。切到设置、技能或项目首页后回来时仍沿用这份选择。
   if (draftId) saveDraft(draftId, field.value, S.files, routeState.lastTarget);
-  const saved = drafts.get(next) ?? (draftStore.get(next) as Draft | undefined);
+  retryDrafts();
+  const saved = savedDraft(next);
   drafts.delete(next);
   draftId = next;
   S.next = null;
@@ -139,6 +219,10 @@ export function openDraft(next: string) {
   const text = saved?.text ?? "";
   if (field.value !== text) field.value = text;
   S.files = saved?.files ?? [];
+  active = { text, files: [...S.files], route: routeState.lastTarget };
+  activeVersion = saved?.version;
+  unsavedVersion = draftStore.unsaved(next) ? activeVersion : undefined;
+  updateSaving();
   grow(field);
   for (const [key, old] of drafts) {
     const [p, k, q] = key.split("/");
@@ -154,10 +238,11 @@ export function openDraft(next: string) {
 }
 export function restoreDraft(id: string, text: string, files: string[] = [], route?: Draft["route"]) {
   if (id === draftId) {
+    const keepRoute = written(inBox());
     S.files = [...new Set([...files, ...S.files])];
     const field = $<HTMLTextAreaElement>("#text");
     putBack(field, text);
-    saveDraft(id, field.value, S.files, route ?? routeState.lastTarget);
+    saveDraft(id, field.value, S.files, keepRoute ? routeState.lastTarget : route ?? routeState.lastTarget);
     return;
   }
   const d = draftFor(id);

@@ -24,14 +24,15 @@ import {
 } from "../prompts";
 import { Scribe } from "../scribe";
 import { newId, type Saved } from "../store";
-import { waitForAccount, delivery, sameDelivery, isDone, skillUpdate, lively, PoolState } from "./state";
+import { delivery, sameDelivery, isDone, skillUpdate, lively, PoolState } from "./state";
 import { getMember, nameOf, usable, leadEffort, leadFast, leadUltra, modelCap } from "./models";
 import { lanesOf } from "./lanes";
 import { mirror, handoff, checkpoint } from "./sync";
 import { me, unanswered, words } from "./messages";
-import { cutItem, over } from "./control";
+import { cutItem, over, holdForDisk } from "./control";
 import { run } from "./run";
 import { waitLead } from "./quotaWait";
+import { park, reconnect, checkpointText } from "./pause";
 import { pump } from "./jobs";
 import { digest } from "./tools";
 
@@ -41,7 +42,7 @@ export function refresh(ctx: PoolState, s: Saved) {
     k = s.talk,
     busy = !!l.voice || k.jobs.some((j) => !j.ext && !isDone(j));
   for (const j of k.jobs) if (!j.ext && !isDone(j)) j.state = ctx.asks.some((a) => a.job === j.id) ? "wait" : "work";
-  k.state = ctx.asks.some((a) => a.talk === k.id) ? "wait" : l.run || l.starting || k.quotaWait || busy ? "work" : "done";
+  k.state = ctx.asks.some((a) => a.talk === k.id) ? "wait" : l.run || l.starting || l.waits.has("") || k.quotaWait || busy ? "work" : "done";
   k.touched = Date.now();
   ctx.store.saveTalk(s);
 }
@@ -52,8 +53,8 @@ export function settle(ctx: PoolState, s: Saved, resume = false) {
   const l = lively(ctx, s),
     b = s.back,
     busy = !!l.voice || s.talk.jobs.some((j) => !j.ext && !isDone(j));
-  if (!l.run && !l.starting && !l.halt && ctx.store.talks.has(s.talk.id)) {
-    if (resume) return void turn(ctx, s, true);
+  if (!l.run && !l.starting && !l.waits.has("") && !l.halt && ctx.store.talks.has(s.talk.id)) {
+    if (resume && !b.open) return void turn(ctx, s, true);
     // 停着等额度的不算：可能要等几个小时，别的活做完了先交回去
     const going = !!l.voice || s.talk.jobs.some((j) => !j.ext && !isDone(j) && !j.hold);
     if (b.queue.length || b.reply || (b.inbox.length && !going && !b.open)) return void turn(ctx, s);
@@ -103,6 +104,7 @@ function clearTurn(ctx: PoolState, s: Saved) {
   const l = lively(ctx, s);
   l.starting = false;
   delete l.active;
+  delete l.priorJobs;
   delete s.back.turning;
 }
 
@@ -116,21 +118,20 @@ async function speak(ctx: PoolState, s: Saved, again: boolean, back: { undo?: ()
   const next = (id: string) => b.deliveries?.[id] ?? k;
   const active = (l.active = delivery(b.queue.length ? next(b.queue[0]!) : k));
   Object.assign(k, active);
+  if (again) l.priorJobs = new Set(k.jobs.filter(j => j.from >= b.round && !j.cut).map(j => j.id));
   l.starting = true;
   s.back.turning = true;
   refresh(ctx, s);
-  if (ctx.o.accounts.members().some((m) => m.state === "checking"))
-    await waitForAccount(ctx.o.accounts.check().catch(() => undefined));
-  // 等的这几秒里可能已经点了停下、删了这段、关了应用
-  if (ctx.closing || l.halt || !ctx.store.talks.has(k.id)) {
-    clearTurn(ctx, s);
-    if (ctx.store.talks.has(k.id)) refresh(ctx, s);
-    return;
-  }
   const solo = k.mode === "solo",
     m = getMember(ctx, k.boss);
   if (!m) {
     cutTurn(ctx, s, "error", t("{name} 已被移除，请更换总控后继续", { name: k.boss }));
+    return;
+  }
+  if (m.state === "checking") {
+    clearTurn(ctx, s);
+    park(ctx, s, { why: "checking", who: m.id, since: Date.now(), tries: 0 });
+    void ctx.o.accounts.check().catch(() => undefined);
     return;
   }
   if (codexOnly(active.effort) || active.fast || active.ultracode) {
@@ -149,7 +150,7 @@ async function speak(ctx: PoolState, s: Saved, again: boolean, back: { undo?: ()
     hush = (b.quiet ?? []).splice(0),
     reply = b.reply;
   const undo = (back.undo = () => {
-    b.queue.unshift(...sent);
+    b.queue.unshift(...sent.filter(id => b.sent?.includes(id)));
     b.inbox.unshift(...got);
     (b.quiet ??= []).unshift(...hush);
     if (reply) b.reply = reply;
@@ -163,6 +164,11 @@ async function speak(ctx: PoolState, s: Saved, again: boolean, back: { undo?: ()
       const { wait: _, soon: __, ...rest } = it;
       ctx.store.item(k.id, { ...rest, at: Date.now() });
     }
+  }
+  if (!ctx.store.commit(s)) {
+    undo();
+    clearTurn(ctx, s);
+    return holdForDisk(ctx, s);
   }
   const said = sent.map((id) => me(ctx, s, id)).filter((x) => !!x),
     members = ctx.o.accounts.members();
@@ -240,7 +246,7 @@ async function speak(ctx: PoolState, s: Saved, again: boolean, back: { undo?: ()
     const memory = memoUpdate(memo, fresh ? undefined : prior?.memo);
     const parts: string[] = [];
     if (fresh) {
-      parts.push(info, lanes, memory.text, skills.text, digest(ctx, s, sent, [...got, ...hush]));
+      parts.push(info, lanes, memory.text, skills.text, digest(ctx, s, [...sent, ...b.queue], [...got, ...hush]));
       if (first && (memo.length || k.from))
         addNote(
           ctx,
@@ -274,11 +280,7 @@ async function speak(ctx: PoolState, s: Saved, again: boolean, back: { undo?: ()
           })),
         ),
       );
-    if (again)
-      parts.push(
-        "You were interrupted, and the user wants you to go on. Look at what is already done, then continue from there. " +
-          "Jobs that were stopped may be sent again.",
-      );
+    if (again) parts.push(checkpointText(ctx, s));
     if (reply) parts.push(reply);
     // 等额度的会自己接着做；出错断掉的要用户点了才动，两种不能说成一种，不然总控会一直干等
     const idle = k.jobs.filter((j) => j.hold && !isDone(j)),
@@ -350,7 +352,7 @@ async function speak(ctx: PoolState, s: Saved, again: boolean, back: { undo?: ()
     // 插进去的话它没来得及读就结束了：放回去，下一轮开头再说
     b.queue.unshift(...l.unheard.splice(0));
     // 那家的会话找不到了（清理过、坏了）：它一个字没回，就带着结论新开一次
-    if (!end.ok && !end.stopped && !end.rejected && !end.signal && end.why === "error" && !scribe.any && !fresh && !retry && !l.halt) {
+    if (!end.ok && !end.stopped && !end.rejected && !end.signal && !end.silent && end.why === "error" && !scribe.any && (!sent.length || sent.every(id => b.sent?.includes(id))) && k.jobs.length === jobsBefore && !fresh && !retry && !l.halt) {
       delete nat.id;
       continue;
     }
@@ -358,6 +360,7 @@ async function speak(ctx: PoolState, s: Saved, again: boolean, back: { undo?: ()
   }
   l.ownSteps = solo || k.jobs.length !== jobsBefore ? 0 : scribe.count;
   clearTurn(ctx, s);
+  if (!end.ok && !scribe.any && k.jobs.length === jobsBefore) undo();
   delete b.sent;
   if (b.deliveries && (end.ok || scribe.any)) {
     const waiting = new Set(b.queue);
@@ -365,15 +368,19 @@ async function speak(ctx: PoolState, s: Saved, again: boolean, back: { undo?: ()
     if (!waiting.size) delete b.deliveries;
   }
   if (scribe.last) k.end = clip(firstLine(scribe.last), 300);
+  if (end.ok || end.stopped) l.retries.delete("");
   if (!end.ok) {
-    if (!scribe.any) undo();
     if (!end.stopped && !l.halt) {
-      if (end.why === "login") ctx.o.accounts.expired?.(k.boss);
+      if (!ctx.closing && reconnect(ctx, s, end)) return;
+      l.retries.delete("");
+      if (end.why === "net") return cutTurn(ctx, s, "net", t("连续重试三次仍无法连接，请稍后再试"));
+      if (end.why === "login") return cutTurn(ctx, s, "error", t("多次重连仍无法确认登录状态，请稍后再试"));
       if (end.why === "plan") ctx.o.accounts.barred?.(k.boss, t("当前套餐不支持此项"));
       return cutTurn(ctx, s, end.why ?? "error", end.error ?? "");
     }
   }
   settle(ctx, s);
+  if (!ctx.closing && !ctx.store.commit(s)) holdForDisk(ctx, s);
 }
 
 function cutTurn(ctx: PoolState, s: Saved, why: Why, text: string) {
@@ -383,6 +390,7 @@ function cutTurn(ctx: PoolState, s: Saved, why: Why, text: string) {
   if (why === "quota") return waitLead(ctx, s);
   s.back.manual = true;
   settle(ctx, s);
+  if (!ctx.closing && !ctx.store.commit(s)) holdForDisk(ctx, s);
 }
 
 export function addNote(ctx: PoolState, thread: string, note: ItemOf<"note">["note"], at = Date.now()) {

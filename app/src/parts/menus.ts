@@ -3,7 +3,7 @@ import { lanMenu } from "../pair";
 import { trayMenu } from "../tray";
 import { toast } from "./notice";
 import { say, type Talk, type Project, member, PROJECTS, ai, LEADS } from "../data";
-import { forgetConversationDrafts, forgetDraft, draftId, forgetProjectDrafts } from "./draft";
+import { forgetConversationDrafts, forgetProjectDrafts } from "./draft";
 import { S, pickOf, listed, keep, talk, project } from "../state";
 import { go } from "./loop";
 import { call, shell, A } from "../live";
@@ -25,22 +25,22 @@ const change = (p: Promise<unknown>, text: string, undo?: () => Promise<unknown>
   void p.then(() => toast(text, undo && (() => void undo().catch(say)), undoLabel), say);
 };
 export const setGone = (t: Talk, how: "archived" | "deleted") => {
-  if (how === "deleted") forgetConversationDrafts(t.project, t.id);
-  if (S.talk === t.id) {
-    if (how === "deleted") forgetDraft(draftId);
-    S.draft = null;
-    S.talk = null;
-    S.sub = null;
-    go();
-  }
-  change(
-    call("talk.set", { id: t.id, gone: how }),
-    how === "archived"
-      ? tr("已归档「{name}」", { name: t.title })
-      : tr("已删除「{name}」，7 天内可恢复", { name: t.title }),
-    () => call("talk.set", { id: t.id, gone: t.gone ?? null }),
-    how === "archived" ? tr("撤销归档") : tr("撤销删除"),
-  );
+  const deleted = how === "deleted";
+  const request = call("talk.set", { id: t.id, gone: how });
+  void request.then(() => {
+    if (deleted) forgetConversationDrafts(t.project, t.id);
+    if (S.talk === t.id) {
+      S.draft = null;
+      S.talk = null;
+      S.sub = null;
+      go();
+    }
+    toast(
+      deleted ? tr("已删除「{name}」，7 天内可恢复", { name: t.title }) : tr("已归档「{name}」", { name: t.title }),
+      () => void call("talk.set", { id: t.id, gone: t.gone ?? null }).catch(say),
+      deleted ? tr("撤销删除") : tr("撤销归档"),
+    );
+  }, () => toast(deleted ? tr("未能删除对话，请重试") : tr("未能归档对话，请重试")));
 };
 export const retitle = (t: Talk, el: HTMLElement) =>
   rename(el, t.title, (v) =>
@@ -231,13 +231,17 @@ export const MENUS: Record<string, (el: HTMLElement) => Opt[]> = {
                       : tr("将永久删除此项目的共同记忆，无法恢复"),
                     label: tr("移除「{name}」", { name: p.name }),
                     do: () => {
-                      forgetProjectDrafts(p.id);
-                      if (project().id === p.id) {
-                        S.project = "";
-                        S.draft = null;
-                        S.talk = null;
-                      }
-                      change(call("project.drop", { id: p.id }), tr("已移除「{name}」，本地文件夹保留", { name: p.name }));
+                      void call("project.drop", { id: p.id }).then(() => {
+                        forgetProjectDrafts(p.id);
+                        if (S.project === p.id) {
+                          S.project = "";
+                          S.draft = null;
+                          S.talk = null;
+                          S.sub = null;
+                          go();
+                        }
+                        toast(tr("已移除「{name}」，本地文件夹保留", { name: p.name }));
+                      }, () => toast(tr("未能移除项目，请重试")));
                     },
                   },
                   { label: tr("保留"), do: () => {} },

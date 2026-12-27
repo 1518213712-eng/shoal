@@ -32,9 +32,14 @@ export function clipOn(home: string): boolean {
   catch (e) { return (e as NodeJS.ErrnoException).code === "ENOENT"; }
 }
 /** 给过设备以后隔了这么久，就算它用上了。更短的，是两边都有新的、设备选了它自己那份。 */
-const USED = 30_000;
+const USED = 30_000, QUERY_MS = 4500;
+
+// 同一个后台的设备事件和剪贴板按数据目录配对，关闭时解绑。
+const active = new Map<string, ClipAuto>();
+export function clipPeer(home: string, who: Near) { active.get(home)?.peerChanged(who); }
 
 export class ClipAuto {
+  private epoch = 0;
   private readonly file: string;
   private readonly saved: Saved;
   readonly link: Link;
@@ -53,9 +58,19 @@ export class ClipAuto {
     this.link = new Link({
       board: o.board, dir: path.join(o.home, "clip"), invoke: o.invoke, watch: o.watch, settle: o.settle, now: o.now,
       probe: this.saved.probe, probed: probe => { this.saved.probe = probe; this.save(); },
-      changed: () => { void this.changed().catch(() => o.log("clip out failed")); },
+      capture: () => {
+        const epoch = this.epoch;
+        return async count => {
+          try { await this.changed(epoch, count); } catch (e) { o.log("clip out failed"); throw e; }
+        };
+      },
     });
-    if (this.saved.on) this.link.start();
+    active.set(o.home, this);
+  }
+  peerChanged(who?: Near) {
+    this.epoch++;
+    if (!this.closed && this.saved.on && who?.state === "front" && who.kind !== "web") this.link.start();
+    else this.link.pause();
   }
   private save() { try { writePrivate(this.file, JSON.stringify(this.saved)); } catch { this.o.log("clip state not saved"); } }
   private get now() { return (this.o.now ?? Date.now)(); }
@@ -65,13 +80,23 @@ export class ClipAuto {
     return createHash("sha256").update([this.saved.salt, this.link.boot, count].join("|")).digest("base64url").slice(0, 22);
   }
 
-  async state(): Promise<ClipState> { return { on: this.saved.on, access: await this.link.policy() }; }
+  async state(): Promise<ClipState> {
+    // 权限检查也排在写入后面，超时仍要让人能关掉同步。
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const access = await Promise.race([
+        this.link.ready.then(() => this.link.policy()),
+        new Promise<"unknown">(resolve => { timer = setTimeout(() => resolve("unknown"), QUERY_MS); }),
+      ]);
+      return { on: this.saved.on, access };
+    } finally { clearTimeout(timer); }
+  }
 
   async auto(on: boolean): Promise<ClipState> {
     if (this.saved.on !== on) {
       this.saved.on = on;
       this.save();
-      if (on) this.link.start(); else this.link.pause();
+      this.peerChanged(this.o.peer());
     }
     // 人刚点了开关，正坐在电脑前：系统要问就现在问。
     if (on) await this.link.probeNow().catch(() => undefined);
@@ -88,15 +113,15 @@ export class ClipAuto {
   }
   private size = (c: Given) => c.image?.size ?? Buffer.byteLength(c.text ?? "");
 
-  private async changed() {
+  private async changed(epoch: number, count: number) {
     const wanted = () => {
       const who = this.o.peer();
       // 手机浏览器写不了系统剪贴板，读出来也用不上。
-      return !this.closed && this.saved.on && who?.state === "front" && who.kind !== "web";
+      return epoch === this.epoch && !this.closed && this.saved.on && who?.state === "front" && who.kind !== "web";
     };
     if (!wanted()) return;
     const held = await this.link.read();
-    if (!wanted() || held.mine || "empty" in held || this.given?.count === held.count) return;
+    if (!wanted() || held.count !== count || held.mine || "empty" in held || this.given?.count === held.count) return;
     const clip = this.clip(held);
     if (!this.o.deliver(clip)) return;
     // 推过去就直接用上了，不会再选。
@@ -106,18 +131,35 @@ export class ClipAuto {
 
   /** 设备来问眼下这一份。 */
   async current(): Promise<Given> {
-    if (!this.saved.on || this.o.peer()?.state === "back") return { stamp: "" };
-    await this.link.ready;
-    const held = await this.link.read(), clip = this.clip(held);
-    if (this.given?.count !== held.count) this.given = { count: held.count, at: this.now };
-    return clip;
+    if (this.closed || !this.saved.on || this.o.peer()?.state !== "front") return { stamp: "" };
+    const epoch = this.epoch;
+    let expired = false;
+    let timer: NodeJS.Timeout | undefined;
+    const read = async () => {
+      await this.link.ready;
+      if (expired || epoch !== this.epoch) return { stamp: "" };
+      const held = await this.link.read();
+      if (expired || epoch !== this.epoch) return { stamp: "" };
+      const clip = this.clip(held);
+      if (this.given?.count !== held.count) this.given = { count: held.count, at: this.now };
+      return clip;
+    };
+    try {
+      return await Promise.race([read(), new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Refusal(t("剪贴板查询超时，请稍后再试"))), QUERY_MS);
+      })]);
+    } catch (e) {
+      throw e instanceof Refusal ? e : new Refusal(t("暂时读不到电脑的剪贴板，请稍后再试"));
+    } finally { expired = true; clearTimeout(timer); }
   }
 
   /** 设备刚复制的，写进来。 */
   async put(fresh: Fresh): Promise<{ stamp: string }> {
     if (!this.saved.on) throw new Refusal(t("电脑上关掉了剪贴板自动同步"));
     if ("text" in fresh && Buffer.byteLength(fresh.text) > TEXT_MAX) throw new Refusal(t("文字超过 128 KB，请放进中转站"));
+    const epoch = this.epoch;
     await this.link.ready;
+    if (epoch !== this.epoch || this.closed) throw new Refusal(t("没能放进电脑的剪贴板，请再试一次"));
     let count: number;
     try {
       count = await this.link.write(fresh, async held => {
@@ -132,5 +174,10 @@ export class ClipAuto {
     return { stamp: this.stamp(count) };
   }
 
-  async close() { this.closed = true; await this.link.close(); }
+  async close() {
+    if (active.get(this.o.home) === this) active.delete(this.o.home);
+    this.closed = true;
+    this.epoch++;
+    await this.link.close();
+  }
 }

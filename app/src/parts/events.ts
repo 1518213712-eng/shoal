@@ -14,7 +14,7 @@ import { askKey } from "../ask";
 import { editor, resizeEditor } from "./composer";
 import { submit } from "./send";
 import { editLast } from "./queue";
-import { markSearch } from "./chat";
+import { markSearch, earlier } from "./chat";
 import { wireDeck, openDeck } from "../deck";
 
 Object.assign(nav, {
@@ -83,6 +83,7 @@ document.addEventListener("click", (e) => {
   const a = t.closest<HTMLElement>("[data-act]");
   if (a) {
     if (a.dataset.act !== "side" && a.dataset.act !== "old" && a.dataset.act !== "jobs") closeSideDrawer();
+    if (a.dataset.act === "olderItems") return earlier();
     ACT[a.dataset.act!]?.(a.dataset.id ?? "", a);
   } else if (!t.closest("#side")) closeSideDrawer();
 });

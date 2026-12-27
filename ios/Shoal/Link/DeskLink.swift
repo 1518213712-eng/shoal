@@ -138,6 +138,8 @@ struct RecentCache {
     }
     private var generation = 0
     private var pageID = 0
+    @ObservationIgnored private var loadingThread: String?
+    @ObservationIgnored private var pagePushes = [DeskPush]()
     /** 人点了要去、还没取回来的那段。刚接上时别的回执也会要一遍正看着的，不能把这一次挤掉。 */
     private var wanted: String?
     private var openID = 0
@@ -273,9 +275,12 @@ struct RecentCache {
         let before = older ? recent.cursor : nil
         if older && (before == nil || wanted != nil || thread != recent.thread || !recent.more) { return }
         pageID += 1
+        loadingThread = thread
+        pagePushes = []
         if !older { wanted = thread }
         request(Methods.thread,.init(id:thread,before:before)) { [weak self,id = pageID] result in
             guard let self, id == pageID else { return }
+            defer { loadingThread = nil; pagePushes = [] }
             do {
                 let page = try result.get()
                 wanted = nil
@@ -285,13 +290,20 @@ struct RecentCache {
                     // 最新一页全是新种类，已读历史依然有效。
                 } else if restoring, recent.thread == thread, let first = page.boundary,
                           let i = recent.items.firstIndex(where: { $0.id == first }), i > 0 {
-                    recent.items.replaceSubrange(i..., with: page.items)
+                    // 断线期间旧消息可能被移到末尾，保留新页的位置和内容。
+                    let moved = Set(page.items.map(\.id))
+                    recent.items = recent.items.prefix(i).filter { !moved.contains($0.id) } + page.items
+                    if let boundary = recent.boundary, moved.contains(boundary) {
+                        recent.boundary = recent.items.first?.id
+                    }
                 } else {
                     recent.thread = thread
                     recent.items = page.items
                     recent.boundary = page.boundary
                     recent.more = page.more
                 }
+                // 回执可能是推送之前的快照。按原顺序重放，增量由 from 去重。
+                for push in pagePushes { recent.apply(push) }
                 if !older { revision += 1 }
                 lastError = nil; dirty(false)
             } catch {
@@ -321,6 +333,16 @@ struct RecentCache {
         switch p.t {
         case .away: away = p.undo == true ? nil : p.do
         default:
+            if let loadingThread {
+                if p.t == .talkGone, p.id == loadingThread {
+                    pageID += 1
+                    self.loadingThread = nil
+                    wanted = nil
+                    pagePushes = []
+                } else if p.thread == loadingThread, [.item, .itemGone, .add, .step].contains(p.t) {
+                    pagePushes.append(p)
+                }
+            }
             recent.apply(p)
             if p.t == .reset, let thread = p.thread, thread == recent.thread, wanted == nil || wanted == thread { page(thread) }
         }

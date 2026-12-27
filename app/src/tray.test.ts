@@ -11,11 +11,12 @@ vi.mock("./connect", () => ({ demoConnect: false, demoHas: () => false }));
 
 const row = (id: string, at: number, from: TrayRow["from"]): TrayRow => ({ id, at, from, kind: "file", name: id, size: 1 });
 const phone = { id: "p", name: "iPhone", kind: "phone" as const }, here = { id: "mac", name: "Mac", kind: "mac" as const };
+let visible: (entries: unknown[]) => void;
 let kept: Record<string, string>, focus: boolean, view: typeof import("./tray");
 beforeEach(async () => {
   vi.resetModules(); call.mockReset(); kept = {}; focus = true;
   vi.stubGlobal("localStorage", { getItem: (k: string) => kept[k] ?? null, setItem: (k: string, v: string) => { kept[k] = v; } });
-  vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("IntersectionObserver", class { constructor(fn: typeof visible) { visible = fn; } observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("window", { setInterval: () => 0 });
   vi.stubGlobal("document", { hasFocus: () => focus });
   view = await import("./tray");
@@ -65,4 +66,92 @@ it("没有外壳函数时，文件不给「存到…」，文字照样能存", a
   expect(menu("a")).toEqual(["打开", "在访达中显示", "拷贝", "删掉"]);
   view.trayPush({ t: "tray", item: { ...row("t", 60, phone), kind: "text", text: "一\n二" } });
   expect(menu("t")).toEqual(["拷贝", "存到…", "删掉"]);
+});
+
+it("列表在路上收到增删，迟到的旧列表不能让删掉的东西复活", async () => {
+  let finish!: (r: { items: TrayRow[] }) => void;
+  call.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const loading = view.loadTray();
+  view.trayPush({ t: "tray-gone", id: "a" });
+  view.trayPush({ t: "tray", item: row("b", 20, phone) });
+  view.trayPush({ t: "tray", item: row("c", 30, phone) });
+  finish({ items: [row("a", 10, phone)] });
+  await loading;
+  expect(view.trayNews()).toBe(2);
+});
+
+it("重复开中转站解绑旧页面，不留轮询", () => {
+  const first = page(), detach = vi.spyOn(first, "removeEventListener"), timer = vi.spyOn(window, "setInterval");
+  view.openTray(first);
+  view.openTray(page());
+  expect(detach).toHaveBeenCalledTimes(2);
+  expect(timer).not.toHaveBeenCalled();
+  view.closeTray();
+});
+
+it("2 确认时锁定清单", async () => {
+  const h = page(), on = vi.spyOn(h, "addEventListener");
+  view.openTray(h);
+  await view.loadTray();
+  const { confirmDanger } = await import("./confirm");
+  let yes!: (v: boolean) => void;
+  vi.mocked(confirmDanger).mockImplementationOnce(() => new Promise(resolve => { yes = resolve; }));
+  const click = on.mock.calls.find(([k]) => k === "click")![1] as EventListener;
+  click({ target: { closest: () => ({ dataset: { tray: "clear" } }) } } as unknown as Event);
+  view.trayPush({ t: "tray", item: row("d", 40, phone) });
+  yes(true);
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("tray.clear", { ids: ["c", "b", "a"] }));
+});
+
+it("3 重叠刷新失败仍合并增删改名和清空", async () => {
+  let finish!: (v: { items: TrayRow[] }) => void;
+  call.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockRejectedValueOnce(new Error());
+  const first = view.loadTray();
+  view.trayPush({ t: "tray", item: row("d", 40, phone) });
+  await view.loadTray();
+  for (const id of ["a", "b", "d"]) view.trayPush({ t: "tray-gone", id });
+  view.trayPush({ t: "tray", item: row("e", 50, phone) });
+  view.trayPush({ t: "tray", item: { ...row("e", 50, phone), name: "renamed" } });
+  finish({ items: ["a", "b", "c"].map(id => row(id, 10, phone)) });
+  await first;
+  expect(view.trayNews()).toBe(2);
+  const { confirmDanger } = await import("./confirm");
+  view.trayMenu({ dataset: { id: "e" } } as unknown as HTMLElement).at(-1)!.do!();
+  expect(confirmDanger).toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringContaining("renamed") }));
+});
+
+it("3 新列表先回不复活旧件", async () => {
+  let finish!: (v: { items: TrayRow[] }) => void;
+  call.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const first = view.loadTray();
+  await view.loadTray();
+  for (const id of ["a", "b", "c"]) view.trayPush({ t: "tray-gone", id });
+  view.trayPush({ t: "tray", item: row("d", 40, phone) });
+  finish({ items: [row("a", 10, phone), row("b", 20, phone)] });
+  await first;
+  expect(view.trayNews()).toBe(1);
+});
+
+it("4 缩略图随删除刷新和关页释放", async () => {
+  const pic = { ...row("pic", 50, phone), kind: "image" as const };
+  const show = () => visible([{ isIntersecting: true, target: { dataset: { pic: pic.id } } }]);
+  const count = () => call.mock.calls.filter(([k]) => k === "tray.thumb").length;
+  view.openTray(page());
+  await view.loadTray();
+  for (const action of ["drop", "reload", "close"]) {
+    view.trayPush({ t: "tray", item: pic });
+    const n = count();
+    show(); show();
+    expect(count()).toBe(n + 1);
+    if (action === "drop") view.trayPush({ t: "tray-gone", id: pic.id });
+    if (action === "reload") await view.loadTray();
+    if (action === "close") {
+      view.closeTray();
+      show();
+      expect(count()).toBe(n + 1);
+      view.openTray(page());
+      show();
+      expect(count()).toBe(n + 2);
+    }
+  }
 });

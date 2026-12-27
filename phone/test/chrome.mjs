@@ -1,5 +1,5 @@
 // 真开一个 Chrome 来试手机页：run.mjs、feel.mjs、memory.mjs 共用。
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { WebSocket } from "ws";
 
 const CHROME_BIN = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
@@ -88,6 +88,13 @@ export class CdpClient {
   }
 }
 
+/** 这个 Chrome 带起来的更新程序和崩溃收集。更新程序底下还会再带一个。 */
+function strays(parent) {
+  const find = (...args) => { try { return execFileSync("pgrep", args, { encoding: "utf8" }).split("\n").filter(Boolean).map(Number); } catch { return []; } };
+  const own = find("-f", "-P", String(parent), "GoogleUpdater|chrome_crashpad_handler");
+  return [...own, ...own.flatMap((pid) => find("-P", String(pid)))];
+}
+
 export async function launchChrome(userDataDir, flags = []) {
   const proc = spawn(
     CHROME_BIN,
@@ -112,9 +119,23 @@ export async function launchChrome(userDataDir, flags = []) {
     { stdio: ["ignore", "pipe", "pipe"] },
   );
 
+  // 测试端可能在启动途中就超时退出，此时调用方还拿不到进程句柄。
+  const stop = () => proc.kill("SIGKILL");
+  process.once("exit", stop);
+  proc.once("close", () => process.off("exit", stop));
+  // Chrome 会叫起谷歌的更新程序，它占着输出不放，这边跑完了也退不出来。
+  proc.once("exit", () => { proc.stdout.destroy(); proc.stderr.destroy(); });
+  // Chrome 退了以后，更新程序和崩溃收集会一直留在后台，跑一次攒几个。趁它还在，先记下是哪几个，一起关掉。
+  const kill = proc.kill.bind(proc);
+  proc.kill = (signal) => {
+    const rest = strays(proc.pid), sent = kill(signal);
+    for (const pid of rest) try { process.kill(pid, "SIGKILL"); } catch { /* 已经退了 */ }
+    return sent;
+  };
   const wsUrl = await new Promise((resolve, reject) => {
     let buf = "";
-    const timer = setTimeout(() => reject(new Error("Chrome 启动超时")), 15000);
+    // 不收掉的话它会一直留在后台
+    const timer = setTimeout(() => { proc.kill(); reject(new Error("Chrome 启动超时")); }, 45000);
     const onData = (chunk) => {
       buf += chunk.toString();
       const m = buf.match(/DevTools listening on (ws:\/\/[^\s]+)/);

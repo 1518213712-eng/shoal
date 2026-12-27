@@ -2,15 +2,16 @@
 import type { Item, Lead, Note, Step, Verb } from "../../product/contract";
 import { lang, t } from "../../product/i18n";
 import { latin } from "../../product/prose";
-import { ai, cutOf, holdText, resetTime, effortsOf, kb, leadAt, moment, nameOfModel, sessions, span, tick, tidy, whoName, whyText, type Session, type Sub, type Talk } from "./data";
+import { ai, cutOf, holdText, resetTime, effortsOf, jobsBefore, kb, leadAt, moment, nameOfModel, sessions, span, tick, tidy, whoName, whyText, type Session, type Sub, type Talk } from "./data";
 import { fileLink, filesOf, sentFilesHtml } from "./files";
+import { cutBox, cutMid, pausePiece } from "./cut";
 import { cleanTerminalText, inline, md } from "./md";
 import { esc, ic, pieceLogo as logo, pair, spin, type Piece } from "./bits";
 import { person } from "./person";
 import { EFFORT, project, runs, S, stepParts } from "./state";
 import { callName } from "./trace";
 import { colorOf } from "./water";
-import { loadFailed, need } from "./live";
+import { loadFailed, loadingOlder, loadSlow, need, partial } from "./live";
 
 /** 自己发的长话只露开头，别把别人的回复挤出去。 */
 const mine = (id: string, text: string) => {
@@ -23,8 +24,9 @@ export const sesName = (s: Session) => `${callName(s.who)}${s.many ? ` ${s.ses}`
 export const runOf = (u: Sub) => runs().find((r) => r.sub === u.id);
 export const subWait = (u: Sub) => u.state === "wait" || runOf(u)?.status === "wait";
 export const isExt = (k: Talk, u: Sub) => !!u.job.ext || !!k.raw.ses.find((x) => x.id === u.sid)?.ext;
-const loading = (id:string) => dim("load", loadFailed(id)
-  ? `${t("对话暂时无法加载")} <button type="button" class="btn" data-act="retryThread" data-id="${esc(id)}">${t("重新加载对话")}</button>` : t("正在加载对话"));
+/** 手里什么都没有。一闪就到的不说，免得每次打开都闪一行字。 */
+const loading = (id:string): Piece[] => !loadFailed(id) && !loadSlow(id) ? [] : [dim("load", loadFailed(id)
+  ? `${t("对话暂时无法加载")} <button type="button" class="btn" data-act="retryThread" data-id="${esc(id)}">${t("重新加载对话")}</button>` : t("正在加载对话"))];
 const dim = (k: string, h: string): Piece => ({ k, h: `<p class="dim">${h}</p>` });
 const files = sentFilesHtml;
 const mi = (k: Talk, at: number, kind: "say" | "ask" | "cut", who?: string) => { const n = k.marks.findIndex((m) => m.kind === kind && Math.abs(m.ms - at) < 1500 && (!who || m.text === who)); return n < 0 ? "" : ` data-m="${n}"`; };
@@ -146,8 +148,8 @@ function speech(i: Extract<Item, { t: "say" }>, live: boolean): string {
   if (prev && prev.text === source && prev.lang === lang() && prev.streaming === streaming) return prev.html;
   const base = md(source), extra = prev && streaming ? source.length - prev.text.length : 0;
   const lat = latin(source) ? " lat" : "", html = streaming ? `<div class="say streaming${lat}">${tailIn(base,extra)}</div>` : `<div class="say${lat}">${base}</div>`;
-  if (streaming || html.length <= 16000) streamCache.set(i, {text:source, html, lang:lang(), streaming});
-  else streamCache.delete(i);
+  // 越长的越不能省：旁边每来几个字就重画一次，长回复每次从头解析最费
+  streamCache.set(i, {text:source, html, lang:lang(), streaming});
   return html;
 }
 
@@ -183,11 +185,6 @@ function notePiece(id: string, n: Note, sub = false, was?: Lead): Piece {
   return dim(id, `${ic(icon)}${esc(note(n, was))}`);
 }
 
-const cutMid = (k: string, m = ""): Piece => ({ k, h: `<p class="cut-mid"${m}>${ic("close")}<span>${t("已中断")}</span></p>` });
-const cutBox = (k: string, why: string, at: number, text: string, open: boolean, m = ""): Piece => {
-  const detail = cleanTerminalText(text);
-  return { k, h: `<div class="cut${open ? " open" : ""}"${m}><p><i class="brk"></i><b>${why}</b><time>${moment(at)}</time></p>${detail || open ? `<div>${detail ? `<span>${esc(detail)}</span>` : "<span></span>"}${open ? `<button type="button" class="btn" data-act="resume">${t("从此处继续")}</button>` : ""}</div>` : ""}</div>` };
-};
 const ended = (i: Extract<Item, { t: "end" }>) => [t("耗时 {t}", { t: span(i.ms) }), i.jobs ? t("派发 {n} 项任务", { n: i.jobs }) : "", i.files ? t("修改 {n} 个文件", { n: i.files }) : ""].filter(Boolean).join(t("，"));
 
 /** 额度用完停着的：等到几点，和改主意的按钮。 */
@@ -243,9 +240,12 @@ function team(k: Talk, ids: string[]): string {
 const got = (out: Piece[], i: Extract<Item, { t: "say" }>, live: boolean, eager: boolean) => { const h = live && i.live ? "" : filesOf(i,eager); if (h) out.push({ k: `${i.id}f`, h }); };
 
 /** 主对话。 */
-function historyStart(l: Item[], limit: number, out: Piece[]) {
-  const start = Math.max(0, l.length - limit);
-  if (start) out.push({k:"older", h:'<button type="button" class="btn earlier" data-act="olderItems">' + t("加载更早的消息") + ' · ' + start + '</button>'});
+function historyStart(id: string, l: Item[], limit: number, out: Piece[]) {
+  const start = Math.max(0, l.length - limit), more = partial(id);
+  // 只取了末尾时不知道前面还有几条，不写数
+  if (start || more) out.push({k:"older", h: more && loadingOlder(id)
+    ? `<button type="button" class="btn earlier" disabled>${t("正在加载更早的消息")}</button>`
+    : `<button type="button" class="btn earlier" data-act="olderItems">${t("加载更早的消息")}${more ? "" : ` · ${start}`}</button>`});
   return start;
 }
 /** 只有一轮的最后一段正文提供整段操作，工具步骤和思考不带进引用。 */
@@ -256,11 +256,11 @@ function receipt(k:Talk, part:Extract<Item,{t:"say"}>, end?:Extract<Item,{t:"end
   return {k:part.id+"-receipt",h:`<div class="receipt"><span class="origin" title="${esc(nameOfModel(lead.who,lead.model))}">${logo(lead.who,14)}${esc(label)}</span><time>${moment(part.at)}</time>${stats ? `<span class="result-stats">${esc(stats)}</span>` : ""}
     <span class="actions"><button type="button" data-act="copyReply" data-id="${esc(part.id)}" title="${copy}" aria-label="${copy}"><svg viewBox="0 0 16 16" class="ic" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10 3.5V3Q10 2 9 2H3Q2 2 2 3v6q0 1 1 1h.5"/></svg></button><button type="button" data-act="quoteReply" data-id="${esc(part.id)}" title="${quote}" aria-label="${quote}"><svg viewBox="0 0 16 16" class="ic" aria-hidden="true"><path d="M5.7 5 2.4 8l3.3 3M2.5 8h7.3c2 0 3-1.2 3-3V3.4"/></svg></button></span></div>`};
 }
-export function talkPieces(k: Talk, limit = 120): Piece[] {
-  const l = need(k.id); if (!l) return [loading(k.id)];
+export function talkPieces(k: Talk, limit = 120, end = Infinity): Piece[] {
+  const l = need(k.id); if (!l) return loading(k.id);
   const live = k.state !== "done", out: Piece[] = [], last = cutOf(k);
   const from = k.raw.rounds.at(-1)?.from ?? k.at, active = k.state === "work" ? activeGroup(l, from) : undefined;
-  for (let idx = historyStart(l, limit, out); idx < l.length; idx++) {
+  for (let idx = historyStart(k.id, l, limit, out); idx < l.length && idx < end; idx++) {
     const i = l[idx]!;
     switch (i.t) {
       case "me": if (i.wait) break; if (i.mid) out.push({ k: `${i.id}m`, h: `<small class="midx">${t("执行中插入")}</small>` }); out.push({ k: i.id, h: `<div class="me"${mi(k, i.at, "say")}>${i.files?.length ? files(i.files) : ""}${mine(i.id, i.text)}</div>` }); break;
@@ -298,6 +298,9 @@ export function talkPieces(k: Talk, limit = 120): Piece[] {
       case "memo": { const on = project().memo.some((x) => x.id === i.kept); out.push({ k: i.id, h: `<p class="dim memo-in">${ic("book")}<span>${on ? `${t("已记入共同记忆：")}${esc(i.text)}` : t("未记入共同记忆")}</span>${on ? `<button type="button" data-act="unkeep" data-id="${i.kept}">${t("撤销记录")}</button>` : ""}</p>` }); }
     }
   }
+  if (end < l.length) return out;
+  const paused = pausePiece(k);
+  if (paused) return [...out, paused];
   if (k.state === "work" && !k.raw.quotaWait) {
     const me = runs().find((r) => r.id === k.boss && !r.sub);
     const all = k.subs.filter((u) => u.state === "work"), busyJobs = all.filter((u) => !u.job.hold);
@@ -309,21 +312,21 @@ export function talkPieces(k: Talk, limit = 120): Piece[] {
 }
 
 /** 总控和一个子 agent 的对话窗口：同一个对话里接过的活依次排下来，满了就指向新开的那个。 */
-export function subPieces(k: Talk, u: Sub, limit = 120): Piece[] {
+export function subPieces(k: Talk, u: Sub, limit = 120, end = Infinity): Piece[] {
   const all = sessions(k), s = all.find((x) => x.sid === u.sid)!, next = all.find((x) => x.who === s.who && x.ses === s.ses + 1), prev = all.find((x) => x.who === s.who && x.ses === s.ses - 1), l = need(s.sid);
   const ext = isExt(k, u);
   const out: Piece[] = [{ k: "room", h: `<div class="room" style="--who:${colorOf(s.who)}">${logo(s.who, 28)}<span><b>${esc(sesName(s))}</b><small>${esc(t("{model}，由 {boss} 调度", { model: nameOfModel(u.job.who, u.model), boss: ai(k.boss).name }))}</small></span><p><small>${t("上下文 {n}%", { n: s.ctx })}</small><i class="gauge" style="--p:${s.ctx}%"></i></p></div>` }];
   if (ext) out.push({ k: "ext-note", h: `<p class="dim ext-note">${t("在别处派的活，从对话记录里读到，只能看")}</p>` });
-  if (!l) return [...out, loading(s.sid)];
+  if (!l) return [...out, ...loading(s.sid)];
   const headLen = out.length;
   if (prev?.full) out.push({ k: "from", h: `<p class="turn"><span>${t("上一段上下文已达 {n}%，此段承接其结论新开", { n: prev.ctx })}</span></p>` });
   // 这条线里总控说的每一句是一件活，按先后对上
   const last = s.jobs.at(-1)!, r = runOf(last), active = last.state === "work" ? activeGroup(l, last.job.from) : undefined;
-  const start = historyStart(l, limit, out);
-  let n = -1, job: Sub | undefined;
+  const start = historyStart(s.sid, l, limit, out);
+  let n = partial(s.sid) ? jobsBefore(s.jobs, l) - 1 : -1, job: Sub | undefined;
   for (let i=0; i<start; i++) { const it=l[i]!; if (it.t==="say" && it.by) n++; }
   if (n>=0) job = s.jobs[Math.min(n, s.jobs.length-1)];
-  for (let idx = start; idx < l.length; idx++) {
+  for (let idx = start; idx < l.length && idx < end; idx++) {
     const i = l[idx]!;
     if (i.t === "say" && i.by) {
       const first = n < 0; job = s.jobs[Math.min(++n, s.jobs.length - 1)];
@@ -348,6 +351,7 @@ export function subPieces(k: Talk, u: Sub, limit = 120): Piece[] {
     }
     else if (i.t === "end") out.push({ k: i.id, h: `<p class="end">${t("交回给 {boss}", { boss: esc(ai(k.boss).name) })}${t("，")}${ended(i)}</p>` });
   }
+  if (end < l.length) return out;
   if (last.job.files.length && last.state === "done") out.push({ k: "files", h: `<p class="dim flist">${ic("file")}<span>${last.job.files.map((f) => fileLink(f, tidy(f, project().raw?.path ?? ""))).join(t("、"))}</span></p>` });
   if (last.job.hold) out.push({ k: "hold", h: `<p class="jm-hold own"><span>${esc(holdText(last.job.hold.until))}</span>${last.state === "work" ? moveBtn(k, last) : ""}</p>` });
   else if (last.state === "work") out.push(running(s.who, last.job.from, r?.called ? t("任务派发中") : r?.status === "think" ? "" : r?.now, active));

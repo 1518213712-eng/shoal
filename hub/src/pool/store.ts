@@ -1,4 +1,5 @@
-// 所有数据都在 ~/.sharkpool 里，一段对话一个文件、一条线一个文件。改了先记着，攒半秒写一次，长对话说话时攒得更久；写是「先写临时文件再换名」，断电也不会剩半截。
+// 所有数据都在 ~/.sharkpool 里，一段对话一个文件，一条线一份底稿加一份续写（segments.ts）。改了先记着，攒半秒写一次；整份写是「先写临时文件再换名」，断电也不会剩半截。
+import { t } from "../../../product/i18n";
 import type { Cursor } from "../outside/history";
 import fs from "node:fs";
 import path from "node:path";
@@ -15,10 +16,12 @@ import {
   type Settings,
   type Step,
   type Talk,
+  type ThreadPage,
   type Tokens,
   type Trust,
 } from "../../../product/contract";
 import { plus, none } from "../engine/types";
+import { backward, Edits, extendLog, load, rewrite, syncFile, verify, WHOLE, type Row } from "./segments";
 
 /** 各家自己那边的会话。told：已经告诉过它的分工表、技能和共同记忆，变了才再说一遍。 */
 export interface Native {
@@ -113,12 +116,30 @@ const read = <T>(file: string): T | undefined => {
     return undefined;
   }
 };
-/** 每次都是整份重写，长对话有好几 MB，说话时每半秒写一遍，一小时就是几十 GB。压到每秒 1 MB 左右；最多攒 10 秒，崩溃时丢的也就是这一段。 */
-const gap = (size: number) => Math.min(10_000, size / 1000);
-const write = (file: string, v: unknown) => {
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(v), { mode: 0o600 });
+/** 一段对话的状态每次整份重写。派过很多活的有上百 KB，派活时动静又多，压到每秒 200 KB 左右。 */
+const gap = (size: number) => Math.min(10_000, size / 200);
+const write = (file: string, v: unknown, durable = false) => {
+  const tmp = `${file}.${process.pid}.tmp`,
+    raw = Buffer.from(JSON.stringify(v));
+  fs.writeFileSync(tmp, raw, { mode: 0o600 });
+  verify(tmp, raw.length, durable);
   fs.renameSync(tmp, file);
+  return raw.length;
+};
+/** 人看得见的那些变化：做到哪一步、谁停下来了、换了什么。变了要马上说、马上存；剩下的（用量、航迹）可以攒一攒。 */
+export const pulse = (k: Talk) =>
+  JSON.stringify([
+    k.state, k.title, k.gone, k.seen, k.end, k.model, k.effort, k.fast, k.ultracode, k.perm, k.native, k.away, k.pause, k.quotaWait, k.lanes,
+    k.marks.length, k.marks.at(-1), k.rounds.length, k.rounds.at(-1), k.leads?.length, k.ses.length,
+    k.jobs.map((j) => [j.id, j.state, j.cut, j.hold, j.blocked, j.worker, j.who]),
+  ]);
+const PAGE = 120,
+  BYTES = 300_000,
+  WIDE = 1_000_000;
+const weigh = (it: Item): number => {
+  if (it.t === "say" || it.t === "me") return 80 + Buffer.byteLength(it.text);
+  if (it.t === "steps") return it.list.reduce((n, s) => n + 100 + Buffer.byteLength(s.what) + Buffer.byteLength(s.out ?? ""), 60);
+  return 200;
 };
 
 export class Store {
@@ -129,8 +150,19 @@ export class Store {
   private expiry?: NodeJS.Timeout;
   private readonly costs = new Map<string, number>();
   /** 等着写的，和最晚什么时候写。 */
-  private readonly dirty = new Map<string, { v: () => unknown; due: number }>();
-  private readonly wrote = new Map<string, number>();
+  private readonly dirty = new Map<string, { save: (durable: boolean) => void; due: number }>();
+  private readonly wrote = new Map<string, { at: number; size: number; pulse: string }>();
+  /** 每条线上次写完以后改了什么、续写里作废了多少。 */
+  private readonly edits = new Map<string, Edits>();
+  // 半秒刷盘可能先于提交；提交仍要同步这些已经从 dirty 移除的文件。
+  private readonly unsynced = new Set<string>();
+  private readonly deferred = new Map<string, (() => void)[]>();
+  private readonly resetAfterSave = new Set<string>();
+  private readonly waste = new Map<string, number>();
+  /** 每条线改过几次。从盘上读一页是异步的，读完发现中途改过就重读。 */
+  private readonly turns = new Map<string, number>();
+  /** 正往前翻的几条线读到了哪儿，接着翻不用从末尾重来。 */
+  private readonly readers = new Map<string, { turn: number; page: Row[]; pending: Row[]; rows: AsyncGenerator<Row>; next?: Row }>();
   private timer?: NodeJS.Timeout;
   private alarm = 0;
   /** 删掉的。还在路上的写入到了也不算，免得又写回去。 */
@@ -184,7 +216,11 @@ export class Store {
     for (const f of fs.readdirSync(folder)) {
       if (!f.endsWith(".json")) continue;
       const s = read<Saved>(path.join(folder, f));
-      if (!s?.talk?.id || !projectIds.has(s.talk.project)) continue;
+      if (!s?.talk?.id) continue;
+      if (!projectIds.has(s.talk.project)) {
+        this.log("对话缺少对应项目，已保留状态和正文文件");
+        continue;
+      }
       // 删掉的留七天，反悔还来得及
       if (s.talk.gone === "deleted" && Date.now() - s.talk.touched > 7 * DAY) {
         this.erase(s.talk);
@@ -194,9 +230,16 @@ export class Store {
       this.talks.set(s.talk.id, s);
     }
   }
+  private logOf = (id: string) => path.join(this.dir, "threads", `${id}.log`);
+  private turn(id: string) {
+    this.turns.set(id, (this.turns.get(id) ?? 0) + 1);
+    this.readers.delete(id);
+  }
   private file = (kind: "talks" | "threads", id: string) => path.join(this.dir, kind, `${id}.json`);
   private erase(t: Talk) {
     for (const id of [t.id, ...t.ses.map((s) => s.id)]) {
+      this.unsynced.delete(this.file("threads", id));
+      this.unsynced.delete(this.logOf(id));
       this.forget(id);
     }
     for (const f of [this.file("talks", t.id), this.file("threads", t.id), ...t.ses.map((s) => this.file("threads", s.id))]) {
@@ -204,6 +247,10 @@ export class Store {
       this.dirty.delete(f);
       this.wrote.delete(f);
       fs.rmSync(f, { force: true });
+    }
+    for (const id of [t.id, ...t.ses.map((s) => s.id)]) {
+      this.turn(id);
+      fs.rmSync(this.logOf(id), { force: true });
     }
   }
   /** 存一次，之后的改动都不要了。 */
@@ -213,9 +260,9 @@ export class Store {
     clearTimeout(this.timer);
     clearTimeout(this.expiry);
   }
-  private later(file: string, v: () => unknown, from = 0) {
+  private later(file: string, save: (durable: boolean) => void, from = 0) {
     if (this.frozen || this.gone.has(file)) return;
-    this.dirty.set(file, { v, due: Math.min(Math.max(Date.now() + 500, from), this.dirty.get(file)?.due ?? Infinity) });
+    this.dirty.set(file, { save, due: Math.min(Math.max(Date.now() + 500, from), this.dirty.get(file)?.due ?? Infinity) });
     this.arm();
   }
   private arm() {
@@ -226,21 +273,58 @@ export class Store {
     this.alarm = due;
     this.timer = due < Infinity ? setTimeout(() => this.flush(false), Math.max(0, due - Date.now())) : undefined;
   }
-  private put(file: string, v: () => unknown) {
-    write(file, v());
+  private saveJson(file: string, v: unknown, durable: boolean, pulse = "") {
+    const size = write(file, v, durable);
     this.dirty.delete(file);
-    this.wrote.set(file, Date.now());
-    if (path.basename(path.dirname(file)) === "threads") this.costs.set(path.basename(file, ".json"), fs.statSync(file).size);
+    this.wrote.set(file, { at: Date.now(), size, pulse });
+  }
+  private saveThread(id: string, durable: boolean) {
+    if (this.deferred.has(id)) this.requireThread(id);
+    const base = this.file("threads", id),
+      log = this.logOf(id),
+      items = this.threads.get(id)!,
+      edits = this.edits.get(id),
+      size = this.costs.get(id) ?? 0,
+      waste = this.waste.get(id) ?? 0;
+    // 作废的攒多了才合并，平时只写变了的
+    const merge = waste > 1 << 20 && waste > (size - waste) / 2;
+    let retired = true;
+    if (edits && !edits.full && !merge && size > WHOLE) {
+      const l = edits.lines(items);
+      if (l.text) {
+        if (durable && this.unsynced.has(base)) {
+          syncFile(base);
+          this.unsynced.delete(base);
+        }
+        this.costs.set(id, size + extendLog(base, log, l.text, durable));
+        if (durable) this.unsynced.delete(log);
+        else this.unsynced.add(log);
+      }
+      this.waste.set(id, waste + l.waste);
+    } else {
+      const result = rewrite(base, log, items, durable);
+      this.unsynced.delete(log);
+      if (durable) this.unsynced.delete(base);
+      else this.unsynced.add(base);
+      retired = result.retired;
+      this.costs.set(id, result.size);
+      this.waste.delete(id);
+    }
+    this.edits.delete(id);
+    if (!retired) this.changes(id).full = true;
+    this.dirty.delete(base);
+    this.turn(id);
+    if (this.resetAfterSave.delete(id)) this.push({ t: "thread-reset", thread: id });
   }
   /** 需要先让界面看见的输入用同步写，避免确认后进程崩溃丢掉记录。 */
-  private now(file: string, v: () => unknown) {
+  private now(file: string, save: (durable: boolean) => void) {
     if (this.frozen || this.gone.has(file)) return;
     try {
-      this.put(file, v);
+      save(true);
     } catch (e) {
       // 磁盘满之类的不能让后台跟着倒：留在待写里，隔一会儿再试
-      this.log(`写不进 ${path.basename(file)}：${(e as Error).message}`);
-      this.later(file, v);
+      this.log(`写不进 ${path.basename(file)}：${(e as NodeJS.ErrnoException).code ?? "IO"}`);
+      this.later(file, save);
     }
   }
   /** all：不管到没到时候，全写下去。 */
@@ -253,7 +337,7 @@ export class Store {
       // 即使退出时强制写盘，正文写失败也不能把同步游标存到它前面。
       if (!body(f)) {
         const id = path.basename(f, ".json");
-        const text = this.talks.get(id)?.back.cursor && this.dirty.get(this.file("threads", id));
+        const text = this.talks.has(id) && this.dirty.get(this.file("threads", id));
         if (text) {
           d.due = Math.max(d.due, text.due);
           continue;
@@ -261,23 +345,32 @@ export class Store {
       }
       if (!all && d.due > now) continue;
       try {
-        this.put(f, d.v);
+        d.save(false);
       } catch (e) {
         d.due = now + 3000;
-        this.log(`写不进 ${path.basename(f)}：${(e as Error).message}`);
+        this.log(`写不进 ${path.basename(f)}：${(e as NodeJS.ErrnoException).code ?? "IO"}`);
       }
     }
     this.trim();
     this.arm();
   }
   saveBase() {
-    this.later(path.join(this.dir, "state.json"), () => this.base);
+    const file = path.join(this.dir, "state.json");
+    this.later(file, (durable) => this.saveJson(file, this.base, durable));
   }
 
   project = (id: string) => this.base.projects.find((p) => p.id === id);
-  saveProject(p: Project) {
-    this.saveBase();
+  saveProject(p: Project, durable = false) {
+    if (durable) {
+      if (this.frozen) return false;
+      try {
+        this.saveJson(path.join(this.dir, "state.json"), this.base, true);
+      } catch {
+        return false;
+      }
+    } else this.saveBase();
     this.push({ t: "project", project: p });
+    return true;
   }
   dropProject(id: string) {
     this.base.projects = this.base.projects.filter((p) => p.id !== id);
@@ -299,49 +392,233 @@ export class Store {
     this.erase(s.talk);
     this.push({ t: "talk-gone", id });
   }
+  // 排队、交回、没做完的活丢了要重做，不能跟着用量一起攒
+  private pulse = ({ talk, back }: Saved) =>
+    pulse(talk) + JSON.stringify([back.queue, back.inbox, back.reply, back.open, back.turning, back.manual, back.sent, Object.keys(back.held ?? {})]);
   saveTalk(s: Saved, quiet = false, durable = false) {
     if (this.gone.has(this.file("talks", s.talk.id))) return;
     this.talks.set(s.talk.id, s);
     const file = this.file("talks", s.talk.id);
     const thread = this.file("threads", s.talk.id);
-    const pending = durable && s.back.cursor && this.dirty.get(thread);
-    if (pending) this.now(thread, pending.v);
-    if (durable && !(pending && this.dirty.has(thread))) this.now(file, () => s);
-    else this.later(file, () => s);
+    const pending = durable && (!s.back.manual || s.back.cursor) && this.dirty.get(thread);
+    if (pending) this.now(thread, pending.save);
+    const save = (hard: boolean) => this.saveJson(file, s, hard, this.pulse(s));
+    if (durable && !(pending && this.dirty.has(thread))) this.now(file, save);
+    else {
+      const last = this.wrote.get(file);
+      this.later(file, save, last && last.pulse === this.pulse(s) ? last.at + gap(last.size) : 0);
+    }
     if (!quiet) this.push({ t: "talk", talk: s.talk });
+  }
+
+  /**
+   * 先正文（这段对话的，和另外给的几条线的）、再项目表、最后才是这段对话的状态，都同步写下去。
+   * 有一样没写进去就返回 false，后面的也不写：状态不能跑到正文前面，调用的人据此决定能不能往下走。
+   */
+  commit(s: Saved, ...threads: string[]): boolean {
+    if (this.frozen || this.gone.has(this.file("talks", s.talk.id))) return false;
+    for (const id of new Set([s.talk.id, ...threads])) {
+      const f = this.file("threads", id);
+      if (this.gone.has(f)) return false;
+      if (this.deferred.has(id)) {
+        this.thread(id);
+        if (this.deferred.has(id)) return false;
+      }
+      const d = this.dirty.get(f);
+      if (d) this.now(f, d.save);
+      if (this.dirty.has(f)) return false;
+      for (const file of [f, this.logOf(id)]) {
+        if (!this.unsynced.has(file)) continue;
+        try {
+          syncFile(file);
+          this.unsynced.delete(file);
+        } catch {
+          return false;
+        }
+      }
+    }
+    const state = path.join(this.dir, "state.json");
+    this.now(state, hard => this.saveJson(state, this.base, hard));
+    if (this.dirty.has(state)) return false;
+    this.saveTalk(s, true, true);
+    return !this.dirty.has(this.file("talks", s.talk.id));
   }
 
   cachedThread(id: string) {
     return this.threads.get(id);
   }
-  /** 搜索逐条读，不挤占浏览缓存。等待磁盘时可能刚好发生编辑或删除。 */
+  /** 搜索逐条读，不挤占浏览缓存，也不改动坏文件。等待磁盘时可能刚好发生编辑或删除。 */
   async peek(id: string): Promise<Item[] | undefined> {
+    if (this.deferred.has(id)) return this.requireThread(id);
     const live = this.threads.get(id);
     if (live) return live;
     const file = this.file("threads", id);
     if (this.gone.has(file)) return;
+    const turn = this.turns.get(id),
+      out: Item[] = [];
     try {
-      const raw = await fs.promises.readFile(file, "utf8");
+      for await (const { row } of backward(file, this.logOf(id))) out.push(row);
+    } catch (e) {
       if (this.gone.has(file)) return;
-      return this.threads.get(id) ?? (JSON.parse(raw) as Item[]);
-    } catch {
-      // 搜索不改动坏文件，等打开时再处理。
-      return this.threads.get(id);
+      if ((e as NodeJS.ErrnoException).code && this.turns.get(id) === turn) throw this.unavailable();
+      if (this.turns.get(id) === turn && !this.threads.has(id)) {
+        const { items } = this.readBody(id, true);
+        return items.length ? items : undefined;
+      }
     }
+    if (this.gone.has(file)) return;
+    if (this.turns.get(id) !== turn) return this.threads.get(id) ?? this.readBody(id, true).items;
+    return this.threads.get(id) ?? out.reverse();
   }
 
+  private unavailable() {
+    return new Error(t("暂时读不到对话，请重试"));
+  }
+  private readBody(id: string, look = false) {
+    try {
+      return load(this.file("threads", id), this.logOf(id), look);
+    } catch {
+      throw this.unavailable();
+    }
+  }
+  private requireThread(id: string) {
+    const items = this.thread(id);
+    if (this.deferred.has(id)) throw this.unavailable();
+    return items;
+  }
+  /** 读不全时只排动作。导入也要等原文齐了再判断是增量还是重建。 */
+  defer(id: string, retry: () => void) {
+    const queue = this.deferred.get(id);
+    if (!queue) return false;
+    queue.push(retry);
+    this.resetAfterSave.add(id);
+    this.keep(id);
+    return true;
+  }
   thread(id: string): Item[] {
     let v = this.threads.get(id);
     const cold = !v;
     if (!v) {
       const file = this.file("threads", id);
       if (this.gone.has(file)) return [];
-      v = read<Item[]>(file) ?? [];
-      this.costs.set(id, fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0);
+      let got;
+      try {
+        got = this.readBody(id);
+      } catch {
+        if (!this.deferred.has(id)) {
+          this.deferred.set(id, []);
+          this.log("暂时读不到对话，等待重试");
+        }
+        // 同步调用方还包括引擎回调。空数组只供本次调用，不进入缓存、分页或写盘。
+        return [];
+      }
+      v = got.items;
+      this.costs.set(id, got.size);
+      this.waste.set(id, got.waste);
+      if (got.retired) this.changes(id).full = true;
+      if (got.full) {
+        this.threads.set(id, v);
+        this.changes(id).full = true;
+        this.keep(id);
+      }
     }
     this.touch(id, v);
+    const queue = this.deferred.get(id);
+    if (queue) {
+      this.deferred.delete(id);
+      for (const apply of queue) apply();
+      v = this.threads.get(id)!;
+    }
     if (cold) this.trim(id);
     return v;
+  }
+
+  /**
+   * 末尾一页；给了 before 就是它前面的一页。不在内存里时从文件末尾往前读，不解析更早的，也不进浏览缓存。
+   * want：不管在不在这一页里都要的几条，另放在 wait 里。
+   */
+  async tail(id: string, o: { before?: string; limit?: number; want?: string[] } = {}): Promise<ThreadPage> {
+    if (this.deferred.has(id)) this.requireThread(id);
+    const limit = Math.min(1000, Math.max(1, Math.floor(o.limit ?? PAGE) || PAGE)),
+      bytes = limit > PAGE ? WIDE : BYTES;
+    for (let tries = 0; tries < 3 && !this.threads.has(id); tries++) {
+      if (this.gone.has(this.file("threads", id))) return { items: [] };
+      const turn = this.turns.get(id) ?? 0;
+      try {
+        const page = await this.cold(id, turn, limit, bytes, o.before),
+          missing = new Set(o.want?.filter((x) => !page.items.some((i) => i.id === x)));
+        if (missing.size && page.more) {
+          const wait: Item[] = [];
+          for await (const { row } of backward(this.file("threads", id), this.logOf(id)))
+            if (missing.delete(row.id)) {
+              wait.unshift(row);
+              if (!missing.size) break;
+            }
+          if (wait.length) page.wait = wait;
+        }
+        if ((this.turns.get(id) ?? 0) === turn) return page;
+      } catch (e) {
+        if ((this.turns.get(id) ?? 0) === turn && (e as NodeJS.ErrnoException).code) throw this.unavailable();
+        // 中途改过就重读；没改过是文件本身对不上，交给整份读处理
+        if ((this.turns.get(id) ?? 0) === turn) break;
+      }
+    }
+    const l = this.threads.get(id) ?? this.requireThread(id);
+    let end = l.length;
+    if (o.before !== undefined && (end = l.findLastIndex((x) => x.id === o.before)) < 0) return { items: [], lost: true };
+    let start = end;
+    for (let n = 0; start > 0 && end - start < limit && n < bytes; ) n += weigh(l[--start]!);
+    const want = new Set(o.want),
+      wait = want.size ? l.slice(0, start).filter((x) => want.has(x.id)) : [];
+    return { items: l.slice(start, end), ...(start ? { more: true } : {}), ...(wait.length ? { wait } : {}) };
+  }
+  private async cold(id: string, turn: number, limit: number, bytes: number, before?: string): Promise<ThreadPage> {
+    let r = this.readers.get(id);
+    this.readers.delete(id);
+    const index = before && r?.turn === turn ? r.page.findIndex(x => x.row.id === before) : -1;
+    if (r && index >= 0) {
+      // 手机回包有独立的字节上限。上一页没装下的先交回，避免每翻一页都从文件末尾重扫。
+      for (let i = r.page.length - 1; i > index; i--) r.pending.push(r.page[i]!);
+      r.page = [];
+    } else {
+      r = { turn, page: [], pending: [], rows: backward(this.file("threads", id), this.logOf(id)) };
+      r.next = (await r.rows.next()).value ?? undefined;
+      if (before !== undefined) {
+        while (r.next && r.next.row.id !== before) r.next = (await r.rows.next()).value ?? undefined;
+        if (!r.next) return { items: [], lost: true };
+        r.next = (await r.rows.next()).value ?? undefined;
+      }
+    }
+    for (let n = 0; (r.pending.length || r.next) && r.page.length < limit && n < bytes; ) {
+      const row = r.pending.pop() ?? r.next!;
+      r.page.push(row);
+      n += row.size;
+      if (row === r.next) r.next = (await r.rows.next()).value ?? undefined;
+    }
+    const items = r.page.map(x => x.row).reverse();
+    if (!r.next && !r.pending.length) return { items };
+    if ((this.turns.get(id) ?? 0) === turn) {
+      this.readers.set(id, r);
+      if (this.readers.size > 4) this.readers.delete(this.readers.keys().next().value!);
+    }
+    return { items, more: true };
+  }
+  /** 界面要的一页：末尾那页另带页外还在排队的话，和这一轮在页外走了几步。 */
+  async view(id: string, o: { before?: string; limit?: number }): Promise<ThreadPage> {
+    const s = this.talks.get(id),
+      page = await this.tail(id, { ...o, ...(o.before === undefined && s?.back.queue.length ? { want: s.back.queue } : {}) }),
+      l = this.threads.get(id),
+      from = s?.talk.rounds.at(-1)?.from;
+    if (page.more && l && from !== undefined) {
+      const first = l.lastIndexOf(page.items[0]!);
+      let n = 0;
+      for (let i = first - 1; i >= 0; i--) {
+        const it = l[i]!;
+        if (it.t === "steps" && it.at >= from) n += it.list.length;
+      }
+      page.steps = { from, n };
+    }
+    return page;
   }
 
   private touch(id: string, items: Item[]) {
@@ -362,9 +639,13 @@ export class Store {
   }
 
   private forget(id: string) {
+    this.deferred.delete(id);
+    this.resetAfterSave.delete(id);
     this.threads.delete(id);
     this.touched.delete(id);
     this.costs.delete(id);
+    this.edits.delete(id);
+    this.waste.delete(id);
   }
 
   private trim(keep?: string) {
@@ -388,6 +669,9 @@ export class Store {
       active.add(talk.id);
       for (const ses of talk.ses) active.add(ses.id);
     }
+    // 刚用过的那条就算自己超了上限也先留着，不然每写一次盘就要把整份再读回来
+    const last = [...this.threads.keys()].at(-1)!;
+    if (this.touched.get(last)! > cutoff) keep ??= last;
     for (const id of this.threads.keys()) {
       if (!over() && this.touched.get(id)! > cutoff) break;
       if (id === keep || active.has(id) || this.dirty.has(this.file("threads", id))) continue;
@@ -395,45 +679,77 @@ export class Store {
       this.forget(id);
     }
   }
-  /** growing：正在一个字一个字长出来的，文件越大攒得越久。 */
-  private keep(id: string, durable = false, growing = false) {
+  private changes(id: string) {
+    let e = this.edits.get(id);
+    if (!e) this.edits.set(id, (e = new Edits()));
+    return e;
+  }
+  private keep(id: string, durable = false) {
     const file = this.file("threads", id),
-      save = () => this.threads.get(id)!;
+      save = (hard: boolean) => this.saveThread(id, hard);
+    this.turn(id);
     if (durable) this.now(file, save);
-    else this.later(file, save, growing ? (this.wrote.get(file) ?? 0) + gap(this.costs.get(id) ?? 0) : 0);
+    else this.later(file, save);
   }
   item(id: string, it: Item, durable = false) {
-    putRow(this.thread(id), it, (old) => old.at !== it.at);
-    // 说的话和步骤是一轮里连着来的；别的（这一轮说完了、断了、你选了什么）不多，半秒内写
-    this.keep(id, durable, it.t === "say" || it.t === "steps");
-    this.push({ t: "item", thread: id, item: it });
+    const list = this.thread(id);
+    if (this.defer(id, () => this.item(id, it))) return;
+    const old = putRow(list, it, (old) => old.at !== it.at),
+      moved = !old || old.at !== it.at;
+    this.changes(id).remember(it.id, old);
+    this.changes(id).row(it.id, moved, !!old);
+    this.keep(id, durable);
+    if (durable && this.dirty.has(this.file("threads", id))) {
+      this.resetAfterSave.add(id);
+      this.push({ t: "oops", text: t("对话还没保存，将自动重试") });
+      return;
+    }
+    this.push({ t: "item", thread: id, item: it, ...(moved ? {} : { old: true }) });
   }
   replace(id: string, items: Item[]) {
     if (this.gone.has(this.file("threads", id))) return;
+    // 故障期间交来的快照可能只含新增的部分，不能用它删除任何旧行。
+    if (this.defer(id, () => {
+      const all = this.thread(id).slice();
+      for (const item of items) putRow(all, item, old => old.at !== item.at);
+      this.replace(id, all);
+    })) return;
     forgetRows(items);
     this.touch(id, items);
+    this.changes(id).full = true;
     this.keep(id);
     // 只通知读者重新取这一条线，避免导入历史时广播两遍完整对话。
     this.push({ t: "thread-reset", thread: id });
   }
   unitem(id: string, item: string) {
-    removeRow(this.thread(id), item);
+    const list = this.thread(id);
+    if (this.defer(id, () => this.unitem(id, item))) return;
+    const old = removeRow(list, item);
+    if (old) {
+      this.changes(id).remember(item, old);
+      this.changes(id).gone(item);
+    }
     this.keep(id);
     this.push({ t: "item-gone", thread: id, id: item });
   }
   add(id: string, item: string, text: string) {
     const it = atId(this.thread(id), item);
+    if (this.defer(id, () => this.add(id, item, text))) return;
     if (it?.t !== "say") return;
+    this.changes(id).remember(item, it);
     const from = it.text.length;
     it.text += text;
-    this.keep(id, false, true);
+    this.changes(id).text(item, from);
+    this.keep(id);
     this.push({ t: "add", thread: id, id: item, from, text });
   }
   step(id: string, item: string, step: Step) {
     const it = atId(this.thread(id), item);
+    if (this.defer(id, () => this.step(id, item, step))) return;
     if (it?.t !== "steps") return;
-    putRow(it.list, step);
-    this.keep(id, false, true);
+    this.changes(id).remember(item, it);
+    this.changes(id).step(item, step.id, !!putRow(it.list, step));
+    this.keep(id);
     this.push({ t: "step", thread: id, id: item, step });
   }
   /** 用掉的 token：记到这段对话、这个项目的这一天、这个成员的这一天。 */

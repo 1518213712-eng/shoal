@@ -50,15 +50,19 @@ export class Refresh {
   trusted?: boolean;
   private due = false;
   private working = false;
+  private generation = 0;
+  private checking?: Promise<boolean | undefined>;
   private timer?: NodeJS.Timeout;
   private readonly x: Exec;
   constructor(private readonly o: RefreshOpts) { this.x = o.exec ?? exec; }
 
   /** 有新内容写进去了：等用户停手就刷一次。攒着的几次并成一次。 */
   want() { this.due = true; this.arm(); }
-  stop() { this.due = false; clearTimeout(this.timer); this.timer = undefined; }
+  stop() { this.generation++; this.due = false; clearTimeout(this.timer); this.timer = undefined; }
   /** 设置页要看有没有权限：用户刚在系统设置里打开，下一次就看得到。 */
-  async check() { await this.script("check"); return this.trusted; }
+  check() {
+    return this.checking ??= this.script("check").then(() => this.trusted).finally(() => { this.checking = undefined; });
+  }
 
   private async script(...args: string[]): Promise<{ trusted?: boolean; pressed?: boolean }> {
     const out = await this.x("/usr/bin/osascript", ["-l", "JavaScript", "-e", SCRIPT, ...args], 10_000);
@@ -88,19 +92,22 @@ export class Refresh {
     return Number(/"HIDIdleTime" = (\d+)/.exec(raw ?? "")?.[1] ?? 0) / 1e6;
   }
   private async run() {
+    const generation = this.generation;
     const pid = await this.pid();
+    if (generation !== this.generation) return;
     // 没开着：下次打开时它自己会读，不用刷
     if (!pid) return void (this.due = false);
     const front = await this.front();
-    if ((await this.idleMs()) < (front === CLAUDE_BUNDLE ? this.o.idleInClaude ?? 10_000 : this.o.idle ?? 3000) || !this.due) return;
+    if ((await this.idleMs()) < (front === CLAUDE_BUNDLE ? this.o.idleInClaude ?? 10_000 : this.o.idle ?? 3000) || !this.due || generation !== this.generation) return;
     // 先落下再点：点过就算一次，不管成没成都不重来，免得叠出好几个提示框
     this.due = false;
     const from = await this.size();
+    if (generation !== this.generation) return;
     const { trusted, pressed } = await this.script("press", String(pid));
     if (!trusted) return this.o.log?.("desktop refresh: no accessibility permission");
     if (!pressed) return this.o.log?.("desktop refresh: reload item not found");
     this.o.log?.(await this.reloaded(from) ? "desktop refresh: reloaded" : "desktop refresh: pressed, no reload seen");
-    if (front && front !== CLAUDE_BUNDLE && await this.front() === CLAUDE_BUNDLE) await this.x("/usr/bin/open", ["-b", front], 5000);
+    if (front && front !== CLAUDE_BUNDLE && generation === this.generation && await this.front() === CLAUDE_BUNDLE && generation === this.generation) await this.x("/usr/bin/open", ["-b", front], 5000);
   }
   private file() { return path.join(this.o.home, "Library", "Logs", "Claude", "main.log"); }
   private async size() { return (await fs.stat(this.file()).catch(() => undefined))?.size ?? 0; }

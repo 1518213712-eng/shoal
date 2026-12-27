@@ -1,6 +1,6 @@
-import { expect, it } from "vitest";
-import type { Ask, Item, Job, Member, Project, Talk } from "../../../product/contract";
-import { phoneBoard, phoneDetail } from "./board";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Ask, Item, Job, Member, Project, Push, Talk } from "../../../product/contract";
+import { lean, phoneBoard, phoneDetail, TalkFeed } from "./board";
 
 const now = 100000000;
 const talk = (id: string, data: Partial<Talk> = {}) => ({
@@ -92,4 +92,41 @@ it("keeps the last six steps across items and strips markdown before clipping", 
   expect(d.last).toBe("A\nB C" + "z".repeat(1495));
   expect(d.steps.map(s => s.what[0])).toEqual(["2","3","4","5","6","7"]);
   expect(d.steps[0]).toEqual({ verb: "edit", what: "2" + "x".repeat(79), ok: false });
+});
+
+describe("对话状态推给窗口", () => {
+  const job = (id: string, state = "done") => ({ id, ses: "s", who: "codex", lane: "a", title: id, state, task: "很长的派活全文".repeat(50), result: "结论", steps: 1, files: ["a.ts"], from: 1, to: 2, tokens: {}, trail: { every: 1, n: "9", k: 1, at: 1 } });
+  const make = () => ({ id: "k", project: "p", title: "t", mode: "split", boss: "claude", model: "m", effort: "high", perm: "ask", state: "work", at: 1, touched: 1, used: 1, cap: 9, tokens: {}, ses: [{ id: "s", who: "codex", n: 1 }], jobs: [job("a"), job("b", "work")], marks: [{ at: 1, kind: "say", who: "me", text: "说" }], rounds: [{ from: 1 }] }) as unknown as Talk;
+  /** 界面那边怎么拼，见 app/src/live.ts。 */
+  const join = (was: Talk | undefined, p: Push): Talk => {
+    if (p.t === "talk") return structuredClone(p.talk);
+    if (p.t !== "talk-part") throw new Error(p.t);
+    const now = { ...was!, ...structuredClone(p.set) } as Talk & Record<string, unknown>, jobs = new Map(p.jobs?.map((j) => [j.id, structuredClone(j)]));
+    for (const k of p.drop ?? []) delete now[k];
+    now.jobs = [...was!.jobs.map((j) => { const x = jobs.get(j.id); jobs.delete(j.id); return x ?? j; }), ...jobs.values()];
+    return now;
+  };
+  const view = () => { let seen: Talk | undefined; const sent: Push[] = [], feed = new TalkFeed((p) => { sent.push(p); seen = join(seen, p); }); return { feed, sent, seen: () => seen }; };
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("只少了派活全文，界面要用的都在", () => {
+    const k = make(), { task: _, ...rest } = k.jobs[0]!;
+    expect(lean(k)).toEqual({ ...k, jobs: k.jobs.map((j) => ({ ...j, task: "" })) }); expect(lean(k).jobs[0]).toMatchObject(rest); expect(k.jobs[0]!.task).not.toBe("");
+  });
+  it("头一次整份，之后只发变了的；用量攒着发，状态变了马上发", () => {
+    const k = make(), v = view(); v.feed.push(k); expect(v.sent).toHaveLength(1);
+    for (let i = 0; i < 20; i++) { k.used++; k.jobs[1]!.steps++; v.feed.push(k); vi.advanceTimersByTime(10); }
+    expect(v.sent).toHaveLength(1); vi.advanceTimersByTime(300); expect(v.sent).toHaveLength(2);
+    expect(v.sent[1]).toMatchObject({ t: "talk-part", set: { used: 21 }, jobs: [{ id: "b", steps: 21, task: "" }] }); expect(JSON.stringify(v.sent[1]).length).toBeLessThan(500);
+    k.jobs[1]!.state = "done"; k.state = "done"; v.feed.push(k); expect(v.sent).toHaveLength(3); expect(v.seen()).toEqual(lean(k));
+    vi.advanceTimersByTime(1000); expect(v.sent).toHaveLength(3);
+  });
+  it("多一件、去掉一项、活被抽走、新窗口连上，拼出来都和后台一样", () => {
+    const k = make(), v = view(); v.feed.push(k);
+    k.quotaWait = { until: 5 }; v.feed.push(k); delete k.quotaWait; k.jobs.push(job("c", "work") as never); v.feed.push(k); expect(v.seen()).toEqual(lean(k)); expect(v.sent.at(-1)).toMatchObject({ t: "talk-part", drop: ["quotaWait"] });
+    k.jobs.shift(); v.feed.push(k); expect(v.sent.at(-1)!.t).toBe("talk"); expect(v.seen()).toEqual(lean(k));
+    v.feed.reset(); k.jobs[0]!.state = "done"; v.feed.push(k); expect(v.sent.at(-1)!.t).toBe("talk");
+    k.used = 99; v.feed.push(k); v.feed.drop("k"); const n = v.sent.length; vi.advanceTimersByTime(1000); expect(v.sent).toHaveLength(n);
+  });
 });

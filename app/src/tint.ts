@@ -25,7 +25,7 @@ export let tint: Shade & { hue: Hue } = { ...shade("ink", true), hue: "ink" };
 /** 颜色每动一次加一：画布靠它知道静止的那张底图要不要重画。 */
 export let turn = 0;
 let key = "", heard = false, peek: Water | undefined, raf = 0;
-const calm = matchMedia("(prefers-reduced-motion: reduce)");
+import { calm } from "./pace";
 
 function put(next: Shade & { hue: Hue }) {
   tint = next; turn++;

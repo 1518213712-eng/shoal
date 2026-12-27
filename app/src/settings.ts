@@ -4,7 +4,7 @@ import { t } from "../../product/i18n";
 import { REACH } from "../../shared/reach";
 import { isSite } from "../../shared/web";
 import { A, call, rev, shell } from "./live";
-import { agents, ago, ai, apis, baseOf, day, down, dry, dryWhy, effortsOf, modelsOf, money, nameOfModel, percent, PROJECTS, say, subs, until, vendorLook, WIN, whyDown } from "./data";
+import { agents, ago, ai, apis, baseOf, day, down, dry, dryWhy, effortsOf, modelsOf, moment, money, nameOfModel, percent, PROJECTS, say, subs, until, vendorLook, WIN, whyDown } from "./data";
 import { closePop, openWith, popOpen } from "./pop";
 import { EFFORT, S, themeMode } from "./state";
 import { esc, ic, logo, pageHead, rewrite, seg, toggle } from "./bits";
@@ -73,7 +73,7 @@ const toolCell = (m: Member, form: Setup["form"]) => {
   const cli = form === "cli", run = setup(m.id, form), active = run?.state === "run";
   const v = active ? run.note ?? "" : tool.has ? tool.version || t("已安装") : t("未安装");
   const buttons = active
-    ? `${run.url ? action("key", run.url, t("打开登录页")) : ""}${run.code ? `<code>${esc(run.code)}</code>` : ""}${action("stop", m.id, t("停止"))}`
+    ? `${run.url ? action("key", run.url, t("打开登录页")) : ""}${run.code ? `<code>${esc(run.code)}</code>` : ""}${action(cli ? "stop" : "stopApp", m.id, t("停止"))}`
     : !tool.has ? action(cli ? "install" : "desktop", m.id, t("安装"))
     : !cli ? action("launch", m.id, t("打开"))
     : tool.bundled ? `<small>${t("随桌面应用更新")}</small>`
@@ -136,6 +136,7 @@ function pick(b: HTMLElement) {
 const ORDER = ["2h", "5h", "day", "week", "month"];
 /** 读官网额度的站点：订阅就是它自己的 id，API 按它走的是哪家。 */
 const siteOf = (m: Member) => {
+  if (m.quotaSite) return m.quotaSite;
   const k = m.kind === "sub" ? m.id : ({ claude: "anthropic", anthropic: "anthropic", codex: "openai", openai: "openai", gemini: "google", google: "google", grok: "xai" } as Record<string, string>)[m.base] ?? m.base;
   return isSite(k) ? k : "";
 };
@@ -165,7 +166,9 @@ const quotaCell = (m: Member) => {
     }
     else if (q?.page) lines.push(link("key", q.page, t("在官网查看")));
     else lines.push(`<span class="qline"><span class="qw">${m.kind === "sub" ? t("官方未提供") : m.tool ? "" : "—"}</span></span>`);
-  } else if (q?.via === "web" && q.at) notes.push(`<small>${esc(t("{at}读取", { at: ago(q.at) }))}${shell?.web && site ? ` ${link("web", site, t("重新读取"))}` : ""}</small>`);
+  }
+  if (q?.at !== undefined) notes.push(`<small>${esc(t("{at}读取", { at: moment(q.at) }))}${q.via === "web" && shell?.web && site ? ` ${link("web", site, t("重新读取"))}` : ""}</small>`);
+  if (m.refreshError) notes.push(`<small class="amber">${esc(t("{at} 刷新未完成，{why}", { at: moment(m.refreshError.at), why: m.refreshError.why }))}</small>`);
   const back = whyDown(m.id), why = numbers && !recover && down(m.id) && m.state === "ready" ? [...new Set([dry(m.id) ? dryWhy(m.id) : "", back])].filter(Boolean).join(t("，")) : "";
   if (why) notes.unshift(`<small class="amber">${esc(why)}</small>`);
   const tip = wins.filter((w) => w.reset).map((w) => t("{name}：{at}恢复", { name: WIN(w), at: until(w.reset!) })).join("\n");
@@ -176,9 +179,9 @@ const gauge = (m: Member, end = "") => {
   const cell = (i: string, btn = "") => `${i ? `<i>${i}</i>` : ""}${btn || end ? `<span class="end">${btn}${end}</span>` : ""}`;
   if (busy.has(m.id)) return cell(`<small>${t("请在浏览器中确认授权")}</small>`, `<button type="button" class="btn" disabled>${t("登录中")}</button>`);
   if (m.state === "login") return cell("", `<button type="button" class="btn ink" data-set="login" data-id="${m.id}">${t("登录")}</button>`);
-  if (m.state === "checking") return cell(`<small>${t("正在检查")}</small>`);
-  if (m.state === "off") return cell(`<small class="amber" title="${esc(t(m.why ?? ""))}">${esc(m.why ? t(m.why) : t("无法连接"))}</small>`, `<button type="button" class="btn" data-set="check">${t("重试")}</button>`);
-  const cut = quotaCell(m);
+  if (m.state === "checking" && !m.refreshError && !m.quota?.at) return cell(`<small>${t("正在检查")}</small>`);
+  if (m.state === "off") return cell(`<small class="amber" title="${esc(t(m.why ?? ""))}">${esc(m.why ? t(m.why) : t("无法连接"))}</small>`, `<button type="button" class="btn" data-set="check" data-id="${esc(m.id)}">${m.refreshing ? t("正在刷新") : t("重试")}</button>`);
+  const cut = quotaCell(m) + link("check", m.id, m.queued ? t("已排队再查一次") : m.refreshing ? t("正在刷新") : t("刷新额度"));
   return `${cut}${end ? `<span class="end">${end}</span>` : ""}`;
 };
 
@@ -186,7 +189,7 @@ function apiRow(m: ApiMember) {
   if (sure === m.id) return asking(m.id, t("确认断开 {name}？密钥将从本机删除", { name: m.name }));
   // 连不上时，原因可能很长，写在名字下面那一列；右边只留按钮
   const off = m.state === "off" && !busy.has(m.id);
-  let right = off ? `<button type="button" class="btn" data-set="check">${t("重试")}</button>` : gauge(m), form = "";
+  let right = off ? `<button type="button" class="btn" data-set="check" data-id="${esc(m.id)}">${m.refreshing ? t("正在刷新") : t("重试")}</button>` : gauge(m), form = "";
   // 只有 xAI 预设会带这个标记，自填地址即使图标也是 Grok 也不能填管理密钥。
   if (m.hasMgmt) {
     right += `<small>${t("已用管理密钥读取")} ${link("unmanage", m.id, t("移除管理密钥"))}</small>`;
@@ -223,10 +226,11 @@ const missing = (m: Member) => m.cli ? !m.cli.has : m.state === "missing";
 const tcell = (m: Member, form: Setup["form"], label: string) => `<div class="cl"><em class="nm">${label}</em>${toolCell(m, form)}</div>`;
 const subscriptionStatus = (m: Member) => {
   if (busy.has(m.id)) return t("正在登录");
-  if (m.state === "checking") return t("正在检查");
+  if (m.state === "checking") return !m.refreshing && m.refreshError ? t("刷新未完成") : t("正在检查");
   if (m.state === "login") return t("需要登录");
   if (missing(m)) return t("未安装");
   if (m.state === "off") {
+    if (m.refreshError) return t("刷新未完成");
     const reset = (m.wins ?? []).find((w) => w.left <= 0 && w.reset);
     return reset?.reset ? t("等恢复 {at}", { at: until(reset.reset) }) : t("等恢复");
   }
@@ -237,7 +241,7 @@ const subscriptionStatus = (m: Member) => {
 const accountAction = (m: Member) => {
   if (busy.has(m.id)) return `<button type="button" class="btn" disabled>${t("登录中")}</button>`;
   if (m.state === "login") return `<button type="button" class="btn ink" data-set="login" data-id="${esc(m.id)}">${t("登录")}</button>`;
-  if (m.state === "off") return `<button type="button" class="btn" data-set="check">${t("重试")}</button>`;
+  if (m.state === "off") return `<button type="button" class="btn" data-set="check" data-id="${esc(m.id)}">${m.refreshing ? t("正在刷新") : t("重试")}</button>`;
   if (missing(m) && m.cli) return `<button type="button" class="btn ink" data-set="install" data-id="${esc(m.id)}">${t("安装")}</button>`;
   return "";
 };
@@ -258,7 +262,7 @@ const subscription = (m: Member) => {
       <span class="sub-who">${logo(m.id, 24)}<span><b>${esc(m.name)}</b><small>${esc(m.plan ?? ai(m.id).vendor)}</small></span></span>
       <span class="account-status" data-tone="${tone(m)}">${esc(subscriptionStatus(m))}</span><span class="account-quota">${tightest(m)}</span><span class="account-arrow">${ic("down")}</span>
     </button>${action ? `<span class="account-primary">${action}</span>` : ""}</div>
-    <div class="account-details"><div class="account-tools">${tcell(m, "cli", t("命令行"))}${tcell(m, "app", t("桌面应用"))}${syncCtl(m)}</div>
+    <div class="account-details"${expanded ? "" : " inert"}><div class="account-tools">${tcell(m, "cli", t("命令行"))}${tcell(m, "app", t("桌面应用"))}${syncCtl(m)}</div>
       <div class="account-more"><span class="account-full-quota">${gauge(m)}</span><button type="button" class="ib" data-set="hide" data-id="${esc(m.id)}" aria-label="${remove}" title="${remove}">${ic("close")}<span class="cut-label">${t("移出")}</span></button></div>${notes ? `<div class="tnote">${notes}</div>` : ""}
     </div></article>`;
 };
@@ -288,12 +292,19 @@ export function redrawSettings() {
   const s = A.settings;
   const accountMembers = subs().filter((m) => !missing(m)).sort((a, b) => Number(subscriptionStatus(a) === t("可用")) - Number(subscriptionStatus(b) === t("可用")) || a.name.localeCompare(b.name));
   const missingMembers = subs().filter(missing).sort((a, b) => a.name.localeCompare(b.name));
-  const sectionNames: Record<SettingsSection, string> = { account: t("账号"), api: t("第三方接口"), agent: t("自建 agent"), token: t("派活与 token"), appearance: t("外观与语言") };
+  const sectionNames: Record<SettingsSection, string> = { account: t("账号"), api: t("第三方接口"), agent: t("自建 agent"), token: t("派活与 token"), appearance: s.lang === "en" ? t("外观") : t("外观与语言") };
   const sectionNav = `<nav class="settings-nav" aria-label="${esc(t("设置分类"))}" role="tablist">${SECTIONS.map((id) => `<button type="button" role="tab" data-set="category" data-id="${id}" aria-selected="${section === id}" tabindex="${section === id ? "0" : "-1"}">${esc(sectionNames[id])}</button>`).join("")}</nav>`;
   const active = (id: SettingsSection) => `data-settings-section="${id === "account" ? "subscriptions" : id}" data-settings-category="${id}" data-active="${section === id}"`;
   const build = document.querySelector<HTMLMetaElement>('meta[name="shoal-build"]')?.content;
+  // 整页重写会恢复原控件的焦点，先把即将收起区域内的焦点交还给标题。
+  const activeControl = document.activeElement;
+  if (activeControl && host.contains(activeControl)) {
+    const head = activeControl.closest(".account-details")?.parentElement?.querySelector<HTMLElement>(".account-head");
+    if (head && !expandedSubs.has(head.dataset.id!)) head.focus({ preventScroll: true });
+    if (open !== "agent" && activeControl.closest('[data-form="agent"]')) host.querySelector<HTMLElement>('[data-set="open"][data-id="agent"]')?.focus({ preventScroll: true });
+  }
   rewrite(host, `<div class="sheet">${pageHead(S.side, t("设置"))}<div class="settings-shell">${sectionNav}<div class="settings-panels">
-  <section ${active("account")}><div class="sh"><div><h3>${t("账号")}</h3><p>${t("用这台电脑上已经登录的账号干活，额度按各家自己的规则算")}</p></div><button type="button" class="btn" data-set="check">${t("重新检查")}</button></div>
+  <section ${active("account")}><div class="sh"><div><h3>${t("账号")}</h3><p>${t("用这台电脑上已经登录的账号干活，额度按各家自己的规则算")}</p></div><button type="button" class="btn" data-set="check">${A.members.some(m => m.queued) ? t("已排队再查一次") : A.members.some(m => m.refreshing) ? t("正在刷新") : t("重新检查")}</button></div>
     <div class="account-list">${accountMembers.map(subscription).join("")}</div>
     ${missingMembers.length ? `<div class="missing-group"><button type="button" class="missing-toggle" data-set="missingtoggle" aria-expanded="${missingOpen}"><span>${t("还可以接入")}</span><small>${missingMembers.length}</small>${ic("down")}</button><div class="missing-list${missingOpen ? " is-open" : ""}">${missingMembers.map(subscription).join("")}</div></div>` : ""}
     ${s.hidden?.length ? `<div class="unhide">${t("已移出：")}${s.hidden.map(removed).join("")}</div>` : ""}</section>
@@ -310,24 +321,24 @@ export function redrawSettings() {
     ${A.bench.length || importing ? `<div class="mem take"><span class="wide">${A.bench.length ? esc(t("Mac 实用工作台中已配置 {n} 条 API：{list}", { n: A.bench.length, list: A.bench.map((x) => x.name).join(t("、")) })) : ""}${importing ? `<small>${t("系统会请求读取钥匙串，请点「允许」")}</small>` : ""}</span><button type="button" class="btn" data-set="bench"${importing ? " disabled" : ""}>${importing ? t("正在导入") : t("导入")}</button></div>` : ""}
     ${town.length ? `<div class="mem take"><span class="wide">${esc(t("检测到百工镇已配置：{list}", { list: town.map((x) => x.name).join(t("、")) }))}</span><button type="button" class="btn" data-set="town">${t("导入")}</button></div>` : ""}</section>
   <section ${active("agent")}><div class="sh"><div><h3>${t("自建 agent")}</h3><p>${t("为 AI 设定固定指令，可单独对话，也可由总控派活")}</p></div>${more("agent", t("新建 agent"))}</div>
-    <div class="fold${open === "agent" ? " on" : ""}"><form data-form="agent"><label for="agname">${t("名称")}</label><input id="agname" type="text" autocomplete="off" placeholder="${t("例如：校对助手")}"><label for="agjob">${t("职责说明")}</label><textarea id="agjob" rows="2" placeholder="${t("输入该 agent 的固定指令，简明描述即可")}"></textarea>
+    <div class="fold${open === "agent" ? " on" : ""}"${open === "agent" ? "" : " inert"}><form data-form="agent"><label for="agname">${t("名称")}</label><input id="agname" type="text" autocomplete="off" placeholder="${t("例如：校对助手")}"><label for="agjob">${t("职责说明")}</label><textarea id="agjob" rows="2" placeholder="${t("输入该 agent 的固定指令，简明描述即可")}"></textarea>
       ${edit ? "" : `<label>${t("底层 AI")}</label><div class="chips" role="radiogroup">${bases.map((m) => chip(m.id, of, "of", { id: baseOf(m.id), icon: ai(m.id).icon }, m.name)).join("")}</div>`}
       <div class="pairs"><label>${t("模型")}${choose("agmodel", models.map((m) => [m, nameOfModel(of, m)]), model)}</label>${can.length ? `<label>${t("推理强度")}${choose("ageffort", can.map((e) => [e, EFFORT(e)]), effort)}</label>` : ""}</div>
       <button class="btn ink" type="submit">${edit ? t("保存修改") : t("创建并加入备选池")}</button></form></div>
-    ${agents().map((m) => { const g = m.agent!; return sure === m.id ? asking(m.id, t("删除「{name}」？分工表中的相关配置一并移除", { name: m.name })) : `<div class="mem">${logo(m.id, 24)}<button type="button" class="wide2" data-set="edit" data-id="${m.id}" title="${t("点击编辑")}"><b>${esc(m.name)}</b><small>${esc(g.job)}</small></button><span class="mid"><b>${esc(`${ai(g.of).name} ${nameOfModel(g.of, g.model)}`)}</b></span>${toggle(g.call, t("允许总控派发"), `data-set="call" data-id="${m.id}"`)}${cut(m.id)}</div>`; }).join("")}</section>
+    ${agents().map((m) => { const g = m.agent!; return sure === m.id ? asking(m.id, t("删除「{name}」？分工表中的相关配置一并移除", { name: m.name })) : `<div class="mem agent">${logo(m.id, 24)}<button type="button" class="wide2" data-set="edit" data-id="${m.id}" title="${esc(m.name)} · ${t("点击编辑")}"><b>${esc(m.name)}</b><small>${esc(`${ai(g.of).name} · ${nameOfModel(g.of, g.model)}`)}</small></button>${toggle(g.call, t("允许总控派发"), `data-set="call" data-id="${m.id}"`)}${cut(m.id)}</div>`; }).join("")}</section>
   <section ${active("token")}>
     ${A.trusts.length ? `<div class="sh"><div><h3>${t("已授权免确认")}</h3><p>${t("在确认框中授予的权限，收回后下次重新询问")}</p></div></div>${A.trusts.map((x) => `<div class="mem">${logo(x.who, 24)}<span><b>${esc(ai(x.who).name)}</b><small>${day(x.at)}</small></span><span class="mid"><b>${esc(PROJECTS.find((p) => p.id === x.project)?.name ?? "—")}</b></span><i></i><button type="button" class="btn" data-set="untrust" data-id="${x.id}">${t("收回")}</button></div>`).join("")}` : ""}
     <div class="sh token-head"><div><h3>${t("节省 token")}</h3><p>${t("减少每次发送时重复读取的内容")}</p></div></div>
     <div class="srow"><div class="srow-l"><b class="srow-name">${t("同负载时优先续用")}</b><p class="srow-desc">${t("几家同样空闲时，先接着用已有的对话，少读一遍项目")}</p></div><div class="srow-r">${toggle(!!s.preferReuse, "", 'data-set="preferReuse"', t("同负载时优先续用"))}</div></div>
     <div class="srow"><div class="srow-l"><b class="srow-name">${t("精简模式")}</b><p class="srow-desc">${t("派活时关掉各家用不上的内置工具，省 token")}</p></div><div class="srow-r">${toggle(s.lean, "", 'data-set="lean"', t("精简模式"))}</div></div></section>
   <section ${active("appearance")}><div class="sh"><div><h3>${t("外观与语言")}</h3></div></div>
+    <div class="srow"><div class="srow-l"><b class="srow-name">${t("语言")}</b><p class="srow-desc">${t("仅更改界面语言，AI 仍按提问语言回复")}</p></div><div class="srow-r">${seg([["中文", s.lang === "zh", 'data-set="lang" data-id="zh"'], ["English", s.lang === "en", 'data-set="lang" data-id="en"']])}</div></div>
     <div class="srow"><div class="srow-l"><b class="srow-name">${t("主题")}</b></div><div class="srow-r">${seg([[t("深色"), themeMode() === "dark", 'data-act="dark"'], [t("浅色"), themeMode() === "light", 'data-act="light"'], [t("跟随系统"), themeMode() === "auto", 'data-set="autoTheme"']])}</div></div>
     <div class="srow"><div class="srow-l"><b class="srow-name">${t("头像")}</b></div><div class="srow-r"><div class="avpick" role="radiogroup" aria-label="${t("头像")}">${([["a", t("透明面罩")], ["b", t("深色面罩")]] as const).map(([id, name]) => `<button type="button" role="radio" aria-checked="${S.avatar === id}" data-act="avatar" data-id="${id}" aria-label="${esc(name)}" title="${esc(name)}"><img class="person" src="${headSrc(id)}" width="34" height="34" alt=""></button>`).join("")}</div></div></div>
     <div class="srow water-row"><div class="srow-l"><b class="srow-name">${t("水色")}</b><p class="srow-desc">${(s.water ?? "tide") === "tide" ? t("现在是{name}，清晨、白天、傍晚、夜里各一种", { name: t(WATER_NAMES[hueOf("tide")]) }) : t("水、光和按钮的颜色；各家鲨鱼的颜色不变")}</p></div>
       <div class="waters" role="radiogroup" aria-label="${esc(t("水色"))}">${WATERS.map((w) => { const on = (s.water ?? "tide") === w; return `<button type="button" role="radio" aria-checked="${on}" tabindex="${on ? 0 : -1}" data-id="${w}">${waterChip(w)}<span>${esc(t(WATER_NAMES[w]))}</span></button>`; }).join("")}</div></div>
     <div class="srow"><div class="srow-l"><b class="srow-name">${t("开屏动画")}</b><p class="srow-desc">${t("打开群游时先放一小段，只对这台电脑有效")}</p></div><div class="srow-r">${toggle(openingOn(), "", 'data-set="opening"', t("开屏动画"))}</div></div>
     <div class="srow font-row"><div class="srow-l"><b class="srow-name">${t("字体")}</b><p class="srow-desc">${t("回复正文可以用衬线；选「系统」则全部换成苹方")}</p><div class="font-preview"><span class="fp-lbl">${t("对话预览")}</span><span class="fp-txt fp-serif">${t("衬线示例：阅读长段回复")}</span><span class="fp-txt fp-sans">${t("无衬线示例：设置与按钮")}</span></div></div><div class="srow-r">${seg([[t("衬线正文"), (s.font ?? "serif") === "serif", 'data-set="font" data-id="serif"'], [t("无衬线"), s.font === "sans", 'data-set="font" data-id="sans"'], [t("系统"), s.font === "system", 'data-set="font" data-id="system"']])}</div></div>
-    <div class="srow"><div class="srow-l"><b class="srow-name">${t("语言")}</b><p class="srow-desc">${t("仅更改界面语言，AI 仍按提问语言回复")}</p></div><div class="srow-r">${seg([["中文", s.lang === "zh", 'data-set="lang" data-id="zh"'], ["English", s.lang === "en", 'data-set="lang" data-id="en"']])}</div></div>
     <button type="button" class="sfoot" data-set="openWelcome"><span class="sfoot-l"><b>${t("重新打开新手引导")}</b><small>${t("从上次停下的步骤继续")}</small></span><span class="sfoot-arr" aria-hidden="true">›</span></button>
     <button type="button" class="sfoot" data-act="motion"><span class="sfoot-l"><b>${t("动作说明")}</b><small>${t("了解各类游动状态的含义")}</small></span><span class="sfoot-arr" aria-hidden="true">›</span></button>
     ${build ? `<p class="current-build">${t("当前构建")} <bdi>${esc(build)}</bdi></p>` : ""}</section>
@@ -359,12 +370,16 @@ const ACT: Record<string, (id: string) => void> = {
   subtoggle: (id) => { if (expandedSubs.has(id)) expandedSubs.delete(id); else expandedSubs.add(id); redrawSettings(); },
   missingtoggle: () => { missingOpen = !missingOpen; redrawSettings(); },
   open: (id) => { if (edit) { edit = ""; clear("agname", "agjob"); } open = open === id ? "" : id; redrawSettings(); host?.querySelector<HTMLInputElement>(".fold.on input")?.focus({ preventScroll: true }); },
-  check: () => { void call("member.check", {}).catch(say); toast(t("正在检查各家状态与余量")); },
+  check: id => {
+    void call("member.check", id ? { id } : {}).catch(say);
+    toast(A.members.some(m => (!id || m.id === id) && m.refreshing) ? t("已排队再查一次") : id ? t("正在刷新") : t("正在检查各家状态与余量"));
+  },
   install: (who) => { void call("tool.setup", { who, form: "cli", step: "install" }).catch(say); },
   desktop: (who) => { void call("tool.setup", { who, form: "app", step: "install" }).catch(say); },
   update: (who) => { void call("tool.setup", { who, form: "cli", step: "update" }).catch(say); },
   launch: (who) => { void call("tool.open", { who }).catch(say); },
-  stop: (who) => { void call("tool.stop", { who }).catch(say); },
+  stop: (who) => { void call("tool.stop", { who, form: "cli" }).catch(say); },
+  stopApp: (who) => { void call("tool.stop", { who, form: "app" }).catch(say); },
   login: (id) => {
     void call("tool.setup", { who: id, form: "cli", step: "login" }).catch(() => {
       busy.set(id, rev.oops); redrawSettings();
@@ -476,9 +491,19 @@ const submit = (e: Event) => {
   if (f.dataset.form === "api") {
     const key = field("apikey"), v = A.vendors.find((x) => x.id === vendor); if (!key || !v || sending) return f.querySelector<HTMLInputElement>("#apikey")?.focus();
     if (v.custom && !field("apiurl")) return f.querySelector<HTMLInputElement>("#apiurl")?.focus();
-    sending = true; apiError = ""; redrawSettings();
     const url = field("apiurl"), apiModel = field("apimodel");
-    void call("api.add", { vendor, key, ...(url ? { url } : {}), ...(apiModel ? { model: apiModel } : {}) }).then(({ id }) => { flashApi = id; setTimeout(() => { if (flashApi === id) { flashApi = ""; redrawSettings(); } }, 900); open = ""; clear("apikey", "apiurl", "apimodel"); toast(v.tool ? t("{name} 已连接", { name: v.name }) : t("{name} 已连接并加入备选池", { name: v.name })); }).catch((e) => { apiError = e instanceof Error ? e.message : String(e); say(e); }).finally(() => { sending = false; redrawSettings(); });
+    sending = true; apiError = ""; redrawSettings();
+    void call("api.add", { vendor, key, ...(url ? { url } : {}), ...(apiModel ? { model: apiModel } : {}) }).then(({ id }) => { flashApi = id; setTimeout(() => { if (flashApi === id) { flashApi = ""; redrawSettings(); } }, 900); open = ""; clear("apikey", "apiurl", "apimodel"); toast(v.tool ? t("{name} 已连接", { name: v.name }) : t("{name} 已连接并加入备选池", { name: v.name })); }).catch((e) => {
+      if (vendor !== v.id) return;
+      apiError = e instanceof Error ? e.message : String(e);
+    }).finally(() => {
+      sending = false;
+      redrawSettings();
+      if (!apiError || section !== "api" || vendor !== v.id) return;
+      const target = /地址|address|url|endpoint/i.test(apiError) ? "#apiurl"
+        : v.custom && /模型|model/i.test(apiError) ? "#apimodel" : "#apikey";
+      host?.querySelector<HTMLInputElement>(target)?.focus();
+    });
     return;
   }
   const name = field("agname"), job = field("agjob"); if (!name) return f.querySelector<HTMLInputElement>("#agname")?.focus(); if (!job) return f.querySelector<HTMLInputElement>("#agjob")?.focus();

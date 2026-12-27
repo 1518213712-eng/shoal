@@ -138,6 +138,12 @@ export interface TokenOpts {
   channel?: { apiKey: string; baseUrl: string };
 }
 
+export function kimiExpired(home: string, now: number): boolean {
+  const json = readJson(join(home, ".kimi-code/credentials/kimi-code.json"));
+  const exp = isObj(json) ? count(json.expires_at) : undefined;
+  return exp !== undefined && asMs(exp) <= now;
+}
+
 export async function kimiQuota({ home, now, signal }: TokenOpts): Promise<TokenQuota | undefined> {
   const cred = kimiToken(readJson(join(home, ".kimi-code/credentials/kimi-code.json")), now);
   if (!cred) return;

@@ -5,7 +5,7 @@ import { headSrc } from "../person";
 import { uses, provOf, here, members, ai } from "../data";
 import { hot, colorOf } from "../water";
 
-export const calm = matchMedia("(prefers-reduced-motion: reduce)");
+export { calm } from "../pace";
 export const demoMode = new URLSearchParams(location.search).has("demo");
 /** 内容没变就不动它：正在点的按钮、正在选的字都不会被换掉。 */
 export const put = (el: HTMLElement, html: string) => {

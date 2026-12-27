@@ -154,6 +154,10 @@ export function claudeReader(o: Pick<RunOpts, "on" | "cwd" | "fast" | "ultracode
   };
   return {
     line(j: Json) {
+      if (j.type === "system" && j.subtype === "api_retry") {
+        on.retry?.(num(j.attempt) ?? 0, num(j.max_retries) ?? 0, num(j.retry_delay_ms) ?? 0);
+        return;
+      }
       if (j.parent_tool_use_id) return;
       if (j.type === "system" && j.subtype === "notification" && /fast mode (?:disabled|unavailable|is unavailable|cooldown)/i.test(String(j.text ?? "")))
         slow(t("快速模式已停用，本轮按标准速度继续"));
@@ -171,7 +175,7 @@ export function claudeReader(o: Pick<RunOpts, "on" | "cwd" | "fast" | "ultracode
         // 第一条是这一轮开头那句，之后的才是运行中补的
         // 后台任务做完的通知也走这条路，那不是用户说的话
         if (j.origin?.kind === "task-notification" || textOf(j.message?.content).startsWith("<task-notification>")) return;
-        if (j.isReplay) { if (heard++ > 0) on.heard(); return; }
+        if (j.isReplay) { if (heard++ > 0) on.heard(); else on.accepted?.(); return; }
         for (const b of Array.isArray(j.message?.content) ? j.message.content : []) if (b?.type === "tool_result" && open.has(b.tool_use_id)) {
           // 脚本有语法错时它照样报 launched，得看 error
           const out = isObj(j.tool_use_result) ? j.tool_use_result : {}, broken = flows.has(b.tool_use_id) && !!str(out.error);
@@ -193,7 +197,7 @@ export function claudeReader(o: Pick<RunOpts, "on" | "cwd" | "fast" | "ultracode
         if (calibrated) tell(whole); else if (extra.in + extra.read + extra.write + extra.out) tell(sum);
         const limit = isObj(j.modelUsage) ? Object.values(j.modelUsage as Json).map((m: Json) => num(m?.contextWindow)).find((n) => n) : undefined;
         if (limit) on.context(-1, limit);
-        error = j.is_error || (j.subtype && j.subtype !== "success") ? str(j.result) ?? (Array.isArray(j.errors) ? j.errors.join("\n") : "") ?? (error || String(j.subtype)) : "";
+        error = j.is_error || (j.subtype && j.subtype !== "success") ? str(j.result) || (Array.isArray(j.errors) ? j.errors.join("\n") : "") || error || String(j.subtype || "error") : "";
         done();
       }
     },
@@ -216,10 +220,11 @@ export function runClaude(o: RunOpts, plug: Plug, verified?: () => void): Run {
   let poll: NodeJS.Timeout | undefined;
   const cancelChecks = () => { clearTimeout(timeout); clearTimeout(poll); };
   let requestId = "", stage: "initialize" | "mcp_status" = "initialize";
-  let stopped = false, pending = 0, p: Proc, finish!: (e: RunEnd) => void;
+  const pending: (string | undefined)[] = [];
+  let stopped = false, p: Proc, finish!: (e: RunEnd) => void;
   const done = new Promise<RunEnd>((r) => (finish = r));
   const say = (text: string) => p.send({ type: "user", message: { role: "user", content: [{ type: "text", text }] } });
-  const reader = claudeReader({ cwd: o.cwd, fast: o.fast, ultracode: o.ultracode, session: o.session, on: { ...o.on, heard: () => { pending = Math.max(0, pending - 1); o.on.heard(); } } }, plug.server, () => { if (!pending) p.child.stdin?.end(); });
+  const reader = claudeReader({ cwd: o.cwd, fast: o.fast, ultracode: o.ultracode, session: o.session, on: { ...o.on, heard: () => { if (pending.length) o.on.heard(pending.shift()); } } }, plug.server, () => { if (!pending.length) p.child.stdin?.end(); });
   const control = () => {
     if (failed || stopped || !checking) return;
     requestId = randomUUID();
@@ -262,6 +267,7 @@ export function runClaude(o: RunOpts, plug: Plug, verified?: () => void): Run {
   try {
     fs.writeFileSync(file, JSON.stringify({ mcpServers: { [plug.server]: { command: plug.command, args: plug.args, env: plug.env } } }), { mode: 0o600 });
     p = start(o.launch.bin, claudeArgs(o, file, plug.server), {
+      activity: o.on.activity,
       // 批准可能等很久，不能让 MCP 工具调用自己超时；太长的输出会一直留在上下文里，截短
       cwd: o.cwd, profile: o.launch.profile, env: { ...o.launch.env, MCP_TOOL_TIMEOUT: "86400000", BASH_MAX_OUTPUT_LENGTH: "12000", MAX_MCP_OUTPUT_TOKENS: "8000", DISABLE_AUTOUPDATER: "1",
         // 说完话以后它只肯等后台任务十分钟，到点就丢下没做完的工作流退出；停不停由用户点
@@ -290,7 +296,7 @@ export function runClaude(o: RunOpts, plug: Plug, verified?: () => void): Run {
   } else say(claudePrompt(o));
   return {
     done,
-    say(text) { if (checking || stopped || p.child.stdin?.writableEnded || p.child.exitCode !== null) return false; pending++; say(text); return true; },
+    say(text, id) { if (checking || stopped || p.child.stdin?.writableEnded || p.child.exitCode !== null) return false; pending.push(id); say(text); return true; },
     stop() { stopped = true; cancelChecks(); p.kill(); },
   };
 }

@@ -1,0 +1,20 @@
+// 一轮断了、在等恢复、重新登录的英文。
+export const turnWords: Record<string, string> = {
+  "消息未保存，草稿仍在，请检查磁盘空间后重试": "Message not saved. Your draft is still here. Check disk space and try again.",
+  "进度未保存，已暂停自动恢复，请检查磁盘空间": "Progress could not be saved. Automatic recovery paused. Check disk space.",
+  "已停止，但未能保存停止状态，请检查磁盘空间后重试": "Stopped, but the stop could not be saved. Check disk space and retry.",
+  "未能删除对话，请重试": "Couldn’t delete the conversation. Try again.",
+  "未能归档对话，请重试": "Couldn’t archive the conversation. Try again.",
+  "未能移除项目，请重试": "Couldn’t remove the project. Try again.",
+  "登录已过期，重新登录后会自动继续": "Sign in again to resume automatically",
+  "服务繁忙，正在重试 {n}/{max}": "Service busy, retrying {n}/{max}",
+  "服务繁忙，正在重试": "Service busy, retrying",
+  "正在检查账号，稍后自动继续": "Checking account, will resume automatically",
+  "暂时没有回应，正在接回原会话": "No response yet, reconnecting to the session",
+  "正在重新连接，消息会在恢复后送出": "Reconnecting. Queued messages will be sent when connected.",
+  "重新登录": "Sign in again",
+  "我已登录，接着做": "I’m signed in, resume",
+  "连续三次等待 {n} 分钟都没有回应，已停止重试": "No response after three {n}-minute waits. Retries stopped.",
+  "连续重试三次仍无法连接，请稍后再试": "Could not connect after three retries. Try again later.",
+  "多次重连仍无法确认登录状态，请稍后再试": "Could not verify sign-in after several retries. Try again later.",
+};

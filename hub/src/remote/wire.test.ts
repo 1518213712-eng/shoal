@@ -87,6 +87,7 @@ fs.writeFileSync(d+"pid",String(process.pid));
 tell(); setInterval(tell,10);
 require("readline").createInterface({input:process.stdin}).on("line",l=>{
   const m=JSON.parse(l); fs.appendFileSync(d+"lines",m.k+"\\n");
+  if(m.k==="text") fs.appendFileSync(d+"typed","1");
   if(m.k==="raw"||m.k==="release") fs.appendFileSync(d+"keyboard",l+"\\n");
   if(["display","fit","pace"].includes(m.k)) fs.appendFileSync(d+"frames",l+"\\n");
   if(m.k==="status") out({k:"status",input:true,screen:true,keys:true});
@@ -202,10 +203,13 @@ it("真实后台和加密网关，假外壳、引擎、电源、剪贴板与两�
     const releases = () => keyboard().filter(e => e.k === "release").length;
     const raw = (down: boolean, again?: true) => a.send({ t: "input", e: { k: "raw", code: "KeyA", down, again } });
     await until(() => fs.existsSync(join(dir, "keyboard")) && releases() === 1);
+    // 回音丢了，切到中转以后重发同一个编号。用下一个有序的按键作栅栏。
+    for (const id of [1, 1, 2, 1, 2]) a.send({ t: "input", id, e: { k: "text", s: "a" } });
     raw(true);
     for (let i = 0; i < 420; i++) raw(true, true);
     raw(false);
     await until(() => keyboard().some(e => e.down === false));
+    expect(fs.readFileSync(join(dir, "typed"), "utf8")).toBe("11");
     const repeated = keyboard().filter(e => e.again);
     expect(repeated.length).toBeGreaterThanOrEqual(40);
     expect(repeated.length).toBeLessThan(420);
@@ -319,12 +323,14 @@ it("真实后台和加密网关，假外壳、引擎、电源、剪贴板与两�
     expect(digest.digest("hex")).toBe(hash(data));
     expect(sum).toBe(hash(data));
     // 同一设备改走另一条连接，原连接没有先发 rest。
-    const previous = a, takeover = releases();
+    const previous = a, takeover = releases(), shown = frames.length;
     raw(true);
     await until(() => keyboard().at(-1)?.down === true);
     a = await connect(base, devices[0], sockets);
     await until(() => releases() > takeover && previous.messages.some(m => m.t === "no" && m.why === "moved"));
     await a.call("desk.open", { lang: "en" });
+    // 新连接 120 毫秒后会自己开一次画面，等它开了再数。
+    await until(() => frames.length > shown);
     for (let i = 0; i < 3; i++) {
       const before = stops, n = frames.length, hidden = releases();
       raw(true);
@@ -451,7 +457,7 @@ async function stand(o: { now?: () => number } = {}) {
       if (m.t === "stop") eye.stops++;
       if (m.t !== "start") return;
       eye.starts++;
-      ws.send(JSON.stringify(eye.bad ? { t: "failed", why: "stream-failed", epoch: m.epoch } : { t: "look", display: "1", w: 1200, h: 800, link: "relay", epoch: m.epoch }));
+      ws.send(JSON.stringify(eye.bad ? { t: "failed", why: "stream-failed", epoch: m.epoch } : { t: "look", display: m.display, w: 1200, h: 800, link: "relay", epoch: m.epoch }));
     });
     await once(ws, "open");
     ws.send(JSON.stringify({ t: "ready", displays: screens }));
@@ -966,10 +972,12 @@ it("手机说要多细的画面：不重开采集；每块屏、每台设备各�
     expect((p.messages.find(m => m.t === "ok") as { can: string[] }).can).toEqual(expect.arrayContaining(["point", "crisp"]));
     // 没说过 fit：采集窗口收到的和从前一字不差
     expect(told.find(m => m.t === "start")).toEqual({ t: "start", display: "1", quality: "auto", ice: expect.anything(), epoch: expect.any(Number) });
-    expect(helper()).toEqual(["display", "auto", 1920]);
+    await vi.waitFor(() => expect(helper()).toEqual(["display", "auto", 1920]));
 
     const starts = s.eye.starts, looks = p.messages.filter(m => m.t === "look").length, epoch = (told.find(m => m.t === "start") as { epoch: number }).epoch;
-    p.send({ t: "input", e: { k: "raw", code: "ShiftLeft", down: true } });
+    expect(p.messages.find(m => m.t === "look")).toMatchObject({ order: epoch });
+    p.send({ t: "input", epoch, id: 1, e: { k: "raw", code: "ShiftLeft", down: true } });
+    await until(() => p.messages.some(m => m.t === "applied" && m.epoch === epoch && m.id === 1));
     p.send({ t: "fit", px: 2556 });
     await both("fit", "auto", 3200);
     for (const [px, still] of [[320, 1280], [1024, 1280], [1025, 1344], [1536, 1920], [3276, 4096], [16384, 4096]]) { p.send({ t: "fit", px }); await both("fit", "auto", still); }
@@ -988,7 +996,13 @@ it("手机说要多细的画面：不重开采集；每块屏、每台设备各�
 
     // 换屏：还没说过的先用刚才那个，说了就各是各的
     p.send({ t: "look", display: "2" }); await both("start", "auto", 2560);
+    await until(() => p.messages.some(m => m.t === "look" && m.display === "2" && m.order === epoch + 1));
+    p.send({ t: "input", epoch, id: 2, e: { k: "text", s: "a" } });
+    p.send({ t: "input", epoch: epoch + 1, id: 1, e: { k: "text", s: "b" } });
+    await until(() => p.messages.some(m => m.t === "applied" && m.epoch === epoch + 1 && m.id === 1));
     p.send({ t: "fit", px: 1200 }); await both("fit", "auto", 1536);
+    expect(fs.readFileSync(join(s.dir, "keyboard"), "utf8").trim().split("\n").at(-1)).toContain("release");
+    expect(fs.readFileSync(join(s.dir, "typed"), "utf8")).toBe("1");
     p.send({ t: "look", display: "1" }); await both("start", "auto", 2560);
     p.send({ t: "look", display: "2" }); await both("start", "auto", 1536);
 

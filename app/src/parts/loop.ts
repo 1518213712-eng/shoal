@@ -9,6 +9,7 @@ import { syncChrome, demoMode, drawSky, drawRail, calm } from "./chrome";
 import { t as tr } from "../../../product/i18n";
 import { welcomeRoute, welcomeApis, welcomeApiCount, showWelcome, welcomeVisible, drawWelcome } from "./welcome";
 import { setPage } from "./pages";
+import { stepWelcome } from "../welcome-view";
 import { shouldShowWelcome } from "../welcome";
 import { drawSide } from "./sidebar";
 import { drawHead, drawCrew } from "./header";
@@ -18,7 +19,7 @@ import { drawLanes } from "./pool";
 import { drawQueue } from "./queue";
 import { $$, $ } from "../bits";
 import { ui, queue } from "../act";
-import { again, due } from "../pace";
+import { again, beat, beating, due, sceneVersion, invalidateScene, setLowPower } from "../pace";
 import { leaveHome, stepHome } from "../home";
 import { redrawPage, paintTheme } from "./theme";
 import { paintWater } from "../tint";
@@ -27,10 +28,12 @@ import { stepQuota } from "../quota";
 import { stepPair } from "../pair";
 import { stepShoal } from "../shoal";
 import { stepTracks } from "../tracks";
+import { redrawTray } from "../tray";
 import { stepMotion } from "../motion";
 
 // ---------- 动作 ----------
 export function go() {
+  invalidateScene();
   S.hover = "";
   questionView.asked = "?";
   sign = "";
@@ -73,11 +76,10 @@ function markSeen() {
 window.addEventListener("focus", markSeen);
 /** 回到窗口时让各家对齐一次；节流，失败不提示（后台没连上时用户本来就看得到）。 */
 let synced = 0;
-/** 额度实时：窗口看得见时每分钟问一次，回到前面时再问一次；不提示，失败不管。 */
+/** 周期检查由后台负责，回到前面时只补到期的成员。 */
 const soft = () => {
   if (document.visibilityState === "visible" && link.on) void call("member.check", { soft: true }).catch(() => {});
 };
-setInterval(soft, 60000);
 const resync = () => {
   soft();
   if (document.visibilityState === "hidden" || !link.on || Date.now() - synced < 30000) return;
@@ -138,19 +140,32 @@ let last = 0,
   sec = 0,
   lang = "",
   drawn = 0,
-  sceneAt = -Infinity;
+  sceneAt = -1;
+let powerAt = -Infinity;
+function checkMode() {
+  if (document.hidden || !link.on || demoMode || performance.now() - powerAt < 4000) return;
+  powerAt = performance.now();
+  void call("power.state", {}).then(data => {
+    if ("lowPower" in data && typeof data.lowPower === "boolean") setLowPower(data.lowPower);
+  }).catch(() => {});
+}
+calm.addEventListener("change", () => { sign = ""; ui.dirty = "all"; });
+window.addEventListener("focus", checkMode);
+document.addEventListener("visibilitychange", checkMode);
+
 let wrong = "";
 /** 一处画错不能让整个窗口停住：记下来，下一帧接着画。 */
 export function loop(t: number) {
-  // 闲着少画几帧（pace.ts）。界面要重画、有活在跑、手机正连着的时候不省
+  // 有活时保持进度更新，只有交互和转场需要满帧。
   const busy =
     !!ui.dirty ||
     liveHere() ||
     S.motion ||
     queue().length > 0 ||
     (S.page === "pair" && A.remote.stage !== "off" && A.remote.stage !== "standby");
-  if (due(t, busy))
+  if (due(t, busy || beating(), !!ui.dirty || S.motion))
     try {
+      beat();
       frame(t);
     } catch (e) {
       const m = String((e as Error).stack ?? e);
@@ -162,10 +177,12 @@ export function loop(t: number) {
   again(loop);
 }
 function frame(t: number) {
+  const secondChanged = Math.floor(t / 1000) !== sec;
   const dt = Math.min(0.06, (t - last) / 1000 || 0);
   last = t;
   if (link.on) {
     if (lang !== A.settings.lang) {
+      checkMode();
       lang = A.settings.lang;
       document.documentElement.lang = lang === "en" ? "en" : "zh-CN";
       rev.n++;
@@ -203,21 +220,28 @@ function frame(t: number) {
     ui.dirty = "";
     drawLive();
     drawn = t;
-  } else if (Math.floor(t / 1000) !== sec) {
+  } else if (secondChanged) {
     sec = Math.floor(t / 1000);
+    if (S.page === "tray" && sec % 60 === 0) redrawTray();
     if (liveHere() || queue().length) drawLive();
     else if (sec % 60 === 0) drawAll();
   } // 正在做的每秒走一格，闲着时一分钟看一次「几分钟前」
-  if (document.hidden && A.remote.stage === "off") return;
+  if (document.hidden) return;
+  if (welcomeVisible && !S.page) return stepWelcome(dt);
   // 整页管理界面看不到水面。保留数据更新、额度和配对页自己的画面。
   if (S.page && !S.table && !S.motion) {
     if (S.page === "quota") stepQuota(dt);
     else if (S.page === "pair") stepPair(dt);
     return;
   }
-  // 减少动态效果只降装饰层的帧率，键盘和对话数据仍然及时更新。
-  if (calm.matches && t - sceneAt < 700 && t !== drawn && !S.motion) return;
-  sceneAt = t;
+  // 静态模式只响应内容、尺寸与交互变化，仍然处理消息和输入。
+  if (t === drawn) invalidateScene();
+  if (calm.matches && sceneAt === sceneVersion() && !S.motion) {
+    if (secondChanged && liveHere()) stepTracks(0, true);
+    if (!S.page && !S.talk) stepHome(0, true);
+    return;
+  }
+  sceneAt = sceneVersion();
   stepWater(calm.matches ? 0 : dt);
   stepShoal(dt, calm.matches);
   stepTracks(dt, calm.matches);

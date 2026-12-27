@@ -16,6 +16,7 @@ import Foundation
 }
 
 @MainActor protocol Peer: AnyObject {
+    var onPulse: (String) -> Void { get set }
     var onAnswer: (String) -> Void { get set }
     var onIce: (IceCandidate) -> Void { get set }
     /** arm 之后第一帧真的画面。 */

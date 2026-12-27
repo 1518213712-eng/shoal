@@ -60,7 +60,7 @@ func handle(_ m: Message) {
     case "stopFrames": frames?.end(); frames = nil
     case "fit": if let q = m["quality"] as? String, let s = m["still"] as? Int { note("fit"); frames?.fit(q, s) }
     case "pace": if let e = m["edge"] as? Int { note("pace\(e)"); frames?.pace(e, m["gap"] as? Int ?? 0) }
-    case "click": mark.toggle(); show(mark ? marked : pages[0])
+    case "click": mark.toggle(); note("click\(mark ? 1 : 0)"); show(mark ? marked : pages[0])
     default: break
     }
 }

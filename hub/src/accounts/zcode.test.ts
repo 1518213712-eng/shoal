@@ -94,9 +94,9 @@ it("本机设置：只看有没有带密钥的来源和模型名；现行格式�
   expect(parseProviderConfig(null)).toEqual({ keyed: false, models: [] });
   const old = parseLegacyProviders([{ id: "a", apiKey: "", models: ["x"] }, { id: "b", apiKey: KEY, endpoints: { openai: "https://api.z.ai/api/coding/paas/v4" }, models: ["glm-5"] }]);
   expect(old).toMatchObject({ keyed: true, models: ["glm-5"], zhipu: { apiKey: KEY } });
-  // 没有文件：没登录
+  // 没有文件：无法判断登录状态
   expect(readZcode(dir)).toEqual({ keyed: false, models: [] });
-  expect(zcodeFacts(dir)).toMatchObject({ state: "login" });
+  expect(zcodeFacts(dir).state).toBeUndefined();
   put(PROVIDER, providers("https://open.bigmodel.cn/api/coding/paas/v4"));
   expect(zcodeFacts(dir)).toMatchObject({ state: "ready", models: [{ id: "glm-5.1" }] });
   expect(JSON.stringify(zcodeFacts(dir))).not.toContain(KEY);
@@ -167,7 +167,7 @@ it("账号登录：只看凭据文件的键名（值是加密的），算登录�
   expect(zcodeFacts(dir)).toMatchObject({ state: "ready", quota: { page: "https://z.ai/manage-apikey/coding-plan/personal/my-plan" } });
   fs.writeFileSync(file, JSON.stringify({ "oauth:zai_cn:access_token": "", "zcodejwttoken": "x" }));
   expect(zcodeAccount(dir)).toBeUndefined();
-  expect(zcodeFacts(dir)).toMatchObject({ state: "login" });
+  expect(zcodeFacts(dir).state).toBeUndefined();
 });
 
 it("命令行：没单独装 zcode 时认客户端自带的那份，标成随客户端更新", () => {

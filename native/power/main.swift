@@ -11,6 +11,7 @@ func locked() -> Bool? {
 func state() throws {
     var result: [String: Any] = [:]
     result["locked"] = locked()
+    if #available(macOS 12.0, *) { result["lowPower"] = ProcessInfo.processInfo.isLowPowerModeEnabled }
     var ids = [CGDirectDisplayID](repeating: 0, count: 32)
     var count: UInt32 = 0
     if CGGetOnlineDisplayList(UInt32(ids.count), &ids, &count) == .success, count > 0, count < ids.count {

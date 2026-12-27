@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Job } from "../../product/contract";
 import { mark } from "../../product/trail";
 import { lane, reach, squeeze, stack } from "./course";
@@ -45,4 +45,47 @@ describe("时间摆到格子上", () => {
     expect(stack([[0, 10], [2, 6], [6, 9], [10, 12], [11, 20]])).toEqual([0, 1, 1, 0, 1]);
     expect(Math.max(...stack(Array.from({ length: 12 }, (_, i): [number, number] => [i, 100])))).toBe(11);
   });
+});
+
+it("航迹批量量宽，复用节点交回后不再每半秒重画，离开后不沿用旧跨度", async () => {
+  const order: string[] = [], strokes: number[] = [];
+  const canvas = (id: string) => ({
+    dataset: { job: id }, parentElement: { querySelector: () => null },
+    get clientWidth() { order.push("read"); return 50; },
+    getContext: () => ({ clearRect: () => order.push("paint"), fillRect: (x: number) => strokes.push(x) }),
+  });
+  const lines = [canvas("a"), canvas("b")];
+  const card = { dataset: { k: "card" }, style: { setProperty() {} }, querySelectorAll: () => lines, querySelector: () => null };
+  vi.stubGlobal("document", { querySelector: () => ({ querySelectorAll: () => [card] }) });
+  vi.stubGlobal("ResizeObserver", class { observe() {} });
+  vi.stubGlobal("devicePixelRatio", 1);
+  vi.doMock("./live", () => ({ latest: new Map() }));
+  vi.doMock("./water", () => ({ colorOf: () => "#000" }));
+  vi.doMock("./state", () => ({ S: { night: false } }));
+  vi.doMock("./data", () => ({ tick: String }));
+  const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
+  try {
+    const { seeTracks, stepTracks } = await import("./tracks");
+    const show = (state: string, to?: number) => seeTracks({ subs: ["a", "b"].map(id => ({
+      id, state, job: { id, from: 0, to, state },
+    })) } as unknown as import("./data").Talk);
+    show("work");
+    stepTracks(0, true);
+    expect(order).toEqual(["read", "read", "paint", "paint"]);
+    show("done", 30000);
+    stepTracks(0, true);
+    order.length = 0;
+    clock.mockReturnValue(2000);
+    stepTracks(0, true);
+    expect(order).toEqual([]);
+    seeTracks();
+    show("done", 1000);
+    strokes.length = 0;
+    stepTracks(0.01, false);
+    expect(strokes.at(-1)).toBe(45);
+  } finally {
+    clock.mockRestore();
+    vi.unstubAllGlobals();
+    for (const name of ["./live", "./water", "./state", "./data"]) vi.doUnmock(name);
+  }
 });

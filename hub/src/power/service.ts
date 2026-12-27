@@ -52,32 +52,19 @@ export function powerService(o: Options) {
       told = true;
     }
   };
-  const refresh = async () => {
-    const rev = ++revision;
-    state.invalidate();
-    const data = await state.snapshot();
-    if (closed || rev !== revision) return;
-    left = data.battery?.left;
-    ac ??= data.ac;
-    if (locked === undefined) locked = data.locked;
+  // server 已有每分钟一次的 refresh。只有防睡或低电量提醒需要电量，不顺带查网卡和磁盘。
+  const refresh = async (event = false) => {
+    if (closed) return;
+    sync();
+    if (!event && !(awake.on && wanted()) && !pool.going()) return;
+    const rev = revision;
+    const data = await state.battery().catch(() => undefined);
+    if (!data || closed || rev !== revision) return;
+    if (!event || ac === undefined) ac = data.ac ?? ac;
+    if (data.battery) left = data.battery.left;
     sync();
     o.battery();
   };
-  // 电量往下掉没有事件，只能自己看。外壳退了、后台还在干活时，接电拔电也靠它。
-  const poll = setInterval(() => {
-    sync();
-    if (!awake.on || !wanted()) return;
-    const rev = revision;
-    void state.battery().then(data => {
-      // 查的这会儿刚好拔了电：手里这份是旧的。
-      if (closed || rev !== revision) return;
-      if (data.ac !== undefined) ac = data.ac;
-      left = data.battery?.left;
-      sync();
-      o.battery();
-    });
-  }, 60_000);
-  poll.unref();
 
   // 同一件事不叠着做。关机要等系统一分钟，这期间仍要能点亮屏幕去看是谁拦着。
   const doing = new Set<string>();
@@ -107,12 +94,15 @@ export function powerService(o: Options) {
   };
 
   const local = {
-    "power.state": async (): Promise<PowerState> => ({ ...await state.state(), allowed: existsSync(marker) }),
+    "power.state": async (desktop = false): Promise<PowerState> => {
+      try { return { ...await state.state(desktop), allowed: existsSync(marker) }; }
+      catch (e) { throw e instanceof PowerError ? e : new PowerError(t("暂时读不到电源状态，请稍后再试")); }
+    },
     "power.awake": async ({ on }: { on: boolean }) => { awake.set(on); await refresh(); return {}; },
   };
   const calls = {
     ...local,
-    "power.state": async (): Promise<PowerState> => ({ ...await local["power.state"](), ...(timer() ? { old: true as const } : {}) }),
+    "power.state": async (): Promise<PowerState> => ({ ...await local["power.state"](true), ...(timer() ? { old: true as const } : {}) }),
     "power.clean": () => once("clean", async () => { await removeTimer(run); return {}; }),
     "power.allow": async () => {
       try {
@@ -124,6 +114,7 @@ export function powerService(o: Options) {
   };
   const controls = {
     ...local,
+    "power.state": () => local["power.state"](),
     wake: ({ macs }: { macs: string[] }) => wake(macs),
     "power.do": ({ do: what }: { do: PowerDo }) => once(what, async () => {
       if (what === "off" && !existsSync(marker)) throw new PowerError(t("请先在电脑上允许群游关机"));
@@ -165,14 +156,15 @@ export function powerService(o: Options) {
       }
       if (m.why === "suspend") { tell(); return; }
       if (m.why === "resume") tell(true);
+      if (m.locked !== undefined) { locked = m.locked; state.lockChanged(locked); }
+      if (m.why === "lock" || m.why === "unlock") return;
+      revision++;
+      state.invalidate();
       ac = m.ac;
       left = undefined;
-      locked = m.locked;
-      if (locked !== undefined) state.lockChanged(locked);
-      sync();
       if (ac) o.battery();
-      await refresh();
+      await refresh(true);
     },
-    close() { closed = true; clearInterval(poll); awake.close(); },
+    close() { closed = true; awake.close(); },
   };
 }

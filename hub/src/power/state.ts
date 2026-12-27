@@ -1,9 +1,10 @@
 import type { PowerState } from "../../../product/desk";
-import { execute, type Run } from "./actions";
+import { t } from "../../../product/i18n";
+import { PowerError, execute, type Run } from "./actions";
 import { macAddress, broadcast, type Network } from "./wake";
 
 type Snapshot = Partial<PowerState> & Pick<PowerState, "awake" | "nets">;
-type Probe = Pick<PowerState, "locked" | "dark"> & { ports?: Record<string, boolean> };
+type Probe = Pick<PowerState, "locked" | "dark"> & { lowPower?: boolean; ports?: Record<string, boolean> };
 
 export function battery(text: string): Partial<PowerState> {
   const source = text.match(/Now drawing from '(AC|Battery) Power'/)?.[1];
@@ -43,53 +44,72 @@ export function powerState(options: {
   const read = async (bin: string, ...args: string[]) => {
     try { return await run(bin, args); } catch { return ""; }
   };
+  function bounded<T>(work: Promise<T>) {
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new PowerError(t("电源查询超时，请稍后再试"))), 4000);
+      work.then(resolve, reject).finally(() => clearTimeout(timer));
+    });
+  }
+  // 到期从拿到结果算起。事件作废旧一轮时，迟来的结果不能覆盖新一轮。
+  function cached<T>(load: () => Promise<T>) {
+    let pending: Promise<T> | undefined, expires = 0;
+    return {
+      clear() { pending = undefined; },
+      get() {
+        if (pending && now() < expires) return pending;
+        expires = Infinity;
+        const work = pending = bounded(load());
+        work.then(() => { if (work === pending) expires = now() + 4000; },
+          () => { if (work === pending) pending = undefined; });
+        return work;
+      },
+    };
+  }
+  const cell = cached(async () => battery(await read("/usr/bin/pmset", "-g", "batt")));
   async function collect() {
-    // 串行查询，避免短时间起一批子进程。
-    const values = battery(await read("/usr/bin/pmset", "-g", "batt"));
-    const model = values.laptop ? "" : (await read("/usr/sbin/sysctl", "-n", "hw.model")).trim();
+    const started = now();
+    // 保留串行，超时后不再启动下一条命令。
+    const query = (bin: string, ...args: string[]) => now() - started >= 4000 ? "" : read(bin, ...args);
+    const values = { ...await cell.get() };
+    const model = values.laptop ? "" : (await query("/usr/sbin/sysctl", "-n", "hw.model")).trim();
     if (values.laptop === undefined && /^MacBook/.test(model)) values.laptop = true;
     if (values.laptop === undefined && /^(?:Macmini|MacPro|iMac|MacStudio)/.test(model)) values.laptop = false;
     if (values.laptop === undefined && /^Mac\d+,\d+$/.test(model) && values.ac === true) {
-      const profile = await read("/usr/bin/pmset", "-g", "custom");
+      const profile = await query("/usr/bin/pmset", "-g", "custom");
       if (/AC Power:/.test(profile)) values.laptop = /Battery Power:/.test(profile);
     }
-    const boot = (await read("/usr/sbin/sysctl", "-n", "kern.boottime")).match(/\bsec = (\d+)/);
+    const boot = (await query("/usr/sbin/sysctl", "-n", "kern.boottime")).match(/\bsec = (\d+)/);
     if (boot) values.up = Number(boot[1]) * 1000;
-    const status = await read("/usr/bin/fdesetup", "status");
+    const status = await query("/usr/bin/fdesetup", "status");
     if (/^FileVault is (On|Off)\./.test(status)) values.vault = status.startsWith("FileVault is On.");
     let probe: Probe = {};
-    try { probe = JSON.parse(await read(options.helper, "state")) ?? {}; } catch { /* 未随包安装时仍返回其他读数 */ }
-    const { nets, routes } = interfaces(await read("/sbin/ifconfig", "-a"), probe.ports);
+    try { probe = JSON.parse(await query(options.helper, "state")) ?? {}; } catch { /* 未随包安装时仍返回其他读数 */ }
+    const { nets, routes } = interfaces(await query("/sbin/ifconfig", "-a"), probe.ports);
     const { ports, ...display } = probe;
     return { values: { ...values, ...display, nets }, routes };
   }
-  let cache: ReturnType<typeof collect> | undefined, expires = 0;
+  const cache = cached(collect);
   let lockEvent: boolean | undefined;
-  function get() {
-    if (!cache || expires <= now()) {
-      expires = now() + 4000;
-      cache = collect();
-    }
-    return cache;
-  }
-  async function snapshot(): Promise<Snapshot> {
-    const { values } = await get();
+  function invalidate() { cache.clear(); cell.clear(); }
+  async function snapshot(local = false): Promise<Snapshot> {
+    const { values } = await cache.get();
     const data = structuredClone(values);
+    if (!local) delete data.lowPower;
     if (data.locked === undefined && lockEvent !== undefined) data.locked = lockEvent;
     return { ...data, awake: options.awake() };
   }
   return {
     snapshot,
     /** 只问电池。拔了电以后每分钟要看一次，不必把别的都查一遍。 */
-    battery: async () => battery(await read("/usr/bin/pmset", "-g", "batt")),
-    async state(): Promise<PowerState> {
-      const data = await snapshot();
+    battery: async () => structuredClone(await cell.get()),
+    async state(local = false): Promise<PowerState> {
+      const data = await snapshot(local);
       const missing = (["laptop", "ac", "up", "vault"] as const).filter(key => data[key] === undefined);
       if (missing.length) throw new Error("PowerState: " + missing.join(", "));
       return data as PowerState;
     },
-    networks: async () => structuredClone((await get()).routes),
-    invalidate() { cache = undefined; },
-    lockChanged(locked: boolean) { lockEvent = locked; cache = undefined; }
+    networks: async () => structuredClone((await cache.get()).routes),
+    invalidate,
+    lockChanged(locked: boolean) { lockEvent = locked; invalidate(); }
   };
 }

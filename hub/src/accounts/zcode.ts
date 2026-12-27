@@ -5,7 +5,6 @@
 import fs from "node:fs";
 import { join } from "node:path";
 import type { Member } from "../../../product/contract";
-import { t } from "../../../shared/i18n";
 import { model } from "./quota";
 
 const isObj = (v: unknown): v is Record<string, any> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -103,5 +102,6 @@ export function zcodeFacts(home: string | undefined): Partial<Member> {
   const cfg = readZcode(home), account = zcodeAccount(home);
   if (cfg.keyed) return { state: "ready", why: undefined, models: cfg.models.map(model) };
   if (account) return { state: "ready", why: undefined, models: [], quota: { page: usagePage[account] } };
-  return { state: "login", why: t("请先登录"), models: [] };
+  // 本地文件缺失或读不出不能证明用户退出了登录。
+  return {};
 }

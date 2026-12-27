@@ -1,5 +1,5 @@
 import { by, close, button, el, icon, option, panel, row, small, t, tile } from "./base";
-import { call, can, client, connection, desk, run, toggle, whenBack } from "./api";
+import { call, can, client, connection, routeHint, desk, run, toggle, whenBack } from "./api";
 import { running } from "./facts";
 import { power, powerRow } from "./power";
 
@@ -49,6 +49,8 @@ export function computer() {
   const disconnect=option("断开连接","leave",()=>{close();by("btn-disconnect").click();});
   d.classList.add("computer");
   d.append(preview,level);
+  const why = routeHint(client.snapshot());
+  if (why) d.append(small(why));
   if (can("power")) {
     d.append(powerRow("power", tile));
     if (can("unlock")) d.append(small(t("锁屏、熄屏以后，随时能在这里点亮和解锁")));

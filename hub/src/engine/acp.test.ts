@@ -58,3 +58,14 @@ it("续上的会话已经在计划档时不改成别的档", async () => {
   expect(done.ok).toBe(true);
   expect(methods).not.toContain("session/set_mode");
 });
+
+it("ACP 只在 session/prompt 回包时确认本批，运行时不接插话", async () => {
+  fakeProc(["plan"], false, "plan");
+  const accepted = vi.fn(), heard = vi.fn();
+  const run = runAcp({ ...base, on: { ...events(), accepted, heard } }, plug, { own: () => false }, { name: "Grok", fixed: true, args: [] });
+  expect(run.say("test", "id")).toBe(false);
+  expect(accepted).not.toHaveBeenCalled();
+  expect((await run.done).ok).toBe(true);
+  expect(accepted).toHaveBeenCalledTimes(1);
+  expect(heard).not.toHaveBeenCalled();
+});

@@ -76,6 +76,7 @@ final class FakeClock: Clock {
     }
     func say(_ m: JSON) { guard isOpen, let c = channel else { return }; onData(c.seal(FrameKind.json, encode(m))) }
     func jpeg(_ b: [UInt8] = [1]) { guard isOpen, let c = channel else { return }; onData(c.seal(FrameKind.jpeg, b)) }
+    func parcel(_ b: [UInt8]) { guard isOpen, let c = channel else { return }; onData(c.seal(FrameKind.parcel, b)) }
     func types() -> [String] { got.compactMap { $0["t"] as? String } }
     func last(_ t: String) -> JSON? { got.last { $0["t"] as? String == t } }
 }
@@ -100,6 +101,7 @@ final class FakeClock: Clock {
     }
 }
 @MainActor final class FakePeer: Peer {
+    var onPulse: (String) -> Void = { _ in }
     var onAnswer: (String) -> Void = { _ in }, onIce: (IceCandidate) -> Void = { _ in }, onFrame: () -> Void = {}, onChannel: (Bool) -> Void = { _ in }, onHealth: (PeerHealth) -> Void = { _ in }, onTrack: (AnyObject) -> Void = { _ in }
     var channelOpen = false, armed = 0, sent: [String] = [], closed = false, ices = 0
     func start(offer: String) { onAnswer("answer") }

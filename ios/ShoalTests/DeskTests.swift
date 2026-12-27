@@ -11,8 +11,8 @@ import CryptoKit
     private func object(_ data: Data) throws -> JSON {
         try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? JSON)
     }
-    private func oracle(_ link: DeskLink) throws {
-        let names = try XCTUnwrap(ask(["op":"desk-reset"])["methods"] as? [String])
+    private func oracle(_ link: DeskLink, long: Bool = false) throws {
+        let names = try XCTUnwrap(ask(["op":"desk-reset","long":long])["methods"] as? [String])
         XCTAssertTrue(names.contains(Methods.jobs.name))
         link.send = { [weak link] data in
             do {
@@ -52,6 +52,57 @@ import CryptoKit
         let work = try JSONDecoder().decode(DeskTalk.Work.self,from:Data(encode(rich)))
         XCTAssertEqual(work.trail?.n,"90"); XCTAssertEqual(work.from,1000)
         XCTAssertEqual(work.to,2500); XCTAssertEqual(work.now,"x"); XCTAssertEqual(work.effort,.high)
+    }
+    func testRestoreKeepsPushesWhileWaiting() throws {
+        let link = DeskLink(clock: FakeClock())
+        try oracle(link)
+        var calls = [Data]()
+        link.send = { calls.append($0); return true }
+        link.page("a", restoring: true)
+        let n = try XCTUnwrap(try object(calls[0])["n"])
+        func push(_ p: JSON) { link.receive(Data(encode(["t":"push","p":p]))) }
+        for id in ["41","43"] {
+            push(["t":"item","thread":"a","item":["id":id,"t":"say","at":1,"text":"new"]])
+        }
+        push(["t":"item-gone","thread":"a","id":"42"])
+        let rows: [JSON] = ["40","41","42"].map { ["id":$0,"t":"say","at":1,"text":"old"] }
+        let page: JSON = ["items":rows,"more":true]
+        link.receive(Data(encode(["t":"back","n":n,"ok":true,"data":page])))
+        XCTAssertEqual(link.recent.items.suffix(3).map(\.id), ["40","41","43"])
+        XCTAssertEqual(link.recent.items.suffix(2).compactMap(\.text), ["new","new"])
+    }
+
+    func testRestoreMovesHistoryItemToTail() throws {
+        let link = DeskLink(clock: FakeClock())
+        try oracle(link)
+        link.page("a", older: true)
+        let ids = (4...42).map(String.init) + ["0"]
+        let rows: [JSON] = ids.map { ["id":$0,"t":"say","at":1,"text":"new"] }
+        link.send = { [weak link] bytes in
+            guard let call = try? JSONSerialization.jsonObject(with: bytes) as? JSON,
+                  let n = call["n"] else { return false }
+            let page: JSON = ["items":rows,"more":true]
+            link?.receive(Data(encode(["t":"back","n":n,"ok":true,"data":page])))
+            return true
+        }
+        link.page("a", restoring: true)
+        XCTAssertEqual(link.recent.items.map(\.id), ["1","2","3"] + ids)
+        XCTAssertEqual(link.recent.items.last?.text, "new")
+        XCTAssertEqual(link.recent.cursor, "1")
+        XCTAssertFalse(link.recent.more)
+    }
+    func testLongThreadWhileStreaming() throws {
+        let link = DeskLink(clock: FakeClock())
+        try oracle(link, long: true)
+        for page in 1...11 {
+            if page > 1 { link.page("a", older: true) }
+            let pushes = try XCTUnwrap(ask(["op":"drain"])["list"] as? [JSON])
+            for m in pushes { link.receive(Data(encode(m))) }
+            let recent = link.recent
+            XCTAssertEqual(recent.items.map(\.id), (max(0, 403 - page * 40)..<403).map(String.init))
+            XCTAssertEqual(recent.items.last?.text, "🐟" + String(repeating: "x", count: page))
+            XCTAssertEqual(recent.more, page < 11)
+        }
     }
     func testSessionPagesPushAndUpload() async throws {
         let clock = FakeClock(), link = DeskLink(clock:clock)

@@ -116,7 +116,8 @@ const sink = (key: string, i: number, n: number, y = geo.H - 46) => {
 
 /** 池子这会儿多宽、要变到多宽。没活在跑时收窄，把地方让给对话；有活了再撑开。变的时候滑过去，不跳。 */
 let poolNow = -1, poolWant = 0, poolKey = "";
-export const calmly = matchMedia("(prefers-reduced-motion: reduce)");
+import { calm as calmly, invalidateScene } from "./pace";
+export { calmly };
 export function layout(hard = false) {
   const W = (geo.W = box.clientWidth), H = (geo.H = box.clientHeight);
   const wide = W > 800, home = !S.talk, page = !!S.page && !S.table;
@@ -352,6 +353,7 @@ function wade(W: number, H: number, TOP: number, PL: number, poolW: number, wide
 }
 
 export function resize() {
+  invalidateScene();
   const w = box.clientWidth, h = box.clientHeight;
   if (!w || !h) return;
   paint.resize(w, h, Math.min(w * h > 950000 ? 1.5 : 2, devicePixelRatio), w < 700 ? 3 : 4);
@@ -675,21 +677,29 @@ function readVeil() {
   };
   const chat = document.querySelector<HTMLElement>("#chat"), work = document.querySelector<HTMLElement>("#work");
   if (chat && work && chat.offsetParent) {
-    const view = chat.getBoundingClientRect();
-    // 对话一条一条看，不在屏幕里的整条跳过
-    for (const row of document.querySelector("#talk")?.children ?? []) { const r = row.getBoundingClientRect(); if (r.bottom >= view.top && r.top <= view.bottom) text(row, view); }
+    const view = chat.getBoundingClientRect(), all = work.getBoundingClientRect(), talk = work.querySelector("#talk");
+    const controls = "time, button, a, input, textarea, select, [role=button]";
+    const measure = (e: Element) => {
+      const r = e.getBoundingClientRect();
+      if (r.width && (e as HTMLElement).offsetParent) push(r, 0, 6, chat.contains(e) ? view : all);
+    };
+    // 沿着通往正文的那条路径拆开查，避免在几千条消息里匹配选择器。
+    const visit = (root: Element) => {
+      if (root.matches(controls)) measure(root);
+      if (root === talk) {
+        for (const row of scroll.visibleRows(root, view)) { text(row, view); visit(row); }
+      } else if (talk && root.contains(talk)) {
+        for (const child of root.children) visit(child);
+      } else root.querySelectorAll(controls).forEach(measure);
+    };
+    visit(work);
     for (const id of ["#crew", "#head"]) { const e = document.querySelector(id); if (e) text(e, e.getBoundingClientRect()); }
-    const all = work.getBoundingClientRect();
-    for (const e of work.querySelectorAll("time, button, a, input, textarea, select, [role=button]")) {
-      const r = e.getBoundingClientRect(), inChat = chat.contains(e);
-      if (r.width && (e as HTMLElement).offsetParent) push(r, 0, 6, inChat ? view : all);
-    }
   }
   veil = out;
 }
 // 读布局比合成点阵更贵。静止时不测量，流式回复时合并到每秒五次。
 let veilDirty = true;
-const invalidateVeil = () => { veilDirty = true; veilAt = 0; };
+const invalidateVeil = () => { invalidateScene(); veilDirty = true; veilAt = 0; };
 const work = document.querySelector("#work")!;
 new MutationObserver(() => { veilDirty = true; }).observe(work,{childList:true,subtree:true,characterData:true});
 const resized = new ResizeObserver(invalidateVeil);
@@ -714,7 +724,7 @@ export const render = (dt: number) => {
     if (veilDirty && (!veilAt || performance.now() - veilAt > 200)) { veilDirty = false; readVeil(); }
     paint.veil = veil;
   } else paint.veil = null;
-  if (geo.W) paint.render((tucked ? { ...pool, sharks: [] } : moving.size ? { ...pool, sharks: pool.sharks.filter(visible) } : pool) as unknown as World, dt || 0.016);
+  if (geo.W) paint.render((tucked ? { ...pool, sharks: [] } : moving.size ? { ...pool, sharks: pool.sharks.filter(visible) } : pool) as unknown as World, dt);
 };
 
 // ---------- 鼠标 ----------
@@ -771,28 +781,33 @@ const drop = (e: PointerEvent) => {
   // 系统打断拖动（切走窗口、触控板手势）不是放手：回到原位，不能当成拖到空处、从分工里拿掉。
   if (e.type === "pointercancel") { if (d.zone === "tray" && d.moved) pool.remove(d.key); return void layout(); }
   if (!d.moved) return void onTap(slots.find((s) => s.key === d.key)!);
-  move(d, to, to ? slots.filter((s) => s.lane === to.lane.id && s.zone === to.zone && s.key !== d.key && s.x - s.L * 0.5 < p.x).length : 0);
-  if (d.zone === "tray") { const g = pool.get(d.key); pool.remove(d.key); const put = to && [...to.lane[to.zone]].find((s) => s.who === d.id); if (g && put) { const key = `${put.who}|${put.model}#${to.lane.id}`; if (!pool.get(key)) { g.key = key; pool.sharks.push(g); } } }
-  layout(); saveLanes();
+  const placed = move(d, to, to ? slots.filter((s) => s.lane === to.lane.id && s.zone === to.zone && s.key !== d.key && s.x - s.L * 0.5 < p.x).length : 0);
+  if (d.zone === "tray") { const g = pool.get(d.key); pool.remove(d.key); const put = placed; if (g && put && to) { const key = `${put.who}|${put.model}#${to.lane.id}`; if (!pool.get(key)) { g.key = key; pool.sharks.push(g); } } }
+  layout(); if (placed || !to && d.zone !== "tray") saveLanes();
 };
 canvas.addEventListener("pointerup", drop); canvas.addEventListener("pointercancel", drop);
 /** 拿起一个成员放到别处：从原来的区拿掉，放不进去就放回原位。to 为空是放回无处，等于从分工里去掉。鲨鱼拖和窄窗口里拖条目共用。 */
 export function move(d: { lane: string; zone: Spot["zone"]; id: string; model: string }, to: { lane: Lane; zone: "team" | "spare" } | null, i: number) {
   const from = TABLE.find((l) => l.id === d.lane);
-  const kept = from && d.zone !== "tray" ? from[d.zone].find((s) => s.who === d.id && s.model === d.model) : undefined;
-  if (from && d.zone !== "tray") from[d.zone] = from[d.zone].filter((s) => !(s.who === d.id && s.model === d.model));
-  if (to) {
-    if (!add(to.lane, to.zone, d.id, d.zone === "tray" ? undefined : d.model, i)) { if (from && kept) from[d.zone as "team" | "spare"].push(kept); }
-    else if (kept) { const s = to.lane[to.zone].find((x) => x.who === kept.who && x.model === kept.model); if (s) Object.assign(s, kept); }
+  const source = from && d.zone !== "tray" ? from[d.zone] : undefined;
+  const at = source?.findIndex(s => s.who === d.id && s.model === d.model) ?? -1;
+  const kept = at < 0 ? undefined : source?.splice(at, 1)[0];
+  if (!to) return;
+  const put = add(to.lane, to.zone, d.id, d.zone === "tray" ? undefined : d.model, i);
+  if (kept) {
+    if (!put) source!.splice(at, 0, kept);
+    else Object.assign(put, kept, { model: put.model });
   }
+  return put;
 }
 /** 放进某一类。同一家再放一次就换它的另一个模型；满三个就放不进去。 */
-export function add(l: Lane, zone: "team" | "spare", who: string, model?: string, i = l[zone].length): boolean {
+export function add(l: Lane, zone: "team" | "spare", who: string, model?: string, i = l[zone].length) {
   const used = [...l.team, ...l.spare].filter((s) => s.who === who).map((s) => s.model), all = modelsOf(who), m = model !== undefined && !used.includes(model) ? model : all.length ? all.find((x) => !used.includes(x)) : used.length ? undefined : "";
-  if (m === undefined) { onFull(t("{name} 的全部模型均已在「{lane}」中", { name: ai(who).name, lane: l.name })); return false; }
-  if (l[zone].length >= MOST) { onFull(zone === "team" ? t("「{lane}」最多配置 {n} 项，请先移除一项", { lane: l.name, n: MOST }) : t("备选最多配置 {n} 项，请先移除一项", { n: MOST })); return false; }
-  l[zone].splice(i, 0, slot(who, m || undefined));
-  return true;
+  if (m === undefined) { onFull(t("{name} 的全部模型均已在「{lane}」中", { name: ai(who).name, lane: l.name })); return; }
+  if (l[zone].length >= MOST) { onFull(zone === "team" ? t("「{lane}」最多配置 {n} 项，请先移除一项", { lane: l.name, n: MOST }) : t("备选最多配置 {n} 项，请先移除一项", { n: MOST })); return; }
+  const put = slot(who, m || undefined);
+  l[zone].splice(i, 0, put);
+  return put;
 }
 export const amber = AMBER;
 

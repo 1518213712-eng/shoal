@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
-import { sweep } from "./own";
+import { sweep, drain } from "./own";
 import { serve } from "./server";
 import { buildOf, leftAt } from "../../shared/hub";
 import type { FromShell } from "../../product/shell";
@@ -28,8 +28,9 @@ const key = process.send
   ? await new Promise<string>((r) => { process.once("message", (m: Msg) => r(m?.key && m.key.length >= 32 ? m.key : randomBytes(32).toString("hex"))); tell({ t: "key?" }); })
   : process.env.SHARK_KEY || randomBytes(32).toString("hex");
 delete process.env.SHARK_KEY;
-process.on("uncaughtException", (e) => log(`uncaught: ${e.stack ?? e.message}`));
-process.on("unhandledRejection", (e) => log(`unhandled: ${e instanceof Error ? e.stack : String(e)}`));
+// 异常消息和栈可能带有命令参数、路径或对话正文。
+process.on("uncaughtException", () => log("后台未捕获异常"));
+process.on("unhandledRejection", () => log("后台异步任务异常"));
 try {
   const mark = leftAt(dir); let awake: ChildProcess | undefined, quiet = 0, watch: NodeJS.Timeout | undefined;
   const early: Msg[] = [];
@@ -42,7 +43,10 @@ try {
   tell({ t: "ready", port: h.port });
   void h.carryOn();
   let closing = false;
-  const bye = (quit = false) => { if (closing) return; closing = true; clearInterval(watch); awake?.kill(); fs.rmSync(mark, { force: true }); setTimeout(() => process.exit(0), 4000).unref(); void h.close(quit).finally(() => process.exit(0)); };
+  const bye = (quit = false) => { if (closing) return; closing = true; clearInterval(watch); awake?.kill(); fs.rmSync(mark, { force: true }); setTimeout(() => process.exit(0), 15000).unref(); void h.close(quit).catch(() => log("后台关闭时发生异常")).then(async () => {
+    await drain().catch(() => log("无法确认子进程已退出"));
+    process.exit(0);
+  }); };
   const hear = (m: Msg) => {
     if (m?.t === "busy?") tell({ t: "busy", n: h.going() });
     if (m?.t === "bye") bye(true);

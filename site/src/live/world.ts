@@ -1,6 +1,6 @@
 // 屏里那台 Mac 的后台。状态只有这一份：Mac 的界面收它的推送，手机经真的 DeskSession 收同一份，所以两边对得上。
 // 状态一律换新的、不改旧的：每一刻都能留个底，夜里来回拖就是在底片之间跳，再把差的那点推出去。
-import type { AppState, Ask, Calls, Item, Push, Settings, Talk } from "../../../product/contract";
+import type { AppState, Ask, Calls, Item, Push, Settings, Talk, ThreadPage } from "../../../product/contract";
 import { atId } from "../../../product/positions";
 import { back, clock } from "./globals";
 import { disk } from "./stub";
@@ -112,14 +112,15 @@ export const world = {
     const en = this.lang === "en", k = this.talk(id); if (!k) return;
     const from = clock.date(), key = `v${from}${Math.floor(clock.now)}`, short = asked.length > 24 ? asked.slice(0, 24) + "…" : asked;
     const text = en ? `This is the demo on the website, so no real AI is connected and nothing was changed.\n\nIn the app, “${short}” goes to your own Claude, which plans the work, hands it out by your lanes and checks what comes back.` : `这里是官网上的演示，没有接上真的 AI，所以什么都没有改。\n\n装好群游以后，「${short}」会交给你自己的 Claude：它先想怎么分，按你的分工表派出去，交回来再核对。`;
-    this.patch(id, { state: "work", touched: from, rounds: [...k.rounds, { from }] });
+    this.patch(id, { state: "work", pause: undefined, quotaWait: undefined, touched: from, rounds: [...k.rounds, { from }] });
     let n = 0; const step = Math.ceil(text.length / 26), item = (live: boolean): Item => ({ id: key, at: from + 700, t: "say", text: text.slice(0, n), ...(live ? { live: true } : {}) }) as Item;
     const type = () => {
-      const now = this.talk(id); if (!now || now.state === "done") return;
+      const now = this.talk(id); if (!now || now.state === "done" || now.rounds.at(-1)?.from !== from) return;
       n = Math.min(text.length, n + step); this.push({ t: "item", thread: id, item: item(n < text.length) });
       if (n < text.length) return void back.timeout(type, 60);
       const to = clock.date(); this.push({ t: "item", thread: id, item: { id: key + "e", at: to, t: "end", ms: to - from, jobs: 0, files: 0 } as Item });
       this.patch(id, { state: "done", touched: to, seen: to, end: text.slice(0, 120), rounds: now.rounds.map((r, i) => i === now.rounds.length - 1 ? { ...r, to } : r) });
+      this.flush(id);
     };
     back.timeout(type, 900);
   },
@@ -144,10 +145,52 @@ export const world = {
   },
 };
 
+// 演示记录都在内存里，分页边界仍要和 Store.tail、Store.view 一致。
+const encoder = new TextEncoder();
+const size = (s: string) => encoder.encode(s).length;
+function weight(it: Item) {
+  if (it.t === "me" || it.t === "say") return 80 + size(it.text);
+  if (it.t === "steps") return it.list.reduce((n, s) => n + 100 + size(s.what) + size(s.out ?? ""), 60);
+  return 200;
+}
+export function threadPage(book: Book, { id, before, limit }: Calls["thread"][0]): ThreadPage {
+  const all = book.threads[id] ?? [], end = before === undefined ? all.length : all.findIndex(x => x.id === before);
+  if (end < 0) return { items: [], lost: true };
+  const count = Math.min(1000, Math.max(1, Math.floor(limit ?? 120) || 120)), bytes = count > 120 ? 1_000_000 : 300_000;
+  let start = end;
+  for (let n = 0; start && end - start < count && n < bytes;) n += weight(all[--start]!);
+  const page: ThreadPage = { items: all.slice(start, end) };
+  if (start) {
+    page.more = true;
+    const earlier = all.slice(0, start), from = book.app.talks.find(k => k.id === id)?.rounds.at(-1)?.from;
+    if (from !== undefined) page.steps = { from, n: earlier.reduce((n, i) => n + (i.t === "steps" && i.at >= from ? i.list.length : 0), 0) };
+    const wait = before === undefined ? earlier.filter(i => i.t === "me" && i.wait) : [];
+    if (wait.length) page.wait = wait;
+  }
+  return page;
+}
+
+function checkMember(id: string, soft = false) {
+  const get = () => world.book.app.members.find(m => m.id === id);
+  const set = (member: AppState["members"][number]) => world.push({ t: "set", members: world.book.app.members.map(m => m.id === id ? member : m) });
+  const m = get();
+  if (!m || soft && (m.refreshing || clock.date() - (m.quota?.at ?? 0) < 60_000)) return;
+  if (m.refreshing) { set({ ...m, queued: true }); return; }
+  set({ ...m, refreshing: true });
+  const finish = () => {
+    const current = get();
+    if (!current?.refreshing) return;
+    const { refreshing, queued, refreshError, quota, ...rest } = current;
+    set({ ...rest, ...(quota && { quota: { ...quota, at: clock.date() } }), ...(queued && { refreshing: true }) });
+    if (queued) back.timeout(finish, 600);
+  };
+  back.timeout(finish, 600);
+}
+
 const stop = (id: string, job?: string) => {
   const k = world.talk(id), at = clock.date(); if (!k) return;
   world.onStop?.(id);
-  world.patch(id, { ...(job ? {} : { state: "done" as const, touched: at, rounds: k.rounds.map((r, i) => i === k.rounds.length - 1 && !r.to ? { ...r, to: at } : r) }), jobs: k.jobs.map(j => (job ? j.id === job : j.state !== "done") ? { ...j, state: "done" as const, cut: "you" as const, to: at, hold: undefined } : j) });
+  world.patch(id, { ...(job ? {} : { state: "done" as const, pause: undefined, quotaWait: undefined, touched: at, rounds: k.rounds.map((r, i) => i === k.rounds.length - 1 && !r.to ? { ...r, to: at } : r) }), jobs: k.jobs.map(j => (job ? j.id === job : j.state !== "done") ? { ...j, state: "done" as const, cut: "you" as const, to: at, hold: undefined } : j) });
   if (!job) world.push({ t: "item", thread: id, item: { id: `c${at}`, at, t: "cut", why: "you", text: "" } as Item });
   if (world.book.app.asks.some(a => a.talk === id && (!job || a.job === job))) world.push({ t: "set", asks: world.book.app.asks.filter(a => a.talk !== id || !!job && a.job !== job) } as Push);
 };
@@ -162,19 +205,19 @@ export const tray = new Tray({ now: () => clock.date(), mac: () => "MacBook Pro"
 
 const replies: Reply = {
   ...tray.mac,
-  "thread": a => ({ items: world.book.threads[a.id] ?? [] }),
+  "thread": a => threadPage(world.book, a),
   "answer": a => { const ask = world.book.app.asks.find(x => x.id === a.id); if (ask && !world.onAnswer(a, ask)) world.push({ t: "set", asks: world.book.app.asks.filter(x => x.id !== a.id) } as Push); return {}; },
   "talk.send": a => { const id = world.onSend?.(a); return id ? { talk: id } as Calls["talk.send"][1] : world.send(a); },
-  "talk.stop": a => { stop(a.talk); return {}; },
+  "talk.stop": a => { if (!a.waitOnly || world.talk(a.talk)?.quotaWait) stop(a.talk); return {}; },
   "job.stop": a => { stop(a.talk, a.job); return {}; },
-  "talk.resume": a => { world.patch(a.talk, {}); world.say(a.talk, world.talk(a.talk)?.title ?? ""); return {}; },
+  "talk.resume": a => { world.say(a.talk, world.talk(a.talk)?.title ?? ""); return {}; },
   "talk.move": a => { if (!world.onMove(a.talk, a.job)) deny(); return {}; },
   "talk.plan": a => { const { talk, jobs: _, ...v } = a; world.patch(talk, Object.fromEntries(Object.entries(v).map(([k, x]) => [k, x === null ? undefined : x])) as Partial<Talk>); return {}; },
-  "talk.unsay": a => { const i = (world.book.threads[a.talk] ?? []).find(x => x.id === a.item); world.push({ t: "item-gone", thread: a.talk, id: a.item } as Push); return { text: i?.t === "me" ? i.text : "" }; },
+  "talk.unsay": a => { const i = (world.book.threads[a.talk] ?? []).find(x => x.id === a.item); world.push({ t: "item-gone", thread: a.talk, id: a.item } as Push); return { text: i?.t === "me" ? i.text : "", ...(i?.t === "me" && i.files && { files: i.files }) }; },
   "talk.set": a => { const { id, seen, gone, title } = a; if (gone === "deleted") { world.push({ t: "talk-gone", id }); return {}; } world.patch(id, { ...(seen ? { seen: clock.date() } : {}), ...(title ? { title, auto: undefined } : {}), ...(gone !== undefined ? { gone: gone ?? undefined } : {}) }); return {}; },
   "talk.find": a => { const q = a.q.toLowerCase(), hits = world.book.app.talks.flatMap(k => [k.id, ...k.ses.map(s => s.id)].flatMap(id => (world.book.threads[id] ?? []).flatMap(i => (i.t === "say" || i.t === "me") && i.text.toLowerCase().includes(q) ? [{ talk: k.id, ...(id === k.id ? {} : { sub: k.jobs.find(j => j.ses === id)?.id ?? id }), item: i.id, at: i.at, who: i.t === "me" ? "me" : i.by ?? k.ses.find(s => s.id === id)?.who ?? k.boss, text: i.text.slice(Math.max(0, i.text.toLowerCase().indexOf(q) - 20)).slice(0, 120) }] : []))); return { hits: hits.slice(0, 40), more: hits.length > 40, talks: world.book.app.talks.length }; },
   "talk.where": () => ({}), "talk.show": deny, "talk.adopt": deny, "outside.list": () => ({ list: [] }), "sync.run": () => ({}),
-  "file.look": a => ({ list: a.paths.map(p => { const f = p.replace(/^\/Users\/demo\/Projects\/[^/]+\//, ""), s = disk.files[f]; return s === undefined ? null : { path: p, kind: "file", size: s.length, url: "" }; }) }) as unknown as Calls["file.look"][1],
+  "file.look": a => ({ list: a.paths.map(p => { const f = p.replace(/^\/Users\/demo\/Projects\/[^/]+\//, ""), s = disk.files[f]; return s === undefined ? null : { path: p, kind: "file", size: size(s) }; }) }),
   "settings.set": a => { world.settings(a); world.onSettings(a); return {}; },
   "lanes.set": a => { world.push({ t: "set", lanes: a.lanes } as Push); return {}; },
   "project.set": a => { const p = world.book.app.projects.find(x => x.id === a.id); if (p) world.push({ t: "project", project: { ...p, ...a } }); return {}; },
@@ -183,7 +226,14 @@ const replies: Reply = {
   "memo.set": a => memo(a.project, l => l.map(m => m.id === a.id ? { ...m, ...(a.text !== undefined ? { text: a.text } : {}), ...(a.off !== undefined ? { off: a.off } : {}) } : m)),
   "memo.drop": a => memo(a.project, l => l.filter(m => m.id !== a.id)),
   "trust.drop": a => { world.push({ t: "set", trusts: world.book.app.trusts.filter(x => x.id !== a.id) } as Push); return {}; },
-  "member.check": () => ({}), "member.login": deny, "api.add": deny, "api.set": deny, "api.drop": deny, "tool.setup": deny, "tool.stop": () => ({}), "tool.open": deny, "agent.add": deny, "agent.set": deny, "agent.drop": deny,
+  "member.check": a => {
+    for (const m of world.book.app.members) if (!a.id || a.id === m.id) checkMember(m.id, a.soft);
+    return {};
+  }, "member.login": deny, "api.add": deny, "api.set": deny, "api.drop": deny, "tool.setup": deny, "tool.stop": a => {
+    const setups = world.book.app.setups, row = setups.find(s => s.state === "run" && s.who === a.who && (!a.form || s.form === a.form));
+    if (row) world.push({ t: "set", setups: setups.filter(s => s !== row) });
+    return {};
+  }, "tool.open": deny, "agent.add": deny, "agent.set": deny, "agent.drop": deny,
   "skills.list": () => world.tape.skills as unknown as Calls["skills.list"][1], "skills.read": a => (world.tape.docs[a.name] ?? { text: "" }) as Calls["skills.read"][1], "skills.set": deny, "skills.sync": deny, "skills.unify": deny, "skills.add": deny,
   "power.state": () => ({ laptop: true, ac: true, battery: { left: 86, charging: true }, ...power.screen, up: clock.date() - 23220000, vault: true, awake: power.awake, allowed: true, nets: [] }),
   "power.awake": a => { power.awake = a.on; return {}; }, "power.clean": () => ({}), "power.allow": () => ({ ok: true }), "remote.pair": () => ({ no: "none" }),

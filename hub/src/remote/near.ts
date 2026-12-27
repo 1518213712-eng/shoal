@@ -55,8 +55,10 @@ export class Near {
   private timer?: NodeJS.Timeout;
   private generation = 0;
   private suspended = false;
+  private seen = { cards: "", at: 0 };
+  /** busy：有人正看着画面。查一次要起两个进程，电脑忙的时候起一个就能让后台停几十到几百毫秒，这时点的那一下也跟着等。 */
   constructor(dir: string, private deps: NearDeps, private needed: () => boolean,
-      private create: (address: string, port: number) => Gate, private changed: () => void) {
+      private create: (address: string, port: number) => Gate, private changed: () => void, private busy: () => boolean = () => false) {
     this.file = join(dir, "near.json");
     try {
       const v: Saved = JSON.parse(fs.readFileSync(this.file, "utf8"));
@@ -92,8 +94,15 @@ export class Near {
   }
   boot() {
     this.suspended = false;
-    if (!this.timer) this.timer = setInterval(() => void this.refresh(), 4000).unref();
+    if (!this.timer) this.timer = setInterval(() => this.check(), 4000).unref();
     return this.refresh();
+  }
+  /** 网卡和地址一有变化马上查；一样的，有人看画面时隔 20 秒才查一次。 */
+  private check() {
+    const cards = JSON.stringify(networkInterfaces()), now = performance.now();
+    if (this.busy() && cards === this.seen.cards && now - this.seen.at < 20_000) return;
+    this.seen = { cards, at: now };
+    void this.refresh();
   }
   suspend() {
     this.suspended = true;

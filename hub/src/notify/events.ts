@@ -4,6 +4,7 @@ import type { Push } from "../../../product/contract";
 import type { Pool } from "../pool/pool";
 import type { Remote } from "../remote/remote";
 import type { powerService } from "../power/service";
+import { clipPeer } from "../carry/auto";
 import { Notify, type Notice } from "./index";
 
 const minutes = { ask: 120, done: 720, cut: 720, quota: 360, battery: 30 };
@@ -24,7 +25,7 @@ export function reminders(dir: string, pool: Pool, remote: Pick<Remote, "devices
         !e.talk || pool.store.talks.has(e.talk),
     }),
   });
-  remote.onPeer(who => notify.peer(who));
+  remote.onPeer(who => { clipPeer(dir, who); notify.peer(who); });
   function emit(kind: Notice["kind"], id: string, at: number, talk?: string) {
     notify.emit({ kind, id, talk, title: talk ? pool.store.talks.get(talk)?.talk.title : undefined, at, expires: at + minutes[kind] * 60000 });
   }

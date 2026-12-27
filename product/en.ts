@@ -4,8 +4,37 @@ import { pairWords } from "./en-pair";
 import { remoteWords } from "./en-remote";
 import { shellWords } from "./en-shell";
 import { trayWords } from "./en-tray";
+import { threadWords } from "./en-thread";
+import { turnWords } from "./en-turn";
+import { idleWords } from "./en-idle";
 export const desktop: Record<string, string> = {
-  ...remoteWords, ...connectWords, ...shellWords, ...pairWords, ...trayWords,
+  "未读到 ZCode 配置，请在 ZCode 中检查登录": "Couldn’t read ZCode settings. Check your sign-in in ZCode.",
+  "命令行超时，稍后会自动重试": "CLI timed out. Retrying automatically.",
+  "命令行未能启动，请检查安装": "Couldn’t start the CLI. Check its installation.",
+  "命令行没有返回有效数据，稍后会自动重试": "No usable data from the CLI. Retrying automatically.",
+  "接口没有返回额度，请稍后重试": "The API returned no quota. Try again later.",
+  "官网加载失败，请检查网络后重试": "Couldn’t load the website. Check your connection and retry.",
+  "官网读取工具未能启动，请重启群游后重试": "Couldn’t start the website reader. Restart Shoal and retry.",
+  "官网读取超时，请稍后重试": "Website timed out. Try again later.",
+  "没有官网登录记录，请先登录官网": "No website session. Sign in on the website.",
+  "没读到每日积分，请打开官网检查设置页": "No daily credits found. Check Settings on the website.",
+  "没读到余额，请打开官网检查账单页": "No balance found. Check Billing on the website.",
+  "没收到智谱的额度数据，请打开官网检查用量页": "No Zhipu quota data. Check Usage on the website.",
+  "官网没有返回额度，请打开官网查看": "No quota data found. Check the website.",
+  "外观": "Appearance",
+  "已重新连接后台服务": "Reconnected to the background service",
+  "已排队再查一次": "Another check queued",
+  "正在刷新": "Refreshing",
+  "刷新额度": "Refresh quota",
+  "刷新全部": "Refresh all",
+  "刷新 {name} 的额度": "Refresh quota for {name}",
+  "刷新未完成": "Refresh failed",
+  "{at} 刷新未完成，{why}": "Refresh failed at {at}. {why}",
+  "打开官网": "Open website",
+  "前往设置登录": "Sign in from Settings",
+  "暂无读数": "No reading yet",
+  "请先登录官网读取额度": "Sign in on the website to read quota",
+  ...remoteWords, ...connectWords, ...shellWords, ...pairWords, ...trayWords, ...threadWords, ...turnWords, ...idleWords,
   "预计 {at} 恢复，届时自动接着做": "Expected to reset at {at}. Work will resume automatically",
   "现在接着做": "Resume now",
   "不等了": "Stop waiting",
@@ -90,6 +119,7 @@ export const desktop: Record<string, string> = {
   "仅支持 UTF-8 文本。": "Only UTF-8 text is supported.",
   "已加入": "Added",
   "未加入": "Not added",
+  "已跳过 {n} 条格式异常的技能记录，原记录已保留": "Skipped {n} malformed skill records. The original records have been kept.",
   "技能来源": "Skill source",
   "技能范围": "Skill scope",
   "所有项目": "All projects",

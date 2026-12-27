@@ -191,18 +191,18 @@ it("合并 agy 强度，按自建成员的选择启动，额度跟账号走", as
   a.dropAgent(id);
   expect(a.members()).toHaveLength(10);
 });
-it("合并刷新，慢命令不阻塞别家，超时后恢复并缓存", async () => {
+it("慢命令不阻塞别家，首次超时不标不可用", async () => {
   fake("grok", "echo 'logged in'; echo ' * grok-4.6'");
-  fake("kimi", "exec /bin/sleep 60");
+  fake("kimi", '[ "$1" = --version ] || exec /bin/sleep 90');
   a = new Accounts(options());
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
     const task = a.check();
-    expect(a.check(true)).toBe(task);
-    await vi.waitFor(() => expect(a.members().find((m) => m.id === "grok")?.state).toBe("ready"));
-    vi.advanceTimersByTime(20000);
+    expect(a.members().find((m) => m.id === "kimi")?.refreshing).toBe(true);
+    await vi.waitFor(() => expect(a.members().find((m) => m.id === "grok")?.state).toBe("ready"), { timeout: 10000 });
+    vi.advanceTimersByTime(60000);
     await task;
-    expect(a.members().find((m) => m.id === "kimi")?.state).toBe("off");
+    expect(a.members().find((m) => m.id === "kimi")).toMatchObject({ state: "checking", refreshError: { at: now } });
     fake("grok", "echo 'not logged in'");
     await a.check();
     expect(a.members().find((m) => m.id === "grok")?.state).toBe("ready");
@@ -416,7 +416,7 @@ it.each(["anthropic", "openrouter"])(
       v.close();
     }
   },
-  15000,
+  60_000,
 );
 
 it("Codex 与 ACP 只问状态和模型，保留上次查到的额度", async () => {
@@ -795,4 +795,143 @@ it("DeepSeek 余额：人民币和美元两条时先认人民币，其次认不�
   expect(parseDeepSeekBalance({ balance_infos: [{ currency: "USD", total_balance: "0.00" }, { currency: "EUR", total_balance: "3" }] })).toEqual({ amount: 3, currency: "EUR" });
   expect(parseDeepSeekBalance({ balance_infos: [{ currency: "USD", total_balance: "0" }] })).toEqual({ amount: 0, currency: "USD" });
   expect(parseDeepSeekBalance({ balance_infos: [] })).toBeUndefined();
+});
+
+const gemini = () => a.members().find(m => m.id === "gemini")!;
+const agy = (left = 67) => `case "$1" in
+  models) echo 'gemini-4-neon-high	Gemini 4 Neon (High)' ;;
+  usage) echo 'Gemini Models	Five Hour Limit Remaining	${left}%	2026-12-18T00:00:00Z' ;;
+  --version) echo 1.2.3 ;;
+esac`;
+
+it("手动单家刷新排在当前检查后，多次点击合并，其他家不动", async () => {
+  fake("agy", `echo "$1" >> "$HOME/ran"; ${agy()}`);
+  fake("grok", 'echo hit >> "$HOME/other"');
+  a = new Accounts(options());
+  const first = a.check(true, "gemini");
+  const again = a.check(true, "gemini");
+  const third = a.check(true, "gemini");
+  expect(gemini()).toMatchObject({ refreshing: true, queued: true });
+  await Promise.all([first, again, third]);
+  expect(gemini().refreshing).toBeFalsy();
+  expect(fs.readFileSync(join(dir, "ran"), "utf8").trim().split("\n").filter(s => s === "usage")).toHaveLength(2);
+  expect(fs.existsSync(join(dir, "other"))).toBe(false);
+});
+
+it("超时、断网保留旧读数和时间，退避后连续三次探测失败才暂停，明确未登录才报登录", async () => {
+  fake("agy", agy());
+  a = new Accounts(options());
+  await a.check();
+  const at = now;
+  expect(a.left("gemini")).toBe(67);
+  now += 1000;
+  fake("agy", 'if [ "$1" = models ]; then echo $$ > "$HOME/pid"; exec /bin/sleep 90; fi');
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const check = a.check(true, "gemini");
+    await vi.waitFor(() => expect(fs.existsSync(join(dir, "pid"))).toBe(true), { timeout: 5000 });
+    vi.advanceTimersByTime(60000);
+    await check;
+    expect(gemini()).toMatchObject({ state: "ready", quota: { at }, refreshError: { at: now, why: expect.stringContaining("超时") } });
+    expect(a.left("gemini")).toBe(67);
+    const pid = Number(fs.readFileSync(join(dir, "pid"), "utf8"));
+    expect(() => process.kill(pid, 0)).toThrow();
+  } finally { vi.useRealTimers(); }
+  fake("agy", 'echo "network error" >&2; exit 1');
+  now += 59999;
+  await a.check();
+  expect(gemini().refreshError?.why).toContain("超时");
+  now++;
+  await a.check();
+  expect(gemini()).toMatchObject({ state: "ready", quota: { at }, refreshError: { at: now } });
+  now += 119999;
+  await a.check();
+  expect(gemini().state).toBe("ready");
+  now++;
+  await a.check();
+  expect(gemini().state).toBe("off");
+  fake("agy", "echo 'not logged in'");
+  await a.check(true, "gemini");
+  expect(gemini().state).toBe("login");
+  fake("agy", agy());
+  await a.check(true, "gemini");
+  expect(gemini().state).toBe("ready");
+  expect(gemini().refreshError).toBeUndefined();
+});
+
+it("手动清过期，实测有余量才清耗尽，到点核验失败不能用猜测值续跑", async () => {
+  fake("agy", agy());
+  a = new Accounts(options());
+  await a.check();
+  a.expired("gemini");
+  a.spent("gemini");
+  expect(gemini().state).toBe("login");
+  fake("agy", "exit 1");
+  await a.check(true, "gemini");
+  expect(gemini().state).toBe("ready");
+  expect(a.left("gemini")).toBe(0);
+  fake("agy", agy(76));
+  await a.check(true, "gemini");
+  expect(a.left("gemini")).toBe(76);
+  a.expired("gemini");
+  await a.fresh(["gemini"], true);
+  expect(gemini().state).toBe("ready");
+  now += 6 * 3600000;
+  fake("agy", "exit 1");
+  await expect(a.fresh(["gemini"], true)).rejects.toThrow();
+  expect(gemini().wins?.[0].guess).toBe(true);
+});
+
+it("命令行读数只落白名单字段，重启立即显示，过点才估算", async () => {
+  fake("claude", `if [ "$1" = auth ]; then echo '{"loggedIn":true,"subscriptionType":"private-plan"}'; else echo '${JSON.stringify({ result: usage + "\\nCurrent week (private-name): 61% used" }).replaceAll("\\", "\\\\")}'; fi`);
+  a = new Accounts(options());
+  await a.check();
+  a.stop();
+  const file = join(dir, "cli-quota.json");
+  expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+  const raw = fs.readFileSync(file, "utf8");
+  expect(raw).not.toMatch(/private|loggedIn|plan|models|token/);
+  const rows = JSON.parse(raw);
+  rows.claude.wins[0].token = "private";
+  rows.claude.special["private-name"] = { name: "week", left: 1 };
+  rows.gemini = { via: "cli", at: now, wins: [{ name: "week", left: 101 }] };
+  fs.writeFileSync(file, JSON.stringify(rows));
+  a = new Accounts(options());
+  expect(a.members()[0].quota?.at).toBe(now);
+  expect(a.left("claude")).toBe(26);
+  expect(a.modelLeft("claude", "fable")).toBe(0);
+  expect(a.modelLeft("claude", "private-name")).toBe(26);
+  expect(JSON.stringify(a.members())).not.toContain("private");
+  expect(a.left("gemini")).toBeNull();
+  now += 4 * 3600000;
+  expect(a.members()[0].wins?.every(w => w.guess)).toBe(true);
+});
+
+it("空闲一小时内每分钟唤醒，Antigravity 只起 4 次 usage、一次 models 和一次版本", async () => {
+  fake("agy", `echo "$1" >> "$HOME/ran"; ${agy()}`);
+  a = new Accounts(options());
+  for (let i = 0; i < 60; i++, now += 60000) await a.check();
+  const ran = () => fs.readFileSync(join(dir, "ran"), "utf8").trim().split("\n");
+  expect(ran()).toEqual(["models", "usage", "--version", "usage", "usage", "usage"]);
+  await a.check();
+  expect(ran().slice(-3)).toEqual(["models", "usage", "--version"]);
+});
+
+it("所有成员及版本检测共用三个进程位置，排队时间不占命令期限", async () => {
+  for (const name of ["kimi", "qwen", "minimax", "workbuddy"]) fake(name, `
+    if [ "$1" = --version ]; then exit; fi
+    echo start >> "$HOME/ran"; exec /bin/sleep 90`);
+  a = new Accounts(options());
+  const count = () => fs.existsSync(join(dir, "ran")) ? fs.readFileSync(join(dir, "ran"), "utf8").trim().split("\n").length : 0;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const task = a.check();
+    await vi.waitFor(() => expect(count()).toBe(3), { timeout: 5000 });
+    vi.advanceTimersByTime(60000);
+    await vi.waitFor(() => expect(count()).toBe(4), { timeout: 5000 });
+    expect(a.members().find(m => m.id === "workbuddy")?.refreshError).toBeUndefined();
+    vi.advanceTimersByTime(60000);
+    await task;
+    expect(a.members().filter(m => m.refreshError?.why.includes("超时"))).toHaveLength(4);
+  } finally { vi.useRealTimers(); }
 });

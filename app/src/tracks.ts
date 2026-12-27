@@ -33,13 +33,18 @@ export function felt(sid: string, hard = false) {
 
 /** 对话重画以后认一遍卡片。没换过的节点接着用，只把活的最新样子换上。 */
 export function seeTracks(k?: Talk) {
-  if (!k) { cards = []; return; }
+  if (!k) { cards = []; stale = true; shown.clear(); hits.clear(); return; }
   const box = document.querySelector<HTMLElement>("#talk")!;
   if (!watch) (watch = new ResizeObserver(([e]) => { const w = Math.round(e!.contentRect.width); if (w !== wide) { wide = w; stale = true; } })).observe(box);
   const subs = new Map(k.subs.map((u) => [u.id, u]));
   cards = [...box.querySelectorAll<HTMLElement>(":scope > .team")].flatMap((el) => {
     const was = known.get(el);
-    if (was) { if (was.live) for (const r of was.rows) r.u = subs.get(r.u.id) ?? r.u; return [was]; }
+    if (was) {
+      for (const r of was.rows) r.u = subs.get(r.u.id) ?? r.u;
+      const live = was.rows.some(r => r.u.state !== "done");
+      if (live !== was.live) { was.live = live; stale = true; }
+      return [was];
+    }
     const rows = [...el.querySelectorAll<HTMLCanvasElement>(".trk")].flatMap((c): Row[] => { const u = subs.get(c.dataset.job!), row = c.parentElement!; return u ? [{ c, u, w: 0, since: row.querySelector("[data-since]"), now: row.querySelector(".jm-now") }] : []; });
     if (!rows.length) return [];
     const card: Card = { id: el.dataset.k!, t0: Math.min(...rows.map((r) => r.u.job.from)), live: rows.some((r) => r.u.state !== "done"), rows, tail: el.querySelector(".tk-end") };
@@ -48,6 +53,9 @@ export function seeTracks(k?: Talk) {
     known.set(el, card); stale = true;
     return [card];
   });
+  const visible = new Set(cards.map(card => card.id));
+  for (const id of shown.keys()) if (!visible.has(id)) shown.delete(id);
+  for (const id of hits.keys()) if (!subs.has(id)) hits.delete(id);
 }
 
 const put = (el: HTMLElement | null, s: string) => { if (el && el.textContent !== s) el.textContent = s; };
@@ -55,6 +63,8 @@ export function stepTracks(dt: number, calm: boolean) {
   if (!cards.length) return;
   if (night !== S.night) { night = S.night; stale = true; }
   const now = Date.now(), beat = Math.floor(now / 500), turn = beat !== half; half = beat;
+  // 先量所有行，再写时间和画布尺寸。
+  for (const c of cards) for (const r of c.rows) if (stale || !r.w) r.w = r.c.clientWidth;
   for (const c of cards) {
     const target = c.live ? reach(now - c.t0) : Math.max(1000, ...c.rows.map((r) => endOf(r.u.job, now) - c.t0)), was = shown.get(c.id) ?? target;
     const span = calm || Math.abs(target - was) < target * 0.004 ? target : was + (target - was) * (1 - Math.exp(-dt * 9)), all = stale || span !== was;
@@ -74,8 +84,6 @@ export function stepTracks(dt: number, calm: boolean) {
 }
 
 function paint(r: Row, c: Card, span: number, now: number, calm: boolean) {
-  // 宽度只在宽窄变了、节点换了的时候量，不然每帧都逼浏览器排一遍版
-  if (stale || !r.w) r.w = r.c.clientWidth;
   const el = r.c, d = Math.min(3, devicePixelRatio || 1), wd = Math.round(r.w * d), hd = Math.round(H * d); if (!wd) return;
   if (el.width !== wd || el.height !== hd) { el.width = wd; el.height = hd; }
   // 都落在整像素上，格子才一样宽、一样清楚

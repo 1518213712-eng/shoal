@@ -60,3 +60,6 @@ export class Carry {
 }
 const path = { statSync: (f: string) => ({ size: disk.sent.get(f)?.length ?? 0 }), rmSync() {}, isAbsolute: (s: string) => s.startsWith("/"), join: (...p: string[]) => p.join("/").replace(/\/+/g, "/"), sep: "/" };
 export default path;
+
+// 看板只用它判断对话有没有变化，演示数据量小，直接比较整段就不用带上磁盘存储。
+export const pulse = (talk: Talk) => JSON.stringify(talk);

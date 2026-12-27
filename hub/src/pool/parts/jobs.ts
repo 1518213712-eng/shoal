@@ -24,6 +24,8 @@ import {
   PoolState,
 } from "./state";
 import { getMember, modelCap } from "./models";
+import { holdForDisk } from "./control";
+import { checkpointText, park, reconnect } from "./pause";
 import { settle } from "./settle";
 import { run } from "./run";
 import { allowed, isCodexJob, codexFailure, swap, projectAt, keep, holdJob } from "./quota";
@@ -106,13 +108,13 @@ export function draw(ctx: PoolState, s: Saved, p: Project, job: Job) {
 }
 
 export function hasRoom(ctx: PoolState) {
-  return ctx.autoLeads.size + [...ctx.plans.values()].filter(p => p.started && !p.job.hold).length < ALL;
+  return ctx.autoLeads.size + [...ctx.plans.values()].filter(p => p.started && !p.sleeping && !p.job.hold).length < ALL;
 }
 
 export function pump(ctx: PoolState) {
   if (ctx.closing || ctx.parked) return;
   for (const p of ctx.plans.values()) {
-    const on = [...ctx.plans.values()].filter((x) => x.started && !x.job.hold);
+    const on = [...ctx.plans.values()].filter((x) => x.started && !x.sleeping && !x.job.hold);
     if (on.length + ctx.autoLeads.size >= ALL) return;
     if (p.started || on.filter((x) => x.s === p.s).length >= PER_TALK) continue;
     p.started = true;
@@ -164,6 +166,10 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
       end = { ok: false, why: "error", error: t("未找到该 agent") };
       break;
     }
+    if (!held && m.state === "checking") {
+      park(ctx, s, { why: "checking", job: job.id, who: m.id, tries: 0, since: Date.now() }, plan);
+      return;
+    }
     if (held) {
       held = false;
       const to = choice && choice.do !== "wait" ? choice : await holdJob(ctx, plan, m, ses.model);
@@ -190,6 +196,7 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
       pump(ctx);
       return;
     }
+    const recovering = plan.again;
     if (plan.again) {
       delete plan.again;
       again = [
@@ -244,6 +251,7 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
       .filter(Boolean)
       .join("\n");
     parts.push(again === "continue" ? `${jobPrompt}\n${CONTINUE_PROMPT}` : [jobPrompt, again].filter(Boolean).join("\n"));
+    if (recovering || again === "continue") parts.push(checkpointText(ctx, s, job));
     if (
       again !== "continue" &&
       !ctx.store
@@ -282,10 +290,13 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
     ses.at = Date.now();
     if (end.ok || end.stopped || end.rejected || l.stop.has(job.id) || ctx.closing) break;
     const why = end.why ?? "error";
+    if (reconnect(ctx, s, end, plan)) return;
+    l.retries.delete(job.id);
+    if (why === "net") end.error = t("连续重试三次仍无法连接，请稍后再试");
+    if (why === "login") end.error = t("多次重连仍无法确认登录状态，请稍后再试");
     // Codex 的失败必须停在原成员上，不能因为网络、登录、启动或模型错误自动换人。
     // 额度走下面的显式询问路径，其他失败在这里落盘并等用户明确选择。
     if (why !== "quota" && isCodexJob(ctx, plan)) {
-      if (why === "login") ctx.o.accounts.expired?.(job.who);
       if (why === "plan") ctx.o.accounts.barred?.(job.who, t("当前套餐不支持此项"));
       const choice = await codexFailure(ctx, plan, end, scribe?.last);
       if (choice === "resume") {
@@ -299,26 +310,10 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
       break;
     }
     // 那边的会话找不到了，或者网断了一下：同一位再来一次
-    if (!end.signal && why === "error" && !scribe.any && !fresh && !nets) {
+    if (!end.signal && !end.silent && why === "error" && !scribe.any && !fresh && !nets) {
       nets++;
       delete nat.id;
       again = half();
-      continue;
-    }
-    if (why === "net" && nets++ < 2) {
-      // 退避期间没有引擎进程，停止和退出仍要立刻撤掉重试。
-      let stop!: () => void;
-      const done = new Promise<RunEnd>(resolve => {
-        const timer = setTimeout(() => stop(), 2000 * nets);
-        stop = () => {
-          clearTimeout(timer);
-          resolve({ ok: false });
-        };
-      });
-      l.jobs.set(job.id, { done, say: () => false, stop });
-      await done;
-      l.jobs.delete(job.id);
-      if (nat.id && scribe.any) again = "continue";
       continue;
     }
     if (why === "quota") {
@@ -326,7 +321,7 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
       held = true;
       continue;
     }
-    if (why === "login") ctx.o.accounts.expired?.(job.who);
+    if (why === "login" || why === "net" || end.silent) break;
     if (why === "plan") ctx.o.accounts.barred?.(job.who, t("当前套餐不支持此项"));
     if (!swap(ctx, plan, why)) break;
     again = half();
@@ -336,6 +331,7 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
 
 export function finishJob(ctx: PoolState, s: Saved, job: Job, end: RunEnd, last?: string) {
   const l = lively(ctx, s);
+  l.retries.delete(job.id);
   ctx.plans.delete(job.id);
   l.jobs.delete(job.id);
   l.stop.delete(job.id);
@@ -360,4 +356,5 @@ export function finishJob(ctx: PoolState, s: Saved, job: Job, end: RunEnd, last?
   if (job.cut !== "lead") (end.stopped ? (s.back.quiet ??= []) : s.back.inbox).push(job.id);
   pump(ctx);
   settle(ctx, s);
+  if (!ctx.closing && !ctx.store.commit(s, job.ses)) holdForDisk(ctx, s);
 }

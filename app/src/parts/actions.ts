@@ -19,6 +19,7 @@ import { workerBase as childBase } from "../pick";
 import { taskSettingsMenu } from "./workers";
 import { chatView, updateJump, drawTalk } from "./chat";
 import { drawHead } from "./header";
+import { loginTool } from "../settings";
 import { target, stop, move, halt, resume, asking, unsay } from "../act";
 import { closePop } from "../pop";
 import { say, PROJECTS, ai } from "../data";
@@ -181,6 +182,8 @@ export const ACT: Record<string, (id: string, el: HTMLElement) => void> = {
     const k = talk();
     if (k?.raw.quotaWait) void call("talk.stop", { talk: k.id, waitOnly: true }).catch(say);
   },
+  relogin: (id) => loginTool(id),
+  recheck: (id) => { void call("talk.resume", { talk: id }).catch(say); },
   resume: () => {
     S.draft = null;
     S.to = "same";

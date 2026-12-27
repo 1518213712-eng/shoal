@@ -11,7 +11,7 @@ export interface PublicSkillSelection {
   name: string; who: string; root?: string; scope?: SkillScope; project?: string; hash?: string; sourceVersion?: string; version?: string;
   file?: string; available: boolean; stale?: boolean; status?: "active" | "stale" | "missing" | "revoked"; addedAt?: number; refreshedAt?: number; revokedAt?: number; priority?: "high";
 }
-export type ShoalBook = Core.SkillBook & { selected: PublicSkillSelection[]; audit?: PublicSkillSelection[]; sources: Record<string, { who: string; root: string }[]> };
+export type ShoalBook = Core.SkillBook & { skipped?: number; selected: PublicSkillSelection[]; audit?: PublicSkillSelection[]; sources: Record<string, { who: string; root: string }[]> };
 
 export const CODEX_EFFORTS = [...Core.EFFORTS, "ultra", "persistent"] as const;
 export type Effort = (typeof CODEX_EFFORTS)[number];
@@ -22,7 +22,13 @@ export const codexOnly = (e: unknown): e is "persistent" | "ultra" => e === "per
 
 export type SpeedTier = "fast" | "priority";
 export type Model = Omit<Core.Model, "efforts"> & { efforts?: Effort[]; fast?: SpeedTier };
-export type Member = Omit<Core.Member, "models"> & { models: Model[] };
+export type Member = Omit<Core.Member, "models"> & {
+  models: Model[];
+  refreshing?: boolean;
+  queued?: boolean;
+  refreshError?: { at: number; why: string };
+  quotaSite?: import("../shared/web").Site;
+};
 /** 分工表中的子 agent 选项。省略时沿用当前总控回合，fast 也可以显式关掉。 */
 export type WorkerSlot = Omit<Core.Slot, "effort"> & { effort?: Effort; fast?: boolean };
 export type WorkerLane = Omit<Core.Lane, "team" | "spare"> & { team: WorkerSlot[]; spare: WorkerSlot[] };
@@ -37,7 +43,7 @@ export type Lead = Selection<Core.Lead>;
 export type Ses = Core.Ses & { fast?: boolean; codexEffort?: Exclude<Effort, WorkerEffort> };
 /** until 是官方恢复时间，retry 是下一次查询的墙上时间。旧任务可能只有 until。 */
 export interface QuotaWait { until?: number; retry?: number; source?: string }
-export type Talk = Selection<Omit<Core.Talk, "leads" | "ses" | "jobs">> & { leads?: Lead[]; ses: Ses[]; jobs: Job[]; quotaWait?: QuotaWait };
+export type Talk = Selection<Omit<Core.Talk, "leads" | "ses" | "jobs">> & { leads?: Lead[]; ses: Ses[]; jobs: Job[]; quotaWait?: QuotaWait; pause?: import("./pause").Pause };
 export type Note = Exclude<Core.Note, { k: "lead" }> | Selection<Extract<Core.Note, { k: "lead" }>>;
 export type Item = Exclude<Core.Item, { t: "note" }> | (Omit<Extract<Core.Item, { t: "note" }>, "note"> & { note: Note });
 export type ItemOf<T extends Item["t"]> = Extract<Item, { t: T }>;
@@ -64,14 +70,28 @@ type Replace<T> = T extends object ? {
   [K in keyof T]: T[K] extends Core.AppState ? AppState : T[K] extends Core.Talk ? Talk :
     T[K] extends Core.Item ? Item : K extends "members" ? Member[] : T[K]
 } : T;
-export type Push = Replace<Core.Push> | { t: "thread-reset"; thread: string }
+export type Push = Exclude<Replace<Core.Push>, { t: "item" }> | { t: "thread-reset"; thread: string }
+  /** old：原地换掉旧的一条，不是新来的。只取了末尾一页的界面据此分得清没取到的旧条目。 */
+  | { t: "item"; thread: string; item: Item; old?: true }
+  /** 同一段对话再推时只发变了的：set 里的字段换掉，drop 里的去掉，jobs 按 id 换掉或接在后面。job.task 不带。 */
+  | { t: "talk-part"; id: string; set: Partial<Talk>; drop?: string[]; jobs?: Job[] }
   | { t: "tray"; item: TrayRow } | { t: "tray-gone"; id: string };
+/** 正文的一页，按先后排。more：前面还有。lost：before 那条已经不在了，从末尾重新取。 */
+export interface ThreadPage {
+  items: Item[]; more?: boolean; lost?: boolean;
+  /** 还在排队、又不在这一页里的话。 */ wait?: Item[];
+  /** 从 from 开始的这一轮，在这一页之前已经走了几步。 */ steps?: { from: number; n: number };
+}
 type Base = Core.Calls;
 /** 在说过的话里搜到的一处。who 是说话的人，你自己是 me；sub 是派出去的哪件活。 */
 export interface Found { talk: string; sub?: string; item: string; at: number; who: string; text: string }
 type SkillSet = Base["skills.set"][0] & { scope?: SkillScope; project?: string; refresh?: boolean; public?: boolean };
-type SkillAdd = Base["skills.add"][0] & { public?: boolean; scope?: SkillScope; project?: string };
-export interface Calls extends TrayLocal, Omit<Base, "talk.stop" | "talk.send" | "talk.plan" | "lanes.set" | "thread" | "talk.unsay" | "settings.set" | "skills.list" | "skills.set" | "skills.add"> {
+export interface SkillConflict { old: string; next: string; key: string }
+type SkillAdd = Base["skills.add"][0] & { replace?: SkillConflict; public?: boolean; scope?: SkillScope; project?: string };
+export interface Calls extends TrayLocal, Omit<Base, "member.check" | "talk.stop" | "talk.send" | "talk.plan" | "lanes.set" | "thread" | "talk.unsay" | "settings.set" | "skills.list" | "skills.set" | "skills.add"> {
+  "member.check": [{ soft?: boolean; id?: string }, object];
+  /** 同一家可能同时排着命令行和桌面应用两件，停的是哪一件要说清。 */
+  "tool.stop": [{ who: string; form?: "app" | "cli" }, object];
   "talk.stop": [{ talk: string; waitOnly?: boolean }, object];
   "settings.set": [Partial<Settings>, Base["settings.set"][1]];
   /** aside：有题在等你答，可这句是题弹出来之前就在写的，不是回答。题留着，不收掉。 */
@@ -81,10 +101,10 @@ export interface Calls extends TrayLocal, Omit<Base, "talk.stop" | "talk.send" |
   "talk.unsay": [Base["talk.unsay"][0], { text: string; files?: string[] }];
   /** more：后面还有没列出来的。talks：看过几段对话。 */
   "talk.find": [{ q: string }, { hits: Found[]; more: boolean; talks: number }];
-  "thread": [Base["thread"][0], { items: Item[] }];
+  "thread": [{ id: string; before?: string; limit?: number }, ThreadPage];
   "skills.list": [{ project?: string; scope?: SkillScope }, ShoalBook];
   "skills.set": [SkillSet, Base["skills.set"][1]];
-  "skills.add": [SkillAdd, Base["skills.add"][1]];
+  "skills.add": [SkillAdd, Base["skills.add"][1] & { conflict?: SkillConflict }];
   // 这台电脑自己的界面用。手机和别的 Mac 走 desk.ts 里同名的那几个，不走这里。
   "power.state": DeskCalls["power.state"];
   "power.awake": DeskCalls["power.awake"];

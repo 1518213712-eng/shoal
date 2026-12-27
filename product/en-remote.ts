@@ -1,5 +1,10 @@
 // 后台在远程这一面说的话：电源、提醒、互传、对话网关。
 export const remoteWords: Record<string, string> = {
+  "手机和电脑在同一个网络。在电脑的「连接」页打开「在这个 Wi‑Fi 里随时能连」，下次连接会更快。": "Your phone and Mac are on the same network. On the Mac, open Connect and turn on “Allow anytime on this Wi-Fi” for a faster connection next time.",
+  "两边的网络不让直接连，先走中转，会一直自己再试。": "These networks block a direct connection, so a relay is in use. Shoal keeps retrying.",
+  "直连断开了，先走中转，正在自己接回来。": "The direct connection dropped. Using a relay while Shoal reconnects.",
+  "画面和操作直接在两台设备之间传送。": "Screen and input travel directly between the two devices.",
+  "先走中转，正在试着直连。": "Using a relay while Shoal tries a direct connection.",
   "未能确认锁屏，请在电脑上检查锁屏状态": "Couldn’t confirm the screen locked. Check the lock screen on the Mac.",
   "未能让屏幕熄灭": "Couldn’t turn off the display.",
   "系统没有完成请求，请检查自动化权限或等待保存的窗口": "macOS couldn’t complete the request. Check Automation access and any open save dialogs.",
@@ -31,4 +36,5 @@ export const remoteWords: Record<string, string> = {
   "操作太快，请稍后再试": "Too many requests. Try again shortly.",
   "文件已经不在了": "This file is no longer there.",
   "这种文件手机上看不了，可以存到手机": "This file can’t be previewed here. You can save it instead.",
+  "手机现在走中转。如果它和这台电脑在同一个 Wi‑Fi，打开以后再连会更快。": "Your phone is using a relay. If it’s on the same Wi-Fi as this Mac, turn this on for a faster connection next time.",
 };

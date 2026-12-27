@@ -12,7 +12,10 @@ import { S } from "./state";
 import "./tray.css";
 
 const SEEN = "sharkpool.tray.seen";
-let host: HTMLElement | null = null, rows: TrayRow[] | undefined, clip: ClipState | undefined, lost = false, putting = 0, timer = 0;
+let host: HTMLElement | null = null, rows: TrayRow[] | undefined, clip: ClipState | undefined, lost = false, putting = 0;
+type Update = { t: "tray"; item: TrayRow } | { t: "tray-gone"; id: string };
+const pending = new Set<Map<string, Update>>();
+let clipRequest = 0;
 let seen = (() => { try { return Number(localStorage.getItem(SEEN)) || 0; } catch { return 0; } })();
 let side = () => {}, tell = (_: string) => {};
 const thumbs = new Map<string, string>(), full = new Map<string, string>(), open = new Set<string>();
@@ -31,23 +34,47 @@ const sort = () => rows?.sort((a, b) => b.at - a.at);
 export async function loadTray() {
   if (demoConnect) rows ??= demoHas("empty") ? [] : demoRows();
   else {
+    const changes = new Map<string, Update>();
+    pending.add(changes);
     const r = await call("tray.list", {}).catch(() => undefined);
-    lost = !r;
-    if (r) rows = r.items;
+    if (!pending.has(changes)) return;
+    if (r) {
+      // 只有拿到更新的列表后，才能丢掉先发出的请求。
+      for (const older of pending) {
+        pending.delete(older);
+        if (older === changes) break;
+      }
+      lost = false;
+      rows = r.items;
+      for (const change of changes.values()) apply(change);
+      const ids = new Set(rows.map(row => row.id));
+      for (const cache of [thumbs, full, open, asked]) for (const id of cache.keys()) if (!ids.has(id)) cache.delete(id);
+    } else {
+      pending.delete(changes);
+      lost = !pending.size;
+    }
   }
   sort(); side(); redrawTray();
 }
 /** 后台推来的：放进来一件，或者少了一件。 */
-export function trayPush(p: { t: "tray"; item: TrayRow } | { t: "tray-gone"; id: string }) {
+export function trayPush(p: Update) {
+  for (const changes of pending) changes.set(p.t === "tray" ? p.item.id : p.id, p);
+  if (!rows) return;
+  apply(p);
+  sort(); side(); redrawTray();
+}
+function apply(p: Update) {
   if (!rows) return;
   const id = p.t === "tray" ? p.item.id : p.id;
   rows = rows.filter((r) => r.id !== id);
   if (p.t === "tray") rows.push(p.item);
-  else { thumbs.delete(id); full.delete(id); open.delete(id); }
-  sort(); side(); redrawTray();
+  else { thumbs.delete(id); full.delete(id); open.delete(id); asked.delete(id); }
 }
 async function readClip() {
-  clip = demoConnect ? clip ?? { on: true, access: demoHas("ask") ? "ask" : demoHas("denied") ? "denied" : "ok" } : await call("clip.state", {}).catch(() => undefined);
+  const n = ++clipRequest;
+  const result = demoConnect ? clip ?? { on: true, access: demoHas("ask") ? "ask" : demoHas("denied") ? "denied" : "ok" } : await call("clip.state", {}).catch(() => undefined);
+  if (n !== clipRequest) return;
+  clip = result;
   redrawTray();
 }
 
@@ -99,12 +126,13 @@ export function trayEntry() {
   return `<button type="button" class="chief tray-in${S.page === "tray" ? " on" : ""}" data-act="page" data-id="tray" aria-pressed="${S.page === "tray"}">${ic("tray")}<span class="tray-name">${t("中转站")}</span><span class="tray-drop">${t("松手，放进中转站")}</span>${n ? `<b class="tray-n" aria-label="${esc(t("{n} 件新的", { n }))}">${n}</b>` : ""}</button>`;
 }
 const paintThumb = (e: HTMLElement) => { const src = thumbs.get(e.dataset.pic!); if (src) e.innerHTML = `<img src="${src}" alt="">`; };
-const asked = new Set<string>();
+const asked = new Map<string, symbol>();
 async function thumb(id: string) {
-  if (asked.has(id)) return;
-  asked.add(id);
-  const image = demoConnect ? demoThumb(id) : await call("tray.thumb", { id }).then((r) => r.image && `data:image/jpeg;base64,${r.image}`, () => { asked.delete(id); return undefined; });
-  if (!image) return;
+  if (!host || !find(id) || asked.has(id)) return;
+  const request = Symbol();
+  asked.set(id, request);
+  const image = demoConnect ? demoThumb(id) : await call("tray.thumb", { id }).then((r) => r.image && `data:image/jpeg;base64,${r.image}`, () => { if (asked.get(id) === request) asked.delete(id); return undefined; });
+  if (!image || asked.get(id) !== request || !find(id)) return;
   thumbs.set(id, image);
   for (const e of host?.querySelectorAll<HTMLElement>("[data-pic]") ?? []) if (e.dataset.pic === id) paintThumb(e);
 }
@@ -233,13 +261,16 @@ export function trayMenu(b: HTMLElement): Opt[] {
 async function setClip() {
   if (!clip) return;
   const on = !clip.on;
-  clip = demoConnect ? { ...clip, on } : await call("clip.auto", { on });
+  const result = demoConnect ? { ...clip, on } : await call("clip.auto", { on });
+  clipRequest++;
+  clip = result;
   redrawTray();
 }
 async function clear(b: HTMLElement) {
-  if (!await confirmDanger({ title: t("全部清掉？"), body: t("中转站里的 {n} 件都会删掉，连着的设备也取不到了。原来的文件不受影响。", { n: rows?.length ?? 0 }), action: t("全部清掉"), trigger: b })) return;
-  if (demoConnect) rows = [];
-  else await call("tray.clear", {});
+  const ids = rows?.map(r => r.id) ?? [];
+  if (!await confirmDanger({ title: t("全部清掉？"), body: t("中转站里的 {n} 件都会删掉，连着的设备也取不到了。原来的文件不受影响。", { n: ids.length }), action: t("全部清掉"), trigger: b })) return;
+  if (demoConnect) for (const id of ids) apply({ t: "tray-gone", id });
+  else await call("tray.clear", { ids });
   await loadTray();
 }
 function click(e: Event) {
@@ -253,17 +284,17 @@ function twice(e: Event) {
   if (r && !el.closest("button, pre")) run(r.kind === "text" ? "text" : "open", r.id, el);
 }
 export function openTray(h: HTMLElement) {
+  if (host) closeTray();
   host = h; delete h.dataset.h;
   h.addEventListener("click", click); h.addEventListener("dblclick", twice);
   redrawTray();
   void loadTray(); void readClip();
-  timer = window.setInterval(redrawTray, 30000); // 「几分钟前」要跟着走
 }
 export function closeTray() {
   if (!host) return;
   host.removeEventListener("click", click); host.removeEventListener("dblclick", twice);
-  clearInterval(timer); near.disconnect();
-  delete host.dataset.h; host.innerHTML = ""; host = null; open.clear();
+  near.disconnect();
+  delete host.dataset.h; host.innerHTML = ""; host = null; open.clear(); asked.clear();
 }
 export function initTray(drawSide: () => void, toast: (text: string) => void) {
   side = drawSide; tell = toast;

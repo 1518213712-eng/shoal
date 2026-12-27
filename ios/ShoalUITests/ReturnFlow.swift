@@ -24,14 +24,17 @@ class PhoneCase: XCTestCase {
         // 正文里的加号不转义，那头会读成空格
         u.percentEncodedQuery = u.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         let wait = DispatchSemaphore(value: 0); var out: [String: Any] = [:]
-        URLSession.shared.dataTask(with: u.url!) { d, _, _ in out = d.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]; wait.signal() }.resume()
-        XCTAssertEqual(wait.wait(timeout: .now() + 20), .success, what)
+        // 首次读取记录、录像、相册等会等 simctl 启动。这里的等待不参与 App 的切路计时。
+        let timeout: Double = ["eye", "trace", "roll", "dark", "photo", "album", "pb"].contains(what) ? 75 : 20
+        let request = URLRequest(url: u.url!, timeoutInterval: timeout)
+        URLSession.shared.dataTask(with: request) { d, _, _ in out = d.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]; wait.signal() }.resume()
+        XCTAssertEqual(wait.wait(timeout: .now() + timeout), .success, what)
         return out
     }
     func until(_ what: String, _ seconds: Double = 15, file: StaticString = #filePath, line: UInt = #line, _ ok: ([String: Any]) -> Bool) {
         let from = Date()
         while Date().timeIntervalSince(from) < seconds { if ok(ctl("log")) { return }; usleep(100_000) }
-        XCTFail("没等到：\(what)，电脑那头是 \(ctl("log"))", file: file, line: line)
+        XCTFail("没等到：\(what)", file: file, line: line)
     }
     func item(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
     func see(_ e: XCUIElement, _ seconds: Double = 12, file: StaticString = #filePath, line: UInt = #line) { XCTAssertTrue(e.waitForExistence(timeout: seconds), "\(e)", file: file, line: line) }
@@ -85,7 +88,10 @@ final class ReturnFlow: PhoneCase {
     }
     private func rounds(_ what: String, _ n: Int = 10, _ one: (Int) -> Void) {
         pair(); let at = settle(), before = ctl("log")["connections"] as? Int ?? 0
-        for i in 1...n { one(i); same(at, i); usleep(1_200_000); same(at, i) }
+        for i in 1...n {
+            print("联调进度：\(what) \(i)/\(n)")
+            one(i); same(at, i); usleep(1_200_000); same(at, i)
+        }
         until("接回来了") { $0["online"] as? Bool == true }
         let log = ctl("log")
         print("联调：\(what) \(n) 次，重连 \((log["connections"] as? Int ?? 0) - before) 次，草稿和位置没变")
@@ -94,6 +100,31 @@ final class ReturnFlow: PhoneCase {
 
     // MARK: 回来不换页
 
+    func testHistoryWhileStreaming() {
+        pair(); ctl("history"); tap("sidebar")
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'talk' AND label CONTAINS '雨天的图标'")).firstMatch
+        see(row); row.tap()
+        see(app.staticTexts["始流"])
+        let older = app.buttons["更早的消息"]
+        for page in 2...4 {
+            for _ in 0..<12 {
+                if older.exists && older.isHittable { break }
+                app.swipeDown(velocity: .fast)
+            }
+            XCTAssertTrue(older.isHittable)
+            older.tap()
+            until("翻到第 \(page) 页") { ($0["pages"] as? [String])?.count == page }
+        }
+        for _ in 0..<4 where !app.staticTexts["编号 0"].isHittable { app.swipeDown() }
+        see(app.staticTexts["编号 0"])
+        XCTAssertFalse(older.exists)
+        XCTAssertEqual(ctl("log")["pages"] as? [String], ["m83", "m43", "m3", "m0"])
+        for _ in 0..<25 {
+            if app.staticTexts["始流流流流"].exists { break }
+            app.swipeUp(velocity: .fast)
+        }
+        see(app.staticTexts["始流流流流"])
+    }
     func testAwayFiveSeconds() { rounds("切走 5 秒") { _ in away(5) } }
     func testAwayThirtySeconds() { rounds("切走 30 秒") { _ in away(30) } }
     /** 单数次在眼前断，双数次在后台断；断开以后关一会儿再开。 */
@@ -151,7 +182,10 @@ final class ReturnFlow: PhoneCase {
         tap("look"); sleep(4)
         // 预览是系统的页面，关掉回来
         let bar = app.navigationBars.firstMatch; see(bar)
-        bar.buttons.allElementsBoundByIndex.min { $0.frame.minX < $1.frame.minX }?.tap()
+        // 系统预览的工具栏按钮会随系统版本换位置，优先按关闭动作查找。
+        let close = bar.buttons.matching(NSPredicate(format: "label IN {'完成', '关闭', 'Done', 'Close'}")).firstMatch
+        if close.exists { close.tap() }
+        else { bar.buttons.allElementsBoundByIndex.min { $0.frame.minX < $1.frame.minX }?.tap() }
         XCTAssertTrue(bar.waitForNonExistence(timeout: 8))
         tap("dropItem"); until("删掉了") { ($0["tray"] as? [Any])?.count == 1 }
         XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "shelfItem").count, 1)

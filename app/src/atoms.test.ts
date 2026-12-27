@@ -19,5 +19,6 @@ it("离鲨鱼近的右边先动，左边最晚", () => {
 it("一大段话也不会碎出太多", () => {
   let n = 0; const rand = () => (n = (n * 16807 + 11) % 2147483647) / 2147483647;
   const a = atomsOf(page(900, 200, () => true), 900, 200, 0, 0, 2, rand);
-  expect(a.length).toBeGreaterThan(700); expect(a.length).toBeLessThan(1100);
+  expect(a).toHaveLength(900);
+  expect(atomsOf(page(900, 200, () => true), 900, 200, 0, 0, 2, () => 0)).toHaveLength(900);
 });

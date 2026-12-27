@@ -18,6 +18,7 @@ function localRanges(s: Saved, items: Item[]) {
 
 export function importBatch(store: Store, s: Saved, batch: Batch, at: number, members: Member[], rebuild = false) {
   const k = s.talk, thread = store.thread(k.id);
+  if (store.defer(k.id, () => importBatch(store, s, batch, at, members, rebuild))) return;
   const ranges = rebuild ? localRanges(s, thread) : [];
   const local = (time: number) => ranges.some(r => time >= r.from && time <= r.to);
   const kept = rebuild ? thread.filter(x => local(x.at) || s.back.queue.includes(x.id)) : [];

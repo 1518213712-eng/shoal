@@ -1,8 +1,9 @@
 // 对照端：用电脑端真正在用的那份加密、校验、水色代码，回答 Swift 单元测试的问题。只听本机随机端口。
+import { Store } from "../../hub/src/pool/store";
 import { DeskSession, methods, type DeskOptions } from "../../hub/src/remote/desk";
 import type { Push, Item } from "../../product/contract";
 import type { PushMsg } from "../../product/desk";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import http from "node:http";
@@ -10,10 +11,11 @@ import { Channel, b64, ephemeral, openHello, sealHello, unb64 } from "../../shar
 import { TINTS, hueAt } from "../../shared/waters";
 import { hello, input, phone } from "../../hub/src/remote/validate";
 import type { MacMsg } from "../../shared/remote";
+import type { ToPhone } from "../../product/phone";
 
 const talk = { id: "t1", project: "天气", title: "七天", face: "claude", boss: "Claude", model: "Opus", state: "work", now: "思考", since: 1, jobs: [{ who: "codex", face: "codex", name: "Codex", title: "装库", state: "ask" }], more: 2 } as const;
 /** 电脑会发的每一种，类型由 shared/remote.ts 管着。 */
-const mac: MacMsg[] = [
+const mac: (MacMsg | ToPhone)[] = [
   { t: "wait" },
   { t: "ok", token: "tok", mac: "MacBook Pro", lang: "zh", displays: [{ id: "1", name: "内建", w: 1440, h: 900 }], display: "1", ice: [{ urls: "stun:stun.example.com" }], keep: { id: "dev", key: b64(new Uint8Array(32).fill(7)) }, water: "reef" },
   { t: "displays", list: [{ id: "2", name: "外接", w: 2560, h: 1440 }], display: "2" },
@@ -27,6 +29,7 @@ const mac: MacMsg[] = [
   { t: "detail", talk: { ...talk, steps: [{ verb: "read", what: "a.ts", ok: true }, { verb: "run", what: "vitest" }], all: [{ ...talk.jobs[0], state: "done", result: "好了" }], last: "排好了" } as never },
   { t: "cursor", x: 0.25, y: 0.75 },
   { t: "pong", at: 1234 },
+  { t: "route", route: { link: "relay", why: "lost", same: true }, near: true },
 ];
 // 真的 DeskSession 负责分页、语言、推送截短和上传。电脑状态与数据目录只在本次测试里存在。
 const dir = mkdtempSync(join(tmpdir(), "shoal-oracle-"));
@@ -37,9 +40,21 @@ const state = {
 } as unknown as ReturnType<DeskOptions["state"]>;
 let fire: ((p:Push)=>void) | undefined;
 const pushes: PushMsg[] = [];
-function createDesk() {
+function createDesk(long = false) {
+  const store = long ? new Store(dir, () => {}) : undefined;
+  let end = 2;
+  if (store) {
+    const items = Array.from({ length: 403 }, (_, i) => ({ t: "say", at: i, id: String(i), text: "🐟", live: i === 402 }));
+    writeFileSync(join(dir, "threads/a.json"), JSON.stringify(items));
+  }
   return new DeskSession({
-    state:()=>state, thread:()=>rows, home:dir, root:()=>dir, calls:{} as DeskOptions["calls"],
+    state:()=>state, thread:()=>rows,
+    ...(store && { tail: async (id: string, opt: {before?: string; limit?: number}) => {
+      const page = await store.tail(id, opt);
+      // 卡在读完和回包之间，让增量与翻页争同一段对话。
+      fire?.({t:"add",thread:id,id:"402",from:end++,text:"x"});
+      return page;
+    } }), home:dir, root:()=>dir, calls:{} as DeskOptions["calls"],
     mac:{name:"Mac",os:"mac",app:"test"}, log:()=>{}, now:Date.now,
     subscribe(fn) { fire=fn; return ()=>{fire=undefined}; }, push(msg) { pushes.push(msg); },
   });
@@ -60,8 +75,11 @@ const answer = async (q: Record<string, any>): Promise<unknown> => {
     }
     case "open": { const f = pairs.get(q.id)!.open(bytes(q.data)); return f ? { ok: true, kind: f.kind, body: b64(f.body) } : { ok: false }; }
     case "seal": return { data: b64(pairs.get(q.id)!.seal(q.kind, bytes(q.body))) };
-    case "desk-reset": await desk.close(); desk=createDesk(); pushes.length=0; return {methods:[...methods]};
+    case "desk-reset": await desk.close(); desk=createDesk(q.long === true); pushes.length=0; return {methods:[...methods]};
     case "desk": return desk.call(q.msg);
+    case "drain":
+      await new Promise(r => setTimeout(r, 1));
+      return {list:pushes.splice(0)};
     case "push": fire?.(q.p); return {list:pushes.splice(0)};
     case "check": return { ok: ({ hello, input, phone } as Record<string, (v: unknown) => boolean>)[q.what]!(q.value) };
     case "mac": return { list: mac.map((m) => JSON.stringify(m)) };

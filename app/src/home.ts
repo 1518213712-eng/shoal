@@ -47,7 +47,7 @@ addEventListener("pointermove", (e) => { aim.x = (e.clientX / innerWidth) * 2 - 
 /** 打字的时候，空项目里那个人身上的光走得快一点。 */
 export const stir = () => { if (figure) figure.rush = Math.min(1, figure.rush + 0.3); };
 let built = "";
-export function leaveHome() { if (!built && !current) return; clearTimeout(owed); clearInterval(poll); current = pending = built = ""; request++; figure?.end(); figure = null; }
+export function leaveHome() { if (!built && !current) return; clearTimeout(owed); current = pending = built = ""; request++; figure?.end(); figure = null; }
 
 // ---------- 总览 ----------
 /** 模型和推理强度：「Opus 5.5 ▮▮▮▯▯ 高」。格子和输入栏里选强度的是同一种；强度调不了的模型只写名字。 */
@@ -260,10 +260,10 @@ function lineage(p: Project): string {
     ${older || all ? `<button type="button" class="more" data-act="old" data-id="${p.id}" aria-expanded="${all}">${all ? tr("仅看最近") : tr("展开更早 {n} 段", { n: older })}</button>` : ""}`;
 }
 const lists = new Map<string, Outside[]>();
-let current = "", pending = "", poll = 0, request = 0;
+let current = "", pending = "", request = 0;
 async function loadOutside() {
   const id = current;
-  if (!id || S.page) return;
+  if (!id || S.page || document.hidden) return;
   const n = ++request;
   const list = await call("outside.list", { project: id }).then((r) => r.list, () => []);
   if (n !== request) return;
@@ -315,7 +315,7 @@ const key = (p: Project) => [p.id, p.name, p.desc, p.boss, empty(p) && S.who, em
 export function drawHome(box: HTMLElement, p: Project) {
   if (current !== p.id) {
     leaveHome(); current = p.id;
-    if (current) { void loadOutside(); poll = window.setInterval(loadOutside, 30000); }
+    if (current) void loadOutside();
   }
   const next = pending && p.talks.find((t) => t.id === pending);
   if (next) { pending = ""; return nav.talk(next); }

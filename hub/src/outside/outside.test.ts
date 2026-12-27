@@ -124,6 +124,30 @@ it("等桌面端启动和停手，已登记就停止，失败只试三次", asyn
   } finally { d.stop(); }
 });
 
+it("取消登记后，迟到的前台查询不能切走当前窗口", async () => {
+  const restored = vi.fn();
+  let opened = false;
+  const run: RunCommand = async (file, args) => {
+    if (args[0] === "find" || args[0] === "front") return "ASN";
+    if (args[0] === "info") {
+      if (!opened) return 'bundleID="com.test"';
+      d.stop();
+      return 'bundleID="com.anthropic.claudefordesktop"';
+    }
+    if (file.endsWith("ioreg")) return '"HIDIdleTime" = 3000000000';
+    if (args[0] === "-b") restored();
+    else opened = true;
+    return undefined;
+  };
+  const d = new Desktop(home, run, 60000);
+  try {
+    d.add("test", () => true, () => {});
+    await d["tick"]();
+    expect(opened).toBe(true);
+    expect(restored).not.toHaveBeenCalled();
+  } finally { d.stop(); }
+});
+
 it("同一段重复排队只发一次，确认登记后还回前台应用", async () => {
   const commands: string[][] = [];
   let front = "com.test";

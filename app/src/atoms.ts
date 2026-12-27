@@ -10,9 +10,16 @@ export interface Spot { x: number; y: number }
 export function atomsOf(ink: Uint8ClampedArray, w: number, h: number, left: number, top: number, grid: number, rand = Math.random): Atom[] {
   const all: [number, number][] = [];
   let x1 = 0;
-  for (let y = 1; y < h; y += grid) for (let x = 1; x < w; x += grid) if (ink[(y * w + x) * 4 + 3]! > 96) { all.push([x, y]); if (x > x1) x1 = x; }
-  const keep = Math.min(1, MOST / Math.max(1, all.length));
-  return all.filter(() => keep >= 1 || rand() < keep).map(([x, y]) => ({ x: left + x, y: top + y, wait: ((x1 - x) / Math.max(1, x1)) * SPREAD + rand() * 60, bow: rand() * 2 - 1, far: rand() }));
+  // 蓄水池抽样让每个字都有同样的机会，长文本也只保留 MOST 个坐标。
+  let count = 0;
+  for (let y = 1; y < h; y += grid) for (let x = 1; x < w; x += grid) {
+    if (ink[(y * w + x) * 4 + 3]! <= 96) continue;
+    count++;
+    const index = count <= MOST ? count - 1 : Math.floor(rand() * count);
+    if (index < MOST) all[index] = [x, y];
+    if (x > x1) x1 = x;
+  }
+  return all.map(([x, y]) => ({ x: left + x, y: top + y, wait: ((x1 - x) / Math.max(1, x1)) * SPREAD + rand() * 60, bow: rand() * 2 - 1, far: rand() }));
 }
 
 /** 输入框里看得见的字，照原样描一遍。换行交给浏览器排，自己算总会差一点。 */

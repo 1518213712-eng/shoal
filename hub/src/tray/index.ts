@@ -44,15 +44,23 @@ const head = (s: string, max: number) => Array.from(s.slice(0, 2 * max)).slice(0
 const bytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
 
 export class Tray {
-  private readonly store: Store;
+  private loaded?: Store;
   private busy = new Map<string, number>();
   private thumbs = new Map<string, Promise<string | undefined>>();
   private lanes: Promise<unknown>[] = [Promise.resolve(), Promise.resolve()];
   private readonly timer: NodeJS.Timeout;
   private closed = false;
 
+  // 启动清理失败不挡住后台，下次访问或定时清理时再试。
+  private get store() {
+    try {
+      return this.loaded ??= new Store(this.o.home, ({ file }) => ({
+        kind: picture.test(file) ? "image" : "file", name: file, from: { name: "", kind: "mac" },
+      }));
+    } catch { throw new Refusal(t("读不到中转站里的东西")); }
+  }
+
   constructor(private readonly o: TrayOptions) {
-    this.store = new Store(o.home, ({ file }) => ({ kind: picture.test(file) ? "image" : "file", name: file, from: { name: "", kind: "mac" } }));
     this.sweep();
     this.timer = setInterval(() => this.sweep(), 3600_000).unref();
   }
@@ -70,36 +78,45 @@ export class Tray {
     throw new Gone(t("这件东西已经不在中转站了"));
   }
   private gone(ids: string[]) {
-    for (const id of this.store.drop(ids)) {
+    this.notifyGone(this.store.drop(ids));
+  }
+  private notifyGone(ids: string[]) {
+    for (const id of ids) {
       this.thumbs.delete(id);
       this.o.changed({ t: "tray-gone", id });
     }
   }
 
   /** 过了七天的、超了件数和总量的，从最旧的清起。正在传的不动。 */
-  private sweep(coming = 0) {
+  private sweep() {
     if (this.closed) return;
+    try {
+      this.store.clean();
+      this.gone(this.evictions());
+    } catch { this.o.log("tray sweep failed"); }
+  }
+  private evictions(coming?: number) {
     const rows = [...this.store.rows.values()], idle = rows.filter(r => !this.busy.has(r.id));
     const out = idle.filter(r => this.now - r.at >= DAYS).map(r => r.id), leaving = new Set(out);
     let count = rows.length - out.length, total = rows.reduce((n, r) => leaving.has(r.id) ? n : n + r.size, 0);
-    const limit = COUNT - (coming ? 1 : 0);
+    const limit = COUNT - (coming === undefined ? 0 : 1);
+    total += coming ?? 0;
     for (const r of idle) {
-      if (count <= limit && total + coming <= TOTAL) break;
+      if (count <= limit && total <= TOTAL) break;
       if (leaving.has(r.id)) continue;
       out.push(r.id);
       count--;
       total -= r.size;
     }
-    this.gone(out);
-    if (coming && (count > limit || total + coming > TOTAL)) throw new Refusal(t("中转站满了，等正在传的传完再放"));
+    if (coming !== undefined && (count > limit || total > TOTAL)) throw new Refusal(t("中转站满了，等正在传的传完再放"));
+    return out;
   }
 
   private async add(row: Omit<Row, "id" | "size" | "at">, size: number, place: (file: string) => Promise<void> | void) {
-    this.sweep(Math.max(1, size));
-    const added = await this.store.add({ ...row, at: this.now }, place);
+    // 复制时可能有别的设备放入或开始传输，落盘前按最新清单一次算完。
+    const { added, removed } = await this.store.add({ ...row, at: this.now, size }, place, n => this.evictions(n));
+    this.notifyGone(removed);
     this.o.changed({ t: "tray", item: this.row(added) });
-    // 两边同时放的，各自腾地方时互相看不见。
-    this.sweep();
     return added.id;
   }
 
@@ -265,7 +282,12 @@ export class Tray {
       finally { if (fd !== undefined) fs.closeSync(fd); }
       return {};
     },
-    "tray.clear": a => { only(a); this.gone([...this.store.rows.keys()]); return {}; },
+    "tray.clear": a => {
+      only(a, "ids");
+      if (!Array.isArray(a.ids) || !a.ids.every(id => typeof id === "string")) throw bad();
+      this.gone(a.ids);
+      return {};
+    },
   };
 
   close() { this.closed = true; clearInterval(this.timer); }

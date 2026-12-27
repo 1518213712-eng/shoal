@@ -44,6 +44,8 @@
 
 关掉以后就不顶了，**有活在做也会照系统设置睡过去**。偏好存在数据目录的 `power-awake`：没有这个文件是开，写着 `off` 是关，上一版留下的空文件也算开。
 
+后台复用服务器每分钟的检查。没有防睡需求也没有工作时，不启动电池查询。有需要时只读电池，完整状态在请求时查。电池和整份状态各自合并并发查询，从拿到结果算起缓存 4 秒，接电、拔电和睡醒会作废缓存。完整查询总计最多等 4 秒，手机不会收到仅本机可用的低电量模式字段。锁屏、睡眠期间外壳暂停采集空闲秒数。
+
 防睡只有这一处。外壳原来自己还顶着一份，不看电量也不看开关，已经拿掉。屏幕不自己黑，由输入助手在有人看画面时顶着；只看对话、只收提醒时由它黑。
 
 外壳收到要睡的通知时，会告诉连着的设备「电脑睡了」。说不说得出去都不拖住睡眠。
@@ -75,7 +77,7 @@
 | 在哪 | 做什么 |
 | --- | --- |
 | `native/input/` | 输入助手 `sp-input`。启动时报一次 `{k:"mac",dark,locked?}`，之后变了才报。采不到画面时安静停下、不退出，再收到 `display` 重新开始 |
-| `native/power/` | `sp-power`，只有 `state`、`locked`、`verify-lock` 三个只读查询 |
+| `native/power/` | `sp-power` 提供 `state`、`locked`、`verify-lock` 三个只读查询。macOS 12 起，本机还可读到系统低电量模式 |
 | `hub/src/power/service.ts` | 对外的样子照第十四节 11。`calls` 给电脑自己的界面，`controls` 给远程，后者没有 `power.allow`、`power.clean`，也不带 `old` |
 | `hub/src/power/awake.ts` | 不睡着的判断 |
 | `shell/src/power.ts` | 把接电、拔电、锁屏、睡、醒告诉后台 |
@@ -118,3 +120,84 @@ SHARK_HOME=$(mktemp -d) node shell/capture/capture-check.mjs      # 用无界面
 9. **拔电到 20% 以下**：`pmset -g assertions` 里 `caffeinate` 那一行一分钟内消失。插回去，它又出现。
 10. **合盖**：不接外接显示器，合上盖子。手机应说电脑睡了或连接断开。打开盖子后自己接回来，不用重新配对。
 11. **关机**：最后试。按住确认，手机上写明要有人按开机键。留一个没保存的文稿试一次，一分钟后手机应说可能有应用在等保存。
+
+## 空闲耗电与辅助进程复验
+
+用 `nice -n 10 node tools/try/idle.mjs`。脚本复制构建所需的源码，在临时目录里打包界面，启动随机端口的演示后台和一个无头 Chrome。首页选没有运行任务的项目，对话选已完成的记录，工作场景打开有两件并行任务的对话。隐藏时切到空白标签并确认 `document.hidden`，最后关闭演示页。浏览器空白页不计入后台。
+
+每个场景取 5 秒差值，按实际采样时长折算为毫秒／分钟。后台取演示进程 `process.cpuUsage()` 用户和系统时间之和，含演示代理，不含子进程。页面取 Chrome `Performance.getMetrics` 的线程计时，三列有重叠，不能相加。短样本不覆盖整分钟定时任务，也不代表 GPU、实际电量或手机端延迟。
+
+| 场景 | 后台 | TaskDuration | ScriptDuration | LayoutDuration |
+| --- | ---: | ---: | ---: | ---: |
+| 首页 | 89 → 95 | 3478 → 1261 | 2961 → 996 | 9 → 8 |
+| 对话 | 78 → 62 | 3726 → 1292 | 3151 → 1058 | 0 → 0 |
+| 工作 | 71 → 82 | 26477 → 10960 | 20143 → 6338 | 23 → 24 |
+| 隐藏 | 59 → 51 | 8 → 8 | 3 → 3 | 0 → 0 |
+| 仅后台 | 58 → 41 | — | — | — |
+
+基线用时 53.3 秒。复测用时 46.6 秒，前台三场景页面任务时间约降 64%、65%、59%，隐藏页持平。后台各项有升有降，不能据此断言整体下降。两轮之间机器重启过，复测将演示后台从 tsx 启动改为预打包，页面按 CDP 时间戳折算。随后补的两个取消与超时修复只涉及演示场景未触发的外部登记和剪贴板权限查询。
+
+为保留负载差异，原脚本改后首次复测用时 109 秒。按上表顺序，后台为 65、175、74、83、108，页面 Task 为 1290、1250、5298、201，Script 为 1003、1020、1941、3，Layout 为 9、0、17、0。高负载时无法保证整轮都在一分钟内完成。
+
+交互时上限 60 帧，停手 2.5 秒后空闲每秒 5 帧、有活 15 帧，30 秒后分别降至 2 帧和 6 帧。隐藏时停掉动画回调。减弱动态效果或低电量模式下，静态场景按变化重画，保留输入、消息和时间显示。
+
+### 复现条件与测试
+
+| 触发方式及原因 | 测试名或可筛选的片段 |
+| --- | --- |
+| 任务一直运行使画面长时间保持满帧。隐藏时还安排回调 | 有活但无人操作、隐藏后没有动画回调 |
+| 系统要求静态画面，原来仍周期性绘制。欢迎页另有一条循环 | 省电和减弱动态效果分别停住场景 |
+| 玻璃重复编码同尺寸位移图。光斑写样式后立刻量下一个元素 | 玻璃尺寸和参数没变、玻璃高光逐帧先读完位置 |
+| 重复设置尺寸清空画像画布，旧头像回调仍可能触发裁切 | 画像没变不重置画布 |
+| 已结束任务复用航迹节点，沿用运行状态和旧时间轴 | 航迹批量量宽 |
+| 发送时先存下所有像素坐标，概率抽样会超过预算 | 一大段话也不会碎出太多 |
+| 外部会话桌面刷新在等日志时被停止，回调仍会继续操作。并发权限查询重复起进程 | 停止后迟到的日志检查、权限检查并发只问一次 |
+| 外部会话取消登记时前台查询尚未返回，旧回调可能抢走焦点 | 取消登记后，迟到的前台查询不能切走当前窗口 |
+| 查询权限排在慢读写后面，设置页一直拿不到开关 | 权限状态被前一个读写阻塞时 |
+| 服务器和电源模块分别定时查电，闲置时还会查网卡、磁盘。锁屏后仍采集空闲时间 | 没有防睡需求时、锁屏和睡眠期间 |
+| 慢请求消耗缓存寿命，单查电池又另起进程，串行等待无总期限 | 读数耗时不扣缓存寿命、手机查询超时有明确回话 |
+| 前台设备离开后仍盯着剪贴板。并发读取排队，旧设备的请求可能晚到 | 前台设备才启动监听、同时问十次、助手无应答、常驻助手接管只读查询 |
+| 关同步时写入还在等旧内容保存。编号没变时可能跳过后加的保密标记 | 抢救旧内容期间关掉同步、即使带着相同编号 |
+| 图片和文件分块同步读阻塞事件循环，播放器只查长度也会开流 | 写图片不在主线程同步读整张图、续传补算和正文都异步读、播放器用 HEAD |
+| 重建中转站索引时旁注被换成链接，读写会跟随链接 | 重建索引不沿旁注链接读写 |
+| 中转站旧列表覆盖新推送，重复打开未解绑旧页 | 列表在路上收到增删、重复开中转站解绑旧页面 |
+
+### 文件范围
+
+- `app/src/` 下的 `pace.ts`、`pace.test.ts`、`water.ts`、`glass.ts`、`glint.ts`、`tint.ts`、`person.ts`、`home.ts`、`opening.ts`、`welcome-view.ts`、`tracks.ts`、`course.test.ts`、`atoms.ts`、`atoms.test.ts`、`tray.ts`、`tray.test.ts`、`parts/chrome.ts` 和 `parts/loop.ts`。保留原有成员检查。
+- `hub/src/` 下的 `files.ts`、`files.test.ts`、`carry/{clip,auto,auto.test,link,files,carry.test}.ts`、`tray/{store,tray.test}.ts`、`notify/events.ts`、`outside/{desktop,outside.test,refresh,refresh.test}.ts`、`power/{state,service,service.test,power.test}.ts`。
+- `native/{clip,power}/main.swift`、`shell/src/power.ts`、`product/en-idle.ts`、`tools/try/idle.mjs`、`docs/{tray,power}.md`。
+
+### 验证记录
+
+按组运行，重复执行的用例只算一次。下列命令在项目根目录的独立 zsh 会话中执行。两份 Swift 助手仅编译到临时目录。剪贴板原生测试走 `--private`，电源测试使用假驱动和临时路径。
+
+```sh
+export HOME="$(nice -n 10 mktemp -d)"
+export SHARK_HOME="$HOME/data" SHARK_REAL=0 IDLE_CLIP_BIN="$HOME/sp-clip"
+for mod in clip power; do
+  nice -n 10 swiftc -j 1 -module-cache-path "$HOME/swift-cache" native/$mod/main.swift -o "$HOME/sp-$mod"
+done
+nice -n 10 node tools/try/idle.mjs
+nice -n 10 node_modules/.bin/tsc --noEmit
+nice -n 10 node tools/i18n.mjs
+function run_idle_suite() {
+  nice -n 10 node_modules/.bin/vitest run --maxWorkers=2 --minWorkers=1 --hookTimeout=60000 --testTimeout=45000 "$@"
+}
+run_idle_suite app/src/{pace,pool,atoms,course}.test.ts
+run_idle_suite app/src/tray.test.ts hub/src/{notify/app,outside/refresh}.test.ts
+run_idle_suite hub/src/{power/{power,old},carry/carry,files,preview}.test.ts
+run_idle_suite hub/src/{carry/auto,power/service}.test.ts shell/src/main-power.test.ts
+run_idle_suite hub/src/tray/tray.test.ts -t '重建索引|索引坏了|放到一半|剪贴板走会话'
+run_idle_suite hub/src/outside/outside.test.ts -t '取消登记后|等桌面端启动|同一段重复排队'
+```
+
+两份 Swift 编译和 TypeScript 检查退出码均为 0。词典检查 1597 句，漏译 0、写法错误 0、多余 57。Vitest 各组去重后分别通过 25、24、58、45、4、3 项，合计 159 项。最后两组按名称筛选，另 33 项未选。高负载时一次中转站测试初始化超过 10 秒，延长初始化等待后复跑通过。两项剪贴板压力测试放宽了循环等待及总时限，4.5 秒查询期限另用虚拟时钟断言。
+
+### 验证边界
+
+完全遮挡依赖 Electron 报告页面隐藏。低电量模式在桌面初次连接、恢复可见和重新获得焦点时读取，窗口一直在前台时切换系统模式可能要等下次聚焦。外部会话在进入项目和回到前台时读取。手机协议没有新增时间戳，缓存时间在进程内记录，剪贴板仍用原来的 `ago` 表示变化距今多久。
+
+没有操作正在使用的应用、系统电源或真实剪贴板。未真机验证完全遮挡、系统低电量切换、手机端尾延迟和动画观感。无头浏览器隐藏标签页验证的是页面可见性事件。后台的 CPU 采样不包含 Swift 助手，不能用它推算省了多少电。
+
+范围外的 `hub/src/remote/remote.ts` 仍每 3 秒询问输入助手状态，查看画面时还查询指针位置。若要改为按事件上报，需要输入助手和远程模块配合。范围内 `spread/files.ts` 的配置更新和 `skills/skills.ts` 的部分文件摘要仍有同步读，未复现用户可见的阻塞，保持原状。

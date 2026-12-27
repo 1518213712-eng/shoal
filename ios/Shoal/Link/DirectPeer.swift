@@ -9,6 +9,7 @@ private enum Trials: Rush {
     @available(*, deprecated) static func set() { RTCInitFieldTrialDictionary(["WebRTC-ForcePlayoutDelay": "min_ms:0,max_ms:0"]) }
 }
 @MainActor final class DirectPeer: NSObject, Peer {
+    var onPulse: (String) -> Void = { _ in }
     var onAnswer: (String) -> Void = { _ in }, onIce: (IceCandidate) -> Void = { _ in }
     var onFrame: () -> Void = {}, onChannel: (Bool) -> Void = { _ in }
     var onHealth: (PeerHealth) -> Void = { _ in }, onTrack: (AnyObject) -> Void = { _ in }
@@ -34,6 +35,8 @@ private enum Trials: Rush {
         config.sdpSemantics = .unifiedPlan
         config.bundlePolicy = .maxBundle
         config.continualGatheringPolicy = .gatherContinually
+        // 默认要两秒半没收到东西才说断开，这段时间画面是停的。说早了也不要紧：好了就接着用
+        config.iceConnectionReceivingTimeout = 1500
         guard let pc = Self.factory.peerConnection(with: config, constraints: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil), delegate: self) else { return nil }
         self.pc = pc
         eye.seen = { [weak self] in DispatchQueue.main.async { MainActor.assumeIsolated { self?.onFrame() } } }
@@ -68,7 +71,7 @@ private enum Trials: Rush {
     func close() {
         monitor?.cancel(); monitor = nil
         track?.remove(eye)
-        moves?.close(); moves = nil
+        moves?.delegate = nil; moves?.close(); moves = nil
         dc?.delegate = nil; dc?.close()
         pc?.delegate = nil; pc?.close()
         track = nil; dc = nil; pc = nil
@@ -114,7 +117,7 @@ extension DirectPeer: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
     nonisolated func peerConnection(_ pc: RTCPeerConnection, didOpen channel: RTCDataChannel) {
         // 通道由采集端按无序、零重传创建，输入和点击仍走可靠通道。
         if channel.label == "motion" {
-            main { if $0.pc === pc { $0.moves = channel } }
+            main { if $0.pc === pc { $0.moves = channel; channel.delegate = $0 } }
             return
         }
         guard channel.label == "input" else { return }
@@ -132,7 +135,10 @@ extension DirectPeer: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
             if state == .open { me.onChannel(true) } else if state == .closed || state == .closing { me.onChannel(false) }
         }
     }
-    nonisolated func dataChannel(_ channel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {}
+    nonisolated func dataChannel(_ channel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
+        guard !buffer.isBinary, buffer.data.count < 64, let value = String(data: buffer.data, encoding: .utf8) else { return }
+        main { me in if channel === me.moves || channel === me.dc { me.onPulse(value) } }
+    }
     nonisolated func peerConnection(_ pc: RTCPeerConnection, didGenerate c: RTCIceCandidate) {
         let ice = IceCandidate(candidate: c.sdp, sdpMid: c.sdpMid, sdpMLineIndex: Int(c.sdpMLineIndex))
         main { $0.onIce(ice) }
@@ -146,7 +152,8 @@ extension DirectPeer: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
         }
     }
     nonisolated func peerConnection(_ pc: RTCPeerConnection, didChange state: RTCPeerConnectionState) {
-        if state == .failed || state == .closed || state == .disconnected { main { $0.onHealth(.failed) } }
+        // 断开和真的不行是两回事：Wi‑Fi 抖一下就会断开，多半过一会儿自己好
+        if state == .failed || state == .closed { main { $0.onHealth(.failed) } } else if state == .disconnected { main { $0.onHealth(.shaky) } }
     }
     nonisolated func peerConnection(_ pc: RTCPeerConnection, didRemove receiver: RTCRtpReceiver) {
         if receiver.track is RTCVideoTrack { main { $0.onHealth(.failed) } }

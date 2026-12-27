@@ -79,10 +79,10 @@ export class Queue {
     return task;
   }
 
-  stop(who?: string) {
+  stop(who?: string, form?: Setup["form"]) {
     if (who) {
       for (const job of this.pending) {
-        if (job.row.who === who) {
+        if (job.row.who === who && (!form || job.row.form === form)) {
           job.controller.abort();
           break;
         }

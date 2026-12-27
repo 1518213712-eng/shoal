@@ -63,6 +63,12 @@ enum PhoneMsg {
     case relay
     case input(InputMsg)
     case ack(Int)
+    /** 收得下切成小块的图，也想知道画面走的哪条路。老电脑不认识，当没听见。 */
+    case able
+    /** 第几张图收到第几个字节了。 */
+    case got(Int, at: Int)
+    /** 换了网络：走着中转的马上再试一次直连。 */
+    case retry
     case look(display: String?, quality: Quality?)
     /** 这块屏幕现在要多细的画面。电脑报了 crisp 才能发，画面不断。 */
     case fit(px: Int?, quality: Quality)
@@ -85,6 +91,9 @@ enum PhoneMsg {
         case .relay: return ["t": "relay"]
         case let .input(e): return ["t": "input", "e": e.json]
         case let .ack(n): return ["t": "ack", "n": n]
+        case .able: return ["t": "able", "parts": true]
+        case let .got(n, at): return ["t": "got", "n": n, "at": at]
+        case .retry: return ["t": "retry"]
         case let .look(display, quality):
             var m: JSON = ["t": "look"]
             if let display { m["display"] = display }
@@ -170,6 +179,14 @@ struct Talk: Codable, Equatable, Identifiable {
     var last: String?
 }
 
+/** 画面走的哪条路。why 是为什么在走中转；near 是在电脑上打开附近连接会更快。 */
+struct Route: Codable, Equatable {
+    enum Why: String, Codable { case slow, failed, lost }
+    let link: Link
+    var why: Why?
+    var near = false
+}
+
 /** 电脑 → 手机。 */
 enum MacMsg {
     struct Ok: Codable {
@@ -189,8 +206,10 @@ enum MacMsg {
     case no(No)
     case offer(String)
     case ice(IceCandidate)
-    case look(display: String, w: Double, h: Double, link: Link)
+    case look(display: String, w: Double, h: Double, link: Link, order: Int?)
+    case applied(epoch: Int, id: Int)
     case perms(screen: Bool, input: Bool)
+    case route(Route)
     case asks([Ask])
     case board([Talk])
     case detail(Talk)
@@ -201,6 +220,7 @@ enum MacMsg {
     static func parse(_ bytes: [UInt8]) -> MacMsg? {
         struct Any_: Codable {
             var t: String
+            var order: Int?, epoch: Int?
             var list: Lossy?
             var display: String?, w: Double?, h: Double?, link: Link?
             var why: No?
@@ -227,7 +247,14 @@ enum MacMsg {
             return nil
         case "look":
             guard let id = m.display, let w = m.w, let h = m.h, let link = m.link, dimension(w), dimension(h) else { return nil }
-            return .look(display: id, w: w, h: h, link: link)
+            return .look(display: id, w: w, h: h, link: link, order: m.order)
+        case "applied":
+            struct Receipt: Decodable { let id: Int }
+            guard let epoch = m.epoch, epoch > 0, let ack = try? coder.decode(Receipt.self, from: d), ack.id > 0 else { return nil }
+            return .applied(epoch: epoch, id: ack.id)
+        case "route":
+            struct M: Codable { struct R: Codable { let link: Link; var why: String? }; let route: R; var near: Bool? }
+            return (try? coder.decode(M.self, from: d)).map { .route(Route(link: $0.route.link, why: $0.route.why.flatMap(Route.Why.init), near: $0.near == true)) }
         case "perms": return m.screen.flatMap { s in m.input.map { .perms(screen: s, input: $0) } }
         case "board": return m.talks.flatMap { $0.allSatisfy(\.valid) ? .board($0) : nil }
         case "detail": return m.talk.flatMap { $0.valid ? .detail($0) : nil }

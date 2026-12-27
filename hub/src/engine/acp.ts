@@ -167,6 +167,7 @@ export function runAcp(o: RunOpts, plug: Plug, bridge: Pick<Bridge, "own">, flav
   const empty = o.launch.harness === "kimi" ? fs.mkdtempSync(path.join(os.tmpdir(), "shark-skills-")) : undefined;
   if (empty) void done.finally(() => { try { fs.rmdirSync(empty); } catch { /* 只删空目录 */ } });
   p = start(o.launch.bin, empty ? ["--skills-dir", empty, ...flavor.args] : flavor.args, {
+    activity: o.on.activity,
     cwd, profile: o.launch.profile, env: { ...o.launch.env, ...flavor.env },
     line: (m) => {
       if (m.id !== undefined && !m.method) {
@@ -176,8 +177,8 @@ export function runAcp(o: RunOpts, plug: Plug, bridge: Pick<Bridge, "own">, flav
         if (m.error) w?.no(Object.assign(new Error(str(m.error.data?.message) ?? str(m.error.message) ?? "error"), { auth: m.error.code === -32000 || /authentication required/i.test(m.error.message ?? "") }));
         else w?.ok(m.result);
       } else if (m.method === "session/update") { if (!replay && isObj(m.params?.update)) try { update(m.params.update); } catch { /* 一条更新处理出错不能拖垮这一轮 */ } }
-      else if (m.method === "session/request_permission") void permission(isObj(m.params) ? m.params : {}).then((x) => p.send({ jsonrpc: "2.0", id: m.id, result: { outcome: x ? { outcome: "selected", optionId: x } : { outcome: "cancelled" } } }));
-      else if (m.id !== undefined) void extra(String(m.method), isObj(m.params) ? m.params : {}).then((r) => p.send(r === undefined ? { jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "not supported" } } : { jsonrpc: "2.0", id: m.id, result: r }));
+      else if (m.method === "session/request_permission") void permission(isObj(m.params) ? m.params : {}).then((x) => p.send({ jsonrpc: "2.0", id: m.id, result: { outcome: x ? { outcome: "selected", optionId: x } : { outcome: "cancelled" } } })).catch(() => fail(t("本轮未完成")));
+      else if (m.id !== undefined) void extra(String(m.method), isObj(m.params) ? m.params : {}).then((r) => p.send(r === undefined ? { jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "not supported" } } : { jsonrpc: "2.0", id: m.id, result: r })).catch(() => fail(t("本轮未完成")));
     },
     close: (code, err, signal) => {
       if (over) return;
@@ -228,6 +229,7 @@ export function runAcp(o: RunOpts, plug: Plug, bridge: Pick<Bridge, "own">, flav
     let text = o.session ? o.prompt : `${o.system}\n\n${o.prompt}`;
     for (let n = 0; ; n++) {
       const x: Json = (await call("session/prompt", { sessionId: session, prompt: [{ type: "text", text }] })) ?? {}, u: Json = x.usage ?? x._meta?.usage ?? {};
+      if (!n && x.stopReason !== "cancelled") on.accepted?.();
       pause();
       used = plus(used, split(num(u.inputTokens), num(u.outputTokens), num(u.cachedReadTokens), num(u.cachedWriteTokens) ?? num(u.cacheCreationTokens), num(u.totalTokens)));
       on.tokens(used);

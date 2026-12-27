@@ -4,13 +4,14 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { WebSocket } from "ws";
 import { eye } from "./eye";
 
 type Msg = Record<string, any>;
-const repo = path.resolve(import.meta.dirname, "../.."), home = mkdtempSync(path.join(tmpdir(), "shoal-real-"));
+// 交叉验证时只换演示后台，模拟器里仍跑本次编译的 App。
+const repo = process.env.SHOAL_HUB_ROOT || path.resolve(import.meta.dirname, "../.."), home = mkdtempSync(path.join(tmpdir(), "shoal-real-"));
 const port = 20000 + Math.floor(Math.random() * 9000), key = "s".repeat(40), at = `http://127.0.0.1:${port}`;
 const hub = spawn(process.execPath, [path.join(repo, "node_modules/tsx/dist/cli.mjs"), "tools/try/stage.ts", String(port), "--door"], {
   cwd: repo, detached: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, HOME: home, SHARK_HOME: home },
@@ -26,7 +27,7 @@ const quit = () => {
   try { process.kill(-hub.pid!, "SIGTERM"); } catch { /* 已经退了 */ }
   setTimeout(() => { try { process.kill(-hub.pid!, "SIGKILL"); } catch { /* 已经退了 */ } rmSync(home, { recursive: true, force: true }); process.exit(0); }, 4000);
 };
-hub.on("exit", () => { if (!gone) { console.error("真后台自己退了：" + said.slice(-600)); process.exit(1); } });
+hub.on("exit", () => { if (!gone) { console.error("演示后台提前退出"); process.exit(1); } });
 
 let state: Msg = {};
 function listen() {
@@ -45,6 +46,7 @@ const api = async (name: string, arg: unknown = {}) => {
   return r.ok ? body : { error: body.error ?? r.status };
 };
 let look: Awaited<ReturnType<typeof eye>> | undefined;
+let restoreHistory: (() => void) | undefined;
 const hash = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 /** 后台存在盘上的每个文件的指纹。不经过它自己的接口，免得它说什么是什么。 */
 const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(e => {
@@ -67,9 +69,28 @@ const server = http.createServer(async (req, res) => {
       case "put": { const b = fresh(), f = path.join(home, get("name")); writeFileSync(f, b); out = { hash: hash(b), ...await api("tray.put", { paths: [f] }) }; break; }
       case "pb": execFileSync("xcrun", ["simctl", "pbcopy", process.env.SHOAL_SIM!], { input: get("text") }); break;
       case "has": out = { yes: files(path.join(data, "tray")).includes(get("hash")) }; break;
-      case "album": out = { yes: files(path.join(homedir(), "Library/Developer/CoreSimulator/Devices", process.env.SHOAL_SIM!, "data/Media/DCIM")).includes(get("hash")) }; break;
+      case "album": {
+        // HOME 是隔离的测试目录，模拟器的相册位置由它自己给出。
+        const root = execFileSync("xcrun", ["simctl", "getenv", process.env.SHOAL_SIM!, "SIMULATOR_SHARED_RESOURCES_DIRECTORY"], { encoding: "utf8" }).trim();
+        out = { yes: files(path.join(root, "Media/DCIM")).includes(get("hash")) };
+        break;
+      }
+      case "history": {
+        // 仅在临时演示后台写入，使用两版都能读取的会话文件。
+        const talk = state.talks.find((t: Msg) => t.title === "重构七天预报卡片与接口");
+        if (!data || !talk) throw Error("缺少演示对话");
+        const rows = Array.from({ length: 45 }, (_, i) => ({ id: "row" + i, t: "say", at: talk.at + i, text: "联调编号 " + i }));
+        const file = path.join(data, "threads", talk.id + ".json"), previous = readFileSync(file);
+        // 同组的重连测试还要在原对话里核对滚动位置。
+        restoreHistory = () => writeFileSync(file, previous);
+        writeFileSync(file, JSON.stringify(rows));
+        break;
+      }
       // 看画面。后台自己的端口是演示那个加一，图是整块的二进制，不从演示的转发那里过
-      case "eye": if (get("on") === "1") { look ??= await eye(port + 1, key, data, home); await look.cut(get("cut") === "1"); look.want("still"); look.blink(false); } else { await look?.quit(); look = undefined; } break;
+      case "eye": if (get("on") === "1") { look ??= await eye(port + 1, key, data, home); await look.cut(get("cut") === "1"); look.want("still"); look.blink(false); } else { await look?.quit(); look = undefined; restoreHistory?.(); restoreHistory = undefined; } break;
+      case "detour": await look!.detour(); break;
+      case "break": out = look!.breakLink(get("short") === "1"); break;
+      case "hits": out = { hits: look!.hits(), dropped: look!.dropped() }; break;
       case "want": look!.want(get("v")); break;
       case "blink": look!.blink(get("on") === "1"); break;
       case "trace": out = { trace: look!.trace(Number(get("from")) || 0), feed: look!.feed(), now: Date.now() }; break;
@@ -78,7 +99,7 @@ const server = http.createServer(async (req, res) => {
       case "roll": await look!.roll(); break;
       case "dark": out = await look!.dark(get("area")); break;
       // 主目录、口令一类的不往外给
-      default: out = { remote: { stage: state.remote?.stage, phone: state.remote?.phone, devices: state.remote?.devices, codes: state.remote?.codes }, talks: (state.talks ?? []).map((t: Msg) => ({ id: t.id, title: t.title, state: t.state, project: t.project, gone: t.gone })) };
+      default: out = { remote: { stage: state.remote?.stage, phone: state.remote?.phone, devices: state.remote?.devices, codes: state.remote?.codes }, talks: (state.talks ?? []).map((t: Msg) => ({ id: t.id, title: t.title, state: t.state, asking: state.asks?.some((a: Msg) => a.talk === t.id), project: t.project, gone: t.gone })) };
     }
   } catch (e) { out = { error: (e as Error).message }; }
   res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(out));

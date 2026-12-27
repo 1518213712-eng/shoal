@@ -20,6 +20,9 @@
   padding-bottom: 18px;
   border-bottom: 1px solid var(--line);
 }
+@media (min-width: 721px) {
+  #quota .pg-head { grid-template-rows: minmax(var(--pg-row), auto) auto; }
+}
 #quota .pg-head::before { content: ""; position: absolute; z-index: -1; inset: 0 calc(var(--pg-gut) * -1) 0; background-image: var(--air); background-position: 100% 0; background-size: 100vw 100vh; background-repeat: no-repeat; pointer-events: none; }
 
 #quota .q-total {
@@ -226,6 +229,9 @@
   scrollbar-width: none;
   padding: 6px 0 18px;
   border-bottom: 1px solid var(--line);
+}
+
+#quota .q-rail.more {
   /* 右边淡出去，看得出还能往右滑；底下那条线不跟着淡 */
   mask: linear-gradient(90deg, #000 calc(100% - 44px), transparent), linear-gradient(#000, #000) 0 100% / 100% 1px no-repeat;
 }
@@ -240,7 +246,6 @@
   align-items: center;
   gap: 2px;
   min-width: 100%;
-  padding-right: 40px;
 }
 
 #quota .q-glide {
@@ -746,3 +751,30 @@
 /* 关键读数略放大，辅助说明仍维持较轻的层级。 */
 #quota .q-win-pct, #quota .q-api-num { font-variant-numeric: tabular-nums; }
 #quota .q-win-pct { font-size: 14px; }
+
+#quota .q-list .q-sub-row,
+#quota .q-list .q-api-row {
+  padding-bottom: 5px;
+  border-bottom: none;
+}
+
+#quota .q-refresh {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  padding: 0 8px 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--soft);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+#quota .q-refresh .lk { color: var(--ink); }
+#quota .q-refresh .lk:hover { text-decoration: underline; }
+#quota .q-refresh .amber { color: var(--amber); }
+
+#quota .pg-x {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 16px;
+}

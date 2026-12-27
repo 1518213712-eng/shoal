@@ -28,6 +28,42 @@ export interface Conversation {
   files?: DeskCalls["desk.files"][1];
   jobs?: DeskTalk["jobs"];
 }
+/** 把取来的一页合进手里的。同一条只留一份，位置照取来的那页。 */
+export function merge(items: DeskItem[], page: DeskItem[], before = false) {
+  const got = new Set(page.map(i => i.id)), overlap = before ? items.length : items.findIndex(i => i.id === page[0]?.id);
+  const rest = items.slice(0, Math.max(0, overlap)).filter(i => !got.has(i.id));
+  return before ? [...page, ...rest] : [...rest, ...page];
+}
+/** 收一条推送，就地改。回 false 是中间缺了字，要重新取。 */
+export function patch(items: DeskItem[], p: DeskPush) {
+  if (p.t !== "item" && p.t !== "item-gone" && p.t !== "add" && p.t !== "step") return true;
+  const id = p.t === "item" ? p.item.id : p.id, index = items.findIndex(i => i.id === id), item = items[index];
+  if (p.t === "item") {
+    // 正在写的那条留着原来的对象，页面上才认得出是同一条
+    if (p.item.t === "say" && item?.t === "say" && p.item.by === item.by) {
+      const { text, live, at, cut } = p.item;
+      Object.assign(item, { text, live, at, cut });
+    }
+    else if (item) items[index] = p.item;
+    // 更早的那页还没翻到，等翻到时自然是新的
+    else if (!p.old) items.push(p.item);
+  }
+  else if (p.t === "item-gone") {
+    if (item) items.splice(index, 1);
+  }
+  else if (p.t === "add" && item?.t === "say" && !item.cut) {
+    if (item.text.length < p.from) return false;
+    item.text += p.text.slice(item.text.length - p.from);
+    if (p.cut) item.cut = true;
+  }
+  else if (p.t === "step" && item?.t === "steps") {
+    const j = item.list.findIndex(x => x.id === p.step.id);
+    if (j < 0) item.list.push(p.step);
+    else item.list[j] = p.step;
+    if (p.cut) item.cut = true;
+  }
+  return true;
+}
 export function chat(s: DeskTalk, c: Conversation, go: (page: number) => void, select: (id: string) => void, target: string|undefined, actions:(s:DeskTalk)=>void, fresh:()=>void) {
   const root = by("chat"), scroll = el("section", "messages"), latest = tool("到最新", "down", bottom), title = el("h1", "", s.title), note = small(s.now ?? ""), preview = el("canvas");
   scroll.dataset.scroll = "";
@@ -264,28 +300,40 @@ export function chat(s: DeskTalk, c: Conversation, go: (page: number) => void, s
       tail.append(el("div","empty",el("h2","heading",t("下一步想做什么？"))));
     }
   }
+  // 缺口接上前，旧列表仍供阅读。新页从到达起就和屏幕上的列表一样接收推送。
+  let catchingUp: DeskItem[] | undefined;
   /** again 是断线接回来：内容没变就一个像素都不动。 */
   async function load(before = false, reset = false, again = false) {
     if (disposed || !s.id || before && loading || offline())
       return;
     const version = ++seq;
+    catchingUp = undefined;
     loading = true;
     older.disabled = true;
     try {
       if (!before) void details();
       let page = await call("desk.thread", { id: s.id, before: before ? c.items[0]?.id : undefined });
-      // 断着的时候错过了不止一页：往回补到接得上，正读着的那条才不会没了
-      for (let i = 0; again && i < 8 && page.more && c.items.length && !page.items.some(x => c.items.some(y => y.id === x.id)); i++) {
-        const older = await call("desk.thread", { id: s.id, before: page.items[0]?.id });
-        page = { items: [...older.items, ...page.items], more: older.more };
+      if (disposed || version !== seq || offline()) return;
+      if (again && c.items.length) {
+        const known = new Set(c.items.map(i => i.id));
+        // 只用刚取到的页判断是否接上，推送挪到末尾的旧编号不能用作分界。
+        let incoming = page;
+        while (incoming.more && incoming.items.length && !incoming.items.some(item => known.has(item.id))) {
+          catchingUp = page.items;
+          const cursor = incoming.items[0].id;
+          incoming = await call("desk.thread", { id: s.id, before: cursor });
+          if (disposed || version !== seq || offline()) return;
+          if (incoming.items[0]?.id === cursor) break;
+          page = { items: merge(page.items, incoming.items, true), more: incoming.more };
+        }
+        catchingUp = undefined;
       }
-      if (disposed || version !== seq)
-        return;
       const anchor = before || !stick ? list.anchor() ?? c.anchor : c.anchor;
       c.anchor = undefined;
+      if (again && !page.more) reset = true;
       const overlap = reset ? -1 : c.items.findIndex(x => x.id === page.items[0]?.id);
       const was = c.items;
-      c.items = before ? [...page.items, ...c.items] : [...c.items.slice(0, Math.max(0, overlap)), ...page.items];
+      c.items = reset ? page.items : merge(c.items, page.items, before);
       if (before || overlap <= 0)
         c.more = page.more;
       older.hidden = !c.more;
@@ -327,6 +375,7 @@ export function chat(s: DeskTalk, c: Conversation, go: (page: number) => void, s
     }
     finally {
       if (version === seq) {
+        catchingUp = undefined;
         loading = false;
         older.disabled = false;
       }
@@ -363,43 +412,17 @@ export function chat(s: DeskTalk, c: Conversation, go: (page: number) => void, s
     if (p.t === "thread-reset")
       return void load(false, true);
     const id = p.t === "item" ? p.item.id : p.id, index = c.items.findIndex(i => i.id === id), item = c.items[index], cut = item?.cut;
+    // 新消息先留在缺口另一侧。再断线时，它不能被当成已接上的旧消息。
+    if (catchingUp && (p.t === "item" && !p.old || catchingUp.some(i => i.id === id))) {
+      if (!patch(catchingUp, p)) void load(false, false, true);
+      return;
+    }
+    if (!patch(c.items, p))
+      return void load();
     // 正在写的那条就地接着排，整条换掉的话选中的字和滚到的地方就丢了
-    const said = (cut?: true) => {
-      const node = item?.t === "say" && item.cut === cut && list.node(item.id), now = node && replies.get(node);
-      if (now) { now.update(item.text, item.live); now.stamp(); }
-      return !!now;
-    };
-    if (p.t === "item" && p.item.t === "say" && item?.t === "say" && p.item.by === item.by) {
-      const { text, live, cut } = p.item;
-      Object.assign(item, { text, live, at: p.item.at });
-      if (said(cut)) return;
-      item.cut = cut;
-    }
-    else if (p.t === "item") {
-      if (index < 0)
-        c.items.push(p.item);
-      else
-        c.items[index] = p.item;
-    }
-    else if (p.t === "item-gone") {
-      if (index >= 0)
-        c.items.splice(index, 1);
-    }
-    else if (p.t === "add" && item?.t === "say" && !item.cut) {
-      if (item.text.length < p.from)
-        return void load();
-      item.text += p.text.slice(item.text.length - p.from);
-      if (!p.cut && said()) return;
-      if (p.cut) item.cut = true;
-    }
-    else if (p.t === "step" && item?.t === "steps") {
-      const j = item.list.findIndex(x => x.id === p.step.id);
-      if (j < 0)
-        item.list.push(p.step);
-      else
-        item.list[j] = p.step;
-      if (p.cut)
-        item.cut = true;
+    if ((p.t === "item" || p.t === "add") && item?.t === "say" && c.items[index] === item && item.cut === cut) {
+      const node = list.node(item.id), now = node && replies.get(node);
+      if (now) { now.update(item.text, item.live); now.stamp(); return; }
     }
     settle();
     // 步骤一步一步来：只动变了的那一行，别的行、点开的输出和滚到的地方都不碰
@@ -426,8 +449,10 @@ export function chat(s: DeskTalk, c: Conversation, go: (page: number) => void, s
   if (!s.id || c.items.length) {
     list.draw();
     footer();
-    if (c.anchor)
+    if (c.anchor) {
+      stick = false;
       list.restore(c.anchor);
+    }
     // 还没接上，不会马上有新内容来定位置
     else if (offline())
       bottom();

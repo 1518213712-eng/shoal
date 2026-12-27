@@ -72,25 +72,26 @@ export class Desktop {
     const next = [...this.queue].find(([, task]) => task.ready());
     if (!next) return;
     const [id, task] = next;
-    const current = () => this.queue.get(id) === task && task.ready();
+    const current = () => this.queue.get(id) === task;
     const done = () => { if (this.queue.get(id) === task) { this.queue.delete(id); task.finish(); } };
     if (await registered(this.root, id)) return done();
     const running = () => this.run(info, ["find", "bundleid=" + bundle]);
-    if (!await running()) return;
+    if (!current() || !await running() || !current()) return;
     const front = await this.front();
     const raw = await this.run("/usr/sbin/ioreg", ["-r", "-d", "1", "-k", "HIDIdleTime"]);
     const idle = Number(/"HIDIdleTime" = (\d+)/.exec(raw ?? "")?.[1] ?? 0) / 1e6;
-    if (!front || idle < (front === bundle ? 10000 : 3000) || !await running() || !current()) return;
+    if (!front || idle < (front === bundle ? 10000 : 3000) || !await running() || !current() || !task.ready()) return;
     task.tries++;
     let ok = false;
     try {
       if (await this.run("/usr/bin/open", [link("claude", id)]) !== undefined) {
-        for (let i = 0; i < 20 && this.queue.has(id); i++) {
+        for (let i = 0; i < 20 && current(); i++) {
           await new Promise((r) => setTimeout(r, Math.min(500, this.delay)));
+          if (!current()) return;
           if (await registered(this.root, id)) { ok = true; break; }
         }
       }
-      if (front !== bundle && await this.front() === bundle) await this.run("/usr/bin/open", ["-b", front]);
+      if (front !== bundle && current() && await this.front() === bundle && current()) await this.run("/usr/bin/open", ["-b", front]);
     } finally {
       if (ok || task.tries >= 3) done();
     }

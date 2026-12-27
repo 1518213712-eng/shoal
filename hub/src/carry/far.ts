@@ -21,7 +21,7 @@ export function copied(v: unknown): Copied | undefined {
 
 export class FarClips {
   private link?: Link;
-  private live = new Map<string, (c: Copied) => void>();
+  private live = new Map<string, { send(c: Copied): void }>();
   private passed?: string;
   private writing = 0;
   private readonly coming: string;
@@ -36,10 +36,13 @@ export class FarClips {
 
   /** 窗口连上了。连上以后新复制的才给它。 */
   join(id: string, send: (c: Copied) => void) {
-    this.live.set(id, send);
+    this.live.set(id, { send });
     this.link ??= new Link({
       board: this.o.board, dir: path.join(this.o.home, "clip-far"), settle: this.o.settle, invoke: this.o.invoke, watch: this.o.watch,
-      changed: () => { void this.changed().catch(() => {}); },
+      capture: () => {
+        const connected = new Map(this.live);
+        return count => this.changed(count, connected);
+      },
     });
     this.link.start();
   }
@@ -47,16 +50,17 @@ export class FarClips {
     if (this.live.delete(id) && !this.live.size) this.link?.pause();
   }
 
-  private async changed() {
+  private async changed(count: number, connected: typeof this.live) {
     if (!this.on || !this.live.size) return;
     const held = await this.link!.read();
-    if (held.mine || !("sum" in held)) return;
+    if (held.count !== count || held.mine || !("sum" in held)) return;
     this.passed = held.sum;
-    this.tell("text" in held ? { text: held.text } : { image: new Uint8Array(fs.readFileSync(held.image)) });
+    this.tell("text" in held ? { text: held.text } : { image: new Uint8Array(fs.readFileSync(held.image)) }, connected);
   }
-  private tell(c: Copied, except?: string) {
+  private tell(c: Copied, connected: typeof this.live, except?: string) {
     if (!this.on) return;
-    for (const [id, send] of this.live) if (id !== except) send(c);
+    // 同一窗口断线重连也算新连接，即使用的还是同一个回调。
+    for (const [id, peer] of connected) if (id !== except && this.live.get(id) === peer) peer.send(c);
   }
 
   /** 窗口那头给的，写进这台电脑；同时连着的别的窗口也给一份。 */
@@ -64,6 +68,7 @@ export class FarClips {
     const c = copied(value);
     // 一次最多压着几份，网页一直塞也撑不大内存。
     if (!c || !this.live.has(id) || !this.on || this.writing >= 3) return false;
+    const connected = new Map(this.live);
     this.writing++;
     const file = "image" in c ? path.join(this.coming, randomUUID()) : undefined;
     try {
@@ -75,7 +80,7 @@ export class FarClips {
       await this.link!.write(file ? { image: file } : c as { text: string }, () => { fresh = true; });
       const sum = digest(c);
       // 几台连成一圈时，转过一次的就停。
-      if (fresh && sum !== this.passed) this.tell(c, id);
+      if (fresh && sum !== this.passed) this.tell(c, connected, id);
       this.passed = sum;
       return true;
     } catch { return false; }

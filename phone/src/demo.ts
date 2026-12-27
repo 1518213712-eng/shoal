@@ -179,7 +179,7 @@ export class DemoClient implements ClientLike {
       screen: ((m: string) => ({ dark: m.includes("dark"), locked: m.includes("locked"), lost: m.includes("lost") }))(q.get("mac") ?? ""),
       can: q.has("old") ? ["desk", "files", "point", "power", "notify"] : ["desk", "files", "point", "power", "unlock", "tray", "notify", "crisp"], home:true, usingDevice: !state || state === "flow", mac: "MacBook Pro", lang: q.get("lang") === "en" ? "en" : "zh",
       water: isWater(water) ? water : "reef", displays: [{ id: "1", name: "MacBook Pro", w: 1440, h: 900 }, { id: "2", name: "Studio Display", w: 2560, h: 1440 }],
-      display: "1", screenW: 1440, screenH: 900, link: "direct", rttMs: 14, quality: "auto",
+      display: "1", screenW: 1440, screenH: 900, link: q.has("relay") ? "relay" : "direct", ...(q.has("relay") && { route: { link: "relay" as const, why: "lost" as const } }), rttMs: 14, quality: "auto",
       perms: { screen: !q.has("noScreen"), input: !q.has("noInput") }, asks: [], talks: [], detail: null,
     };
     if (q.get("screens") === "3")

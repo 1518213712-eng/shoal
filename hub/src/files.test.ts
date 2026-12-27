@@ -2,7 +2,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Files } from "./files";
 
 let dir: string, home: string, other: string, server: http.Server, files: Files, at: string;
@@ -76,4 +76,21 @@ it("发过地址的文件后来被换成指向外面的软链接时返回 404", 
   const src = (await files.look(dir, [shot]))[0]!.src!;
   fs.rmSync(shot); fs.symlinkSync(outside, shot);
   expect((await fetch(at + src)).status).toBe(404);
+});
+
+it("播放器用 HEAD 问长度时不读视频，打开前防止管道阻塞", async () => {
+  fs.writeFileSync(path.join(dir, "a.mp4"), "123");
+  const src = (await files.look(dir, ["a.mp4"]))[0]!.src!;
+  const original = fs.promises.open, stream = vi.fn();
+  const open = vi.spyOn(fs.promises, "open").mockImplementation(async (...args) => {
+    const handle = await original(...args);
+    vi.spyOn(handle, "createReadStream").mockImplementation(stream);
+    return handle;
+  });
+  try {
+    const res = await fetch(at + src, { method: "HEAD" });
+    expect(res.headers.get("content-length")).toBe("3");
+    expect(Number(open.mock.calls[0]![1]) & fs.constants.O_NONBLOCK).toBe(fs.constants.O_NONBLOCK);
+    expect(stream).not.toHaveBeenCalled();
+  } finally { open.mockRestore(); }
 });

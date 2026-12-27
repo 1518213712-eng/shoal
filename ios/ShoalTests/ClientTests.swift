@@ -221,10 +221,108 @@ import XCTest
     func testDirectInTimeNeverAsksForRelay() {
         live(); mac.wire.say(["t": "rtc", "sdp": ["type": "offer", "sdp": "v=0"]]); peers[0].up(); clock.pass(3000); XCTAssertNil(mac.wire.last("relay"))
     }
+    func testOrderedTypingAcrossShortLoss() throws {
+        live(); mac.wire.say(["t": "rtc", "sdp": ["type": "offer", "sdp": "v=0"]])
+        let p = peers[0]
+        p.up(); mac.wire.say(["t":"look","display":"1","w":1440,"h":900,"link":"direct","order":7])
+        p.onPulse("shoal:pulse")
+        p.onHealth(.shaky); client.input(.text("a"))
+        clock.pass(100); p.onHealth(.up); client.input(.text("b"))
+        let first = try XCTUnwrap(mac.wire.last("input"))
+        let last = try XCTUnwrap(JSONSerialization.jsonObject(with: Data((p.sent.last ?? "").utf8)) as? JSON)
+        // 中转晚到时，直连先带回未确认的第一段，再交第二段。
+        let texts = p.sent.compactMap { line -> String? in
+            guard let m = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? JSON else { return nil }
+            return (m["e"] as? JSON)?["s"] as? String
+        }
+        XCTAssertEqual(texts, ["a", "b"])
+        XCTAssertEqual(first["id"] as? Int, 1)
+        XCTAssertEqual(last["id"] as? Int, 2)
+        XCTAssertEqual(first["epoch"] as? Int, 7)
+        XCTAssertEqual(last["epoch"] as? Int, 7)
+        mac.wire.say(["t":"applied","epoch":7,"id":2])
+        clock.pass(1500)
+        XCTAssertEqual(mac.wire.got.filter { $0["t"] as? String == "input" }.count, 1)
+    }
+    func testPulseAndPendingInput() {
+        live(); mac.wire.say(["t": "rtc", "sdp": ["type": "offer", "sdp": "v=0"]])
+        let p = peers[0]
+        p.up(); mac.wire.say(["t":"look","display":"1","w":1440,"h":900,"link":"direct"])
+        p.onPulse("shoal:pulse")
+        for _ in 0..<3 {
+            clock.pass(1000); XCTAssertNil(mac.wire.last("relay"))
+            p.onPulse(p.motions.last ?? "")
+        }
+        client.input(.click(.left, n: 1)); p.onPulse("shoal:ack:1")
+        client.input(.text("a")); clock.pass(1500)
+        XCTAssertNotNil(mac.wire.last("relay")); XCTAssertFalse(p.closed)
+        XCTAssertEqual(mac.wire.got.compactMap { $0["id"] as? Int }, [2])
+    }
     func testDirectFailingFallsBack() {
         live(); mac.wire.say(["t": "rtc", "sdp": ["type": "offer", "sdp": "v=0"]]); peers[0].up(); mac.wire.say(["t": "look", "display": "1", "w": 1440, "h": 900, "link": "direct"])
-        peers[0].onHealth(.shaky); clock.pass(300); peers[0].onHealth(.up); clock.pass(600); XCTAssertNotNil(mac.wire.last("relay"), "断开就先停操作并请求中转")
-        peers[0].onHealth(.shaky); clock.pass(700); XCTAssertNotNil(mac.wire.last("relay"))
+        peers[0].onHealth(.shaky); clock.pass(200); peers[0].onHealth(.up); clock.pass(600)
+        XCTAssertNil(mac.wire.last("relay"), "抖一下自己好了，不换路"); XCTAssertEqual(client.snap.link, .direct); XCTAssertFalse(peers[0].closed)
+        peers[0].onHealth(.shaky); clock.pass(400); XCTAssertNotNil(mac.wire.last("relay")); XCTAssertFalse(peers[0].closed, "先要中转，直连那条留着")
+    }
+    /** 抖了一秒：中转顶着，直连自己好了，看见真画面就切回来。 */
+    func testShakyDirectHealsOnTheSamePeer() {
+        live(); mac.wire.say(["t": "rtc", "sdp": ["type": "offer", "sdp": "v=0"]]); peers[0].up()
+        let look: (String) -> JSON = { ["t": "look", "display": "1", "w": 1440, "h": 900, "link": $0] }
+        mac.wire.say(look("direct"))
+        peers[0].onHealth(.shaky)
+        let sent = peers[0].sent.count
+        client.input(.click(.left, n: 1)); XCTAssertEqual(peers[0].sent.count, sent); XCTAssertNotNil(mac.wire.last("input"), "断着的通道里会攒着，改走另一条")
+        clock.pass(400); mac.wire.say(look("relay")); mac.wire.jpeg(); client.relayDisplayed()
+        XCTAssertEqual(client.snap.link, .relay); XCTAssertFalse(client.snap.frozen)
+        clock.pass(600); peers[0].onHealth(.up); XCTAssertEqual(client.snap.link, .relay, "连上了还不算，要看见画面")
+        peers[0].onFrame(); XCTAssertEqual(peers[0].sent.last, "shoal:frame-ready")
+        mac.wire.say(look("direct")); XCTAssertEqual(client.snap.link, .direct); XCTAssertFalse(client.snap.frozen); XCTAssertEqual(peers.count, 1)
+        client.input(.click(.left, n: 1)); XCTAssertTrue(peers[0].sent.last!.contains("click"))
+    }
+    /** 真断了：走着中转，电脑重新发起，眼前的画面和操作都不停，新的一路出了画面再切。 */
+    func testMacRedialsWhileRelayingAndComesBackToDirect() {
+        live(); let offer: JSON = ["t": "rtc", "sdp": ["type": "offer", "sdp": "v=0"]]
+        let look: (String) -> JSON = { ["t": "look", "display": "1", "w": 1440, "h": 900, "link": $0] }
+        mac.wire.say(offer); peers[0].up(); mac.wire.say(look("direct"))
+        peers[0].onHealth(.failed); XCTAssertTrue(peers[0].closed)
+        mac.wire.say(look("relay")); mac.wire.jpeg(); client.relayDisplayed()
+        let count = swaps
+        mac.wire.say(offer); XCTAssertEqual(peers.count, 2); XCTAssertEqual(swaps, count); XCTAssertFalse(client.snap.frozen); XCTAssertEqual(client.snap.link, .relay)
+        client.input(.click(.left, n: 1)); XCTAssertNotNil(mac.wire.last("input"))
+        peers[1].up(); mac.wire.say(look("direct")); XCTAssertEqual(client.snap.link, .direct); XCTAssertFalse(client.snap.frozen)
+    }
+    /** 切成小块的图：每块都说收到，拼齐了才画；新的一张来了，没收完的不要。 */
+    func testParcels() {
+        live(); XCTAssertEqual(mac.wire.last("able")?["parts"] as? Bool, true)
+        mac.wire.say(["t": "look", "display": "1", "w": 1440, "h": 900, "link": "relay"])
+        let head: (Int, Int, Int) -> [UInt8] = { [$0, $1, $2].flatMap { v in (0..<4).map { UInt8(v >> (24 - $0 * 8) & 255) } } }
+        mac.wire.parcel(head(1, 0, 5) + [1, 2, 3]); XCTAssertEqual(mac.wire.last("got")?["at"] as? Int, 3); XCTAssertEqual(acks.count, 0)
+        mac.wire.parcel(head(2, 0, 4) + [9, 8]); mac.wire.parcel(head(1, 3, 5) + [4, 5]); XCTAssertEqual(acks.count, 0, "旧的那张不再收")
+        mac.wire.parcel(head(2, 2, 4) + [7, 6]); XCTAssertEqual(acks.count, 1); acks[0](); XCTAssertEqual(mac.wire.last("ack")?["n"] as? Int, 2)
+        mac.wire.parcel(head(3, 0, 99_000_000) + [1]); mac.wire.parcel([1, 2]); XCTAssertEqual(acks.count, 1)
+    }
+    func testDirectCancelsPartialParcelAndSwitchCancelsTyping() {
+        live()
+        let look: (String) -> JSON = { ["t":"look","display":"1","w":1440,"h":900,"link":$0,"order":4] }
+        mac.wire.say(look("relay"))
+        mac.wire.parcel([0,0,0,1, 0,0,0,0, 0,0,0,2, 7])
+        mac.wire.say(["t":"rtc","sdp":["type":"offer","sdp":"v=0"]])
+        peers[0].up()
+        mac.wire.say(look("direct"))
+        mac.wire.parcel([0,0,0,1, 0,0,0,1, 0,0,0,2, 8])
+        XCTAssertEqual(mac.wire.last("got")?["at"] as? Int, 1)
+        XCTAssertEqual(client.snap.link, .direct)
+        XCTAssertTrue(acks.isEmpty)
+        client.input(.text("a"))
+        client.show(display: "2")
+        clock.pass(3000)
+        XCTAssertNil(mac.wire.last("input"))
+    }
+    func testRouteAndNetworkChange() {
+        live(); mac.wire.say(["t": "look", "display": "1", "w": 1440, "h": 900, "link": "relay"])
+        mac.wire.say(["t": "route", "route": ["link": "relay", "why": "failed", "same": true], "near": true])
+        XCTAssertEqual(client.snap.route, Route(link: .relay, why: .failed, near: true))
+        client.networkChanged(); XCTAssertNotNil(mac.wire.last("retry"))
     }
     func testLateMessagesFromAnOldPeerAreIgnored() {
         live(); let offer: JSON = ["t": "rtc", "sdp": ["type": "offer", "sdp": "v=0"]]
@@ -350,7 +448,7 @@ extension ClientTests {
         peers[0].up()
         mac.wire.say(["t": "look", "display": "1", "w": 1440, "h": 900, "link": "direct"])
         let sent = peers[0].sent.count, count = swaps
-        peers[0].onHealth(.shaky)
+        peers[0].onHealth(.failed)
         client.input(.click(.left, n: 1))
         XCTAssertGreaterThan(swaps, count)
         XCTAssertEqual(peers[0].sent.count, sent)
@@ -379,6 +477,24 @@ extension ClientTests {
         peers[0].onHealth(.failed)
         XCTAssertTrue(client.snap.frozen)
         XCTAssertNotNil(mac.wire.last("relay"))
+    }
+
+    func testUnplugWaitsForDisplayedFrame() {
+        live()
+        mac.wire.say(["t":"look","display":"1","w":1440,"h":900,"link":"relay","order":3])
+        mac.wire.jpeg(); client.relayDisplayed()
+        mac.wire.say(["t":"displays","list":[["id":"2","name":"B","w":1920,"h":1080]],"display":"2"])
+        XCTAssertTrue(client.snap.frozen)
+        mac.wire.say(["t":"look","display":"2","w":1920,"h":1080,"link":"relay","order":4])
+        client.input(.click(.left, n:1))
+        mac.wire.jpeg()
+        client.input(.text("x"))
+        XCTAssertNil(mac.wire.last("input"))
+        XCTAssertTrue(client.snap.frozen)
+        client.relayDisplayed()
+        XCTAssertFalse(client.snap.frozen)
+        client.input(.text("x"))
+        XCTAssertEqual(mac.wire.last("input")?["epoch"] as? Int, 4)
     }
 
     func testSwitchRejectsOldFrames() {

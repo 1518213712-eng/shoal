@@ -16,6 +16,8 @@ export interface AskReq {
 export interface AskAns { ok: boolean; /** 不允许时顺带说的话，或者提问的回答。 */ say?: string; answers?: Record<string, string> }
 
 export interface RunEvents {
+  activity?(): void;
+  retry?(attempt: number, max: number, delay: number): void;
   session(id: string): void;
   notice?(text: string): void;
   text(delta: string): void;
@@ -32,7 +34,9 @@ export interface RunEvents {
   compact?(before?: number): void;
   context(used: number, limit?: number): void;
   /** 运行中补的那句，它读到了。 */
-  heard(): void;
+  heard(id?: string): void;
+  /** 本轮开头的整批输入已由引擎确认。 */
+  accepted?(): void;
   ask(q: AskReq): Promise<AskAns>;
   /** 它用了我们给的工具，返回给它看的字。 */
   call(tool: string, args: Record<string, unknown>): Promise<string>;
@@ -55,11 +59,11 @@ export interface RunOpts {
   tools: Tool[];
   on: RunEvents;
 }
-export interface RunEnd { ok: boolean; detail?: string; signal?: NodeJS.Signals; /** 发送前的配置校验未通过，不自动换会话。 */ rejected?: boolean; stopped?: boolean; why?: Why; error?: string }
+export interface RunEnd { silent?: boolean; ok: boolean; detail?: string; signal?: NodeJS.Signals; /** 发送前的配置校验未通过，不自动换会话。 */ rejected?: boolean; stopped?: boolean; why?: Why; error?: string }
 export interface Run {
   done: Promise<RunEnd>;
   /** 往正在跑的这一轮里补一句。返回 false 就是这家（或者这会儿）插不进去。 */
-  say(text: string): boolean;
+  say(text: string, id?: string): boolean;
   stop(): void;
 }
 /** 工具怎么接进去：一个小 MCP 进程把调用转给后台（bridge.ts）。 */

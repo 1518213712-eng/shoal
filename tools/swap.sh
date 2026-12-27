@@ -34,9 +34,26 @@ fi
 sleep 2
 
 if [ -d "$DATA" ] && [ -n "$WAS" ]; then
-  SAFE="$DATA-$WAS"; rm -rf "$SAFE"; mkdir -m 700 "$SAFE"
-  # 运行记号、浏览器缓存、日志不用留。同一块盘上只是记一笔，不占地方
-  find "$DATA" -mindepth 1 -maxdepth 1 ! -name run ! -name shell ! -name logs ! -name .DS_Store -exec cp -Rcp {} "$SAFE/" \;
+  SAFE="$DATA-$WAS"; COPY="$SAFE.new"; LIST="$(mktemp)"; rm -rf "$COPY"; mkdir -m 700 "$COPY"
+  short() { rm -rf "$COPY" "$LIST"; echo "对话和设置没能留全（$1），没有换版，现在用的还是 $WAS。请看看磁盘空间，再跑一遍。"; exit 1; }
+  # 运行记号、浏览器缓存、日志不用留。先列全再拷：边列边拷的话，列到一半出错看不出来
+  list() { find "$DATA" -mindepth 1 -maxdepth 1 ! -name run ! -name shell ! -name logs ! -name .DS_Store -print0 > "$LIST" 2>/dev/null; }
+  # 后台可能还在写：列的时候、拷的时候有文件被换掉就重来，自己没了的不算。三次还不全就不换版
+  list || { sleep 0.5; list; } || { sleep 0.5; list; } || short "列不全"
+  save() {
+    local n
+    for n in 1 2 3; do
+      if cp -Rcp "$1" "$COPY/" 2>/dev/null; then return 0; fi
+      rm -rf "$COPY/$(basename "$1")"; [ -e "$1" ] || return 0; sleep 0.5
+    done
+    return 1
+  }
+  while IFS= read -r -d '' item; do save "$item" || short "$(basename "$item")"; done < "$LIST"
+  rm -f "$LIST"
+  # 同一块盘上只是记一笔，不占地方。新的就位了才丢掉上次那份
+  rm -rf "$SAFE.old"; [ ! -e "$SAFE" ] || mv "$SAFE" "$SAFE.old"
+  mv "$COPY" "$SAFE" || { [ ! -e "$SAFE.old" ] || mv "$SAFE.old" "$SAFE"; short "放不到位"; }
+  rm -rf "$SAFE.old"
   echo "对话和设置留了一份：$SAFE"
 fi
 if [ -n "$WAS" ]; then
@@ -57,3 +74,4 @@ for _ in $(seq 1 120); do
   fi; sleep 0.5
 done
 echo; echo "已经换成 $(ver "$APP")，但一分钟内没等到它起来。请手动打开一次群游。"
+exit 1

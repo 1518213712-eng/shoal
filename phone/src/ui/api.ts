@@ -30,6 +30,13 @@ export function present(project: string) {
     return paths.filter(p => known.has(p));
   };
 }
+export function routeHint({ link, route }: ReturnType<ClientLike["snapshot"]>) {
+  if (link === "direct") return t("画面和操作直接在两台设备之间传送。");
+  if (link !== "relay" || route?.link !== "relay") return "";
+  if (route.near) return t("手机和电脑在同一个网络。在电脑的「连接」页打开「在这个 Wi‑Fi 里随时能连」，下次连接会更快。");
+  return t(route.why === "failed" ? "两边的网络不让直接连，先走中转，会一直自己再试。"
+    : route.why === "lost" ? "直连断开了，先走中转，正在自己接回来。" : "先走中转，正在试着直连。");
+}
 export function connection() {
   const { link, rttMs } = client.snapshot();
   return [link ? t(link === "direct" ? "直连" : "中转") : "", rttMs === null ? "" : rttMs + " ms"].filter(Boolean).join(" · ");

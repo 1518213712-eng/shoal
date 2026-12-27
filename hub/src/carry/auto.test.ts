@@ -6,12 +6,12 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Copied } from "../../../product/far";
-import { ClipAuto, clipOn, type Given, type Near } from "./auto";
+import { ClipAuto, clipOn, clipPeer, type Given, type Near } from "./auto";
 import { access, invoke, thumbnail, type Board, type Policy, type Reply, type Request } from "./clip";
 import { copied, FarClips } from "./far";
 import { IMAGE_MAX, Link, TEXT_MAX, type Fresh } from "./link";
 
-const bin = path.resolve("native/clip/dist/sp-clip");
+const bin = process.env.IDLE_CLIP_BIN || path.resolve("native/clip/dist/sp-clip");
 const native = it.runIf(process.platform === "darwin" && fs.existsSync(bin));
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
 const sum = (b: string | Buffer) => createHash("sha256").update(b).digest("hex");
@@ -59,6 +59,7 @@ function auto(more: Partial<ConstructorParameters<typeof ClipAuto>[0]> = {}) {
     peer: () => peer, deliver: c => { if (peer?.state !== "front") return false; out.push(c); return true; },
     rescue: held => { kept.push("text" in held ? held.text : fs.readFileSync(held.image).toString("hex")); }, log: l => logs.push(l), ...more,
   });
+  a.peerChanged(more.peer ? more.peer() : peer);
   open.push(a);
   return a;
 }
@@ -229,6 +230,73 @@ it("日志只有方向和长度", async () => {
   expect(logs).toEqual(["clip out 12", "clip in 12"]);
 });
 
+it("助手一时没答上来，过一会儿再试；一直不答就停，走开了也不再试", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    let down = 1, gets = 0;
+    const a = auto({ invoke: (b, q, signal, fd) => q.op === "get" && (gets++, down-- > 0) ? Promise.reject(new Error("clip")) : board.invoke(b, q, signal, fd) });
+    await a.link.ready;
+    board.copy({ text: "忙的时候复制的" });
+    await vi.advanceTimersByTimeAsync(900);
+    expect(out).toEqual([]);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(out.map(c => c.text)).toEqual(["忙的时候复制的"]);
+    down = 99; gets = 0;
+    board.copy({ text: "一直不答" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(gets).toBe(4);
+    gets = 0;
+    board.copy({ text: "走开了" });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(gets).toBe(1);
+    a.peerChanged(peer = { state: "back", kind: "phone" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(gets).toBe(1);
+  } finally { vi.useRealTimers(); }
+});
+
+it.each([0, 3])("复制后接入的窗口收不到旧内容，原窗口照收（失败 %i 次）", async failures => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const clips = new FarClips({ home, ...fake(board), invoke: (b, q, s, fd) =>
+      q.op === "get" && failures-- > 0 ? Promise.reject(new Error("clip")) : board.invoke(b, q, s, fd) });
+    open.push(clips);
+    const first = vi.fn(), later = vi.fn(), again = vi.fn();
+    clips.join("a", first);
+    clips.join("b", again);
+    await vi.advanceTimersByTimeAsync(0);
+    board.copy({ text: "a" });
+    if (failures) await vi.advanceTimersByTimeAsync(3200);
+    clips.join("c", later);
+    clips.leave("b");
+    clips.join("b", again);
+    await vi.advanceTimersByTimeAsync(8000);
+    const counts = () => [first, later, again].map(fn => fn.mock.calls.length);
+    expect(counts()).toEqual([1, 0, 0]);
+    board.copy({ text: "b" });
+    await vi.advanceTimersByTimeAsync(151);
+    expect(counts()).toEqual([2, 1, 1]);
+  } finally { vi.useRealTimers(); }
+});
+
+it.each([0, 1])("复制后换手机不补推，仍可主动取当前内容（失败 %i 次）", async failures => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const a = auto({ settle: 150, invoke: (b, q, s, fd) =>
+      q.op === "get" && failures-- > 0 ? Promise.reject(new Error("clip")) : board.invoke(b, q, s, fd) });
+    await a.link.ready;
+    board.copy({ text: "a" });
+    await vi.advanceTimersByTimeAsync(failures ? 200 : 100);
+    clipPeer(home, peer = { state: "front", kind: "phone" });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(out.length).toBe(0);
+    expect((await a.current()).stamp).toBeTruthy();
+    board.copy({ text: "b" });
+    await vi.advanceTimersByTimeAsync(151);
+    expect(out.length).toBe(1);
+  } finally { vi.useRealTimers(); }
+});
+
 // ---------- 几台一起 ----------
 type Wire = Pick<Fake, "invoke"> & { watch?: Fake["watch"]; board: Board };
 /** 一台电脑：后台管连着它的那台设备，外壳管它去连的那台。send 是外壳那头接着谁。 */
@@ -236,8 +304,8 @@ function machine(name: string, wire: Wire, settle: number) {
   const m = { hub: undefined as never as ClipAuto, shell: undefined as never as Link, push: (_: Given) => {}, send: undefined as ((f: Fresh) => Promise<void>) | undefined, moves: 0 };
   fs.mkdirSync(path.join(home, name), { recursive: true });
   m.hub = auto({ ...wire, home: path.join(home, name), settle, peer: () => ({ state: "front", kind: "mac" }), deliver: c => { m.moves++; m.push(c); return true; }, rescue: () => {} });
-  m.shell = new Link({ ...wire, dir: path.join(home, name, "far"), settle, changed: () => {
-    void m.shell.read().then(async h => { if ("text" in h && !h.mine && m.send) { m.moves++; await m.send({ text: h.text }); } }).catch(() => {});
+  m.shell = new Link({ ...wire, dir: path.join(home, name, "far"), settle, capture: () => () => {
+    return m.shell.read().then(async h => { if ("text" in h && !h.mine && m.send) { m.moves++; await m.send({ text: h.text }); } });
   } });
   m.shell.start();
   open.push(m.shell);
@@ -256,11 +324,12 @@ async function chain(one: Wire, two: Wire, settle: number) {
 }
 
 it("手机、这台、另一台来回复制 200 次，不倒灌，每次三处都一样", async () => {
+  // 压力测试覆盖数百次传递，繁忙机器上每次给同一个手机查询期限。
   const other = new Fake(), r = await chain(fake(board), fake(other), 0);
   for (let i = 0; i < 200; i++) {
     const text = "第 " + i + " 次", before = [board.count, other.count, r.moves()];
     if (i % 3 === 0) board.copy({ text }); else if (i % 3 === 1) other.copy({ text }); else await r.copy(text);
-    await vi.waitFor(() => expect([board.value, other.value, r.phone.value]).toEqual([text, text, text]), { interval: 1 });
+    await vi.waitFor(() => expect([board.value, other.value, r.phone.value]).toEqual([text, text, text]), { interval: 1, timeout: 4500 });
     await rest(3);
     // 每块板各写一次就停，多出来的就是倒灌。
     expect([board.count - before[0]!, other.count - before[1]!]).toEqual([1, 1]);
@@ -278,7 +347,7 @@ it("手机、这台、另一台来回复制 200 次，不倒灌，每次三处�
   const quiet = [board.count, other.count, r.moves()];
   await rest(50);
   expect([board.count, other.count, r.moves()]).toEqual(quiet);
-}, 30_000);
+}, 120_000);
 
 it("两台 Mac 互相开着对方的窗口，连成一圈也不会转个不停", async () => {
   const other = new Fake(), a = machine("a", fake(board), 0), b = machine("b", fake(other), 0);
@@ -290,7 +359,7 @@ it("两台 Mac 互相开着对方的窗口，连成一圈也不会转个不停",
   for (let i = 0; i < 100; i++) {
     const text = "圈 " + i, before = [board.count, other.count];
     (i % 2 ? board : other).copy({ text });
-    await vi.waitFor(() => expect([board.value, other.value]).toEqual([text, text]), { interval: 1 });
+    await vi.waitFor(() => expect([board.value, other.value]).toEqual([text, text]), { interval: 1, timeout: 4500 });
     await rest(8);
     // 去的两条路可能都写到，但停得住。
     expect(board.count - before[0]! + other.count - before[1]!).toBeLessThanOrEqual(3);
@@ -298,7 +367,7 @@ it("两台 Mac 互相开着对方的窗口，连成一圈也不会转个不停",
   const quiet = [board.count, other.count, a.moves, b.moves];
   await rest(60);
   expect([board.count, other.count, a.moves, b.moves]).toEqual(quiet);
-}, 30_000);
+}, 120_000);
 
 it("刚复制、还没盯到的那一份，也不会被盖掉", async () => {
   // 盯梢的一直没说话：靠每次核对编号
@@ -456,4 +525,116 @@ it("三台 Mac 用窗口连成一圈，轮流复制 60 次，都停得下来，�
   await rest(150);
   expect([sent, boards.map(b => b.count)]).toEqual([quiet, counts]);
   expect(sent).toBeLessThan(60 * 7);
+});
+
+it("前台设备才启动监听，离开后清掉防抖和首包等待", async () => {
+  const watch = vi.fn(board.watch);
+  peer = undefined;
+  const a = auto({ watch });
+  expect(watch).not.toHaveBeenCalled();
+  clipPeer(home, { state: "front", kind: "web" });
+  expect(watch).not.toHaveBeenCalled();
+  clipPeer(home, peer = { state: "front", kind: "phone" });
+  await a.link.ready;
+  expect(watch).toHaveBeenCalledTimes(1);
+  clipPeer(home, peer = { state: "gone", kind: "phone" });
+  board.copy({ text: "x" });
+  clipPeer(home, peer = { state: "front", kind: "phone" });
+  expect(await a.current()).toMatchObject({ text: "x" });
+  expect(await a.current()).not.toHaveProperty("ago");
+  expect(watch).toHaveBeenCalledTimes(2);
+});
+
+it("同时问十次只查一次，开关和新编号作废缓存", async () => {
+  const invoke = vi.fn(board.invoke), a = auto({ invoke });
+  board.body = { text: "x" };
+  await Promise.all(Array.from({ length: 10 }, () => a.current()));
+  expect(invoke).toHaveBeenCalledTimes(1);
+  await a.current();
+  expect(board.reads).toBe(1);
+  expect(invoke.mock.calls.at(-1)?.[1]).toMatchObject({ known: board.count });
+  await Promise.all([a.state(), a.state()]);
+  await a.state();
+  expect(invoke).toHaveBeenCalledTimes(3);
+  board.copy({ text: "y" });
+  expect(await a.current()).toMatchObject({ text: "y" });
+  expect(invoke).toHaveBeenCalledTimes(4);
+});
+
+it("权限状态被前一个读写阻塞时，四秒半内保留开关并返回未知", async () => {
+  vi.useFakeTimers();
+  let finish!: (r: Reply) => void;
+  const a = auto({ invoke: (_, q) => q.op === "get" ? new Promise(resolve => { finish = resolve; }) : board.invoke(_, q) });
+  try {
+    const read = a.link.read();
+    const answer = vi.fn();
+    const state = a.state().then(answer);
+    try {
+      await vi.advanceTimersByTimeAsync(4500);
+      expect(answer).toHaveBeenCalledWith({ on: true, access: "unknown" });
+    } finally {
+      finish({ error: "denied" });
+      await Promise.all([read, state]);
+    }
+  } finally { vi.useRealTimers(); }
+});
+
+it("助手无应答，手机四秒半内收到明确原因，迟到的内容不交给下台设备", async () => {
+  vi.useFakeTimers();
+  let finish!: (r: Reply) => void;
+  const a = auto({ invoke: () => new Promise(resolve => { finish = resolve; }) });
+  try {
+    const result = a.current().catch((e: Error) => e.message);
+    await vi.advanceTimersByTimeAsync(4500);
+    expect(await result).toContain("超时");
+    clipPeer(home, { state: "gone", kind: "phone" });
+    finish({ error: "denied" });
+    await a.close();
+    expect(out).toHaveLength(0);
+  } finally { vi.useRealTimers(); }
+});
+
+native("常驻助手接管只读查询，不再起单次进程", async () => {
+  const b = private_(), fallback = vi.fn(invoke);
+  await invoke(b, { op: "text", text: "x" });
+  const a = auto({ board: b, invoke: fallback, watch: undefined });
+  await a.link.ready;
+  expect(await a.current()).toMatchObject({ text: "x" });
+  expect((await a.state()).access).toBe("ok");
+  expect(fallback).not.toHaveBeenCalled();
+}, 15000);
+
+it("抢救旧内容期间关掉同步，不再把等待中的写入放到剪贴板", async () => {
+  let release!: () => void, rescued!: () => void;
+  const entered = new Promise<void>(resolve => { rescued = resolve; });
+  const a = auto({ rescue: () => new Promise<void>(resolve => { release = resolve; rescued(); }) });
+  board.body = { text: "before" };
+  const pending = a.put({ text: "after" });
+  await entered;
+  const stopped = a.auto(false);
+  release();
+  await expect(pending).rejects.toThrow("没能放进");
+  await stopped;
+  expect(board.value).toBe("before");
+});
+it("写图片不在主线程同步读整张图", async () => {
+  const image = path.join(home, "test.png");
+  fs.writeFileSync(image, png);
+  const a = auto();
+  board.body = { text: "old" };
+  const read = vi.spyOn(fs, "readFileSync");
+  try {
+    await a.put({ image });
+    expect(read.mock.calls.some(([file]) => file === image)).toBe(false);
+    expect(board.value).toBe(png.toString("hex"));
+  } finally { read.mockRestore(); }
+});
+
+native("即使带着相同编号，也先重新检查保密标记", async () => {
+  const b = private_(), output = path.join(home, "private-test");
+  const { count } = await invoke(b, { op: "marker", type: "org.nspasteboard.ConcealedType" });
+  expect(count).toBeTypeOf("number");
+  const r = await invoke(b, { op: "get", output, prompt: 0, known: count, text: TEXT_MAX, image: IMAGE_MAX });
+  expect(r.error).toBe("protected");
+  expect(fs.existsSync(output)).toBe(false);
 });

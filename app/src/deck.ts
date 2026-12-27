@@ -144,7 +144,7 @@ function ask(q: string) {
   timer = window.setTimeout(() => void call("talk.find", { q: s }).then((r) => {
     if (mine !== turn) return;
     found = r; busy(false, r.more ? tr("结果很多，再多打几个字") : tr("搜了 {n} 段对话", { n: r.talks })); draw(rows[at]?.key);
-  }, () => { if (mine === turn) { found = null; busy(false, tr("说过的话没搜到，标题照常能搜")); } }), 140);
+  }, () => { if (mine === turn) { found = null; busy(false, tr("说过的话没搜到，标题照常能搜")); draw(rows[at]?.key); } }), 140);
 }
 export function closeDeck() {
   const box = $("#find"); if (box.hidden) return;
@@ -162,7 +162,7 @@ let spot: { x: number; y: number } | undefined; // 换水色从这一行漫开�
 const run = (n: number) => { const r = rows[n]; if (!r) return; const b = document.getElementById(`fo${n}`)?.getBoundingClientRect(); spot = b && { x: b.left + 40, y: b.top + b.height / 2 }; closeDeck(); r.go(); };
 export function wireDeck(d: Deck) {
   deck = d; const box = $("#find"), nth = (e: Event) => { const el = (e.target as HTMLElement).closest<HTMLElement>("#fl [data-n]"); return el ? Number(el.dataset.n) : -1; };
-  $("#fq").addEventListener("input", (e) => { const q = (e.target as HTMLInputElement).value; draw(); ask(q); });
+  $("#fq").addEventListener("input", (e) => { const q = (e.target as HTMLInputElement).value; ask(q); draw(); });
   box.addEventListener("pointermove", (e) => { const n = nth(e); if (n >= 0 && n !== at) pick(n, false); });
   box.addEventListener("click", (e) => { const n = nth(e); if (n >= 0) run(n); else if (e.target === box) closeDeck(); else $("#fq").focus(); });
   box.addEventListener("keydown", (e) => {

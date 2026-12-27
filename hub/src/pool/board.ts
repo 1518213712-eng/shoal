@@ -1,5 +1,6 @@
-import type { Ask, Item, Job, Member, Project, Talk, Verb, Why } from "../../../product/contract";
+import type { Ask, Item, Job, Member, Project, Push, Talk, Verb, Why } from "../../../product/contract";
 import { t } from "../../../product/i18n";
+import { pulse } from "./store";
 import type { PhoneDetail, PhoneJob, PhoneState, PhoneTalk } from "../../../shared/remote";
 
 interface Source {
@@ -88,4 +89,52 @@ export function phoneDetail(o: Source, id: string): PhoneDetail | undefined {
     }
   }
   return { ...talk, steps, all, last };
+}
+
+/** 界面不看派活时写给它的全文：一件几 KB，一段对话能有两百件。全文是子线里总控说的那句话。 */
+const brief = (j: Job): Job => ({ ...j, task: "" });
+export const lean = (k: Talk): Talk => ({ ...k, jobs: k.jobs.map(brief) });
+
+interface Told { at: number; pulse: string; keys: Map<string, string>; jobs: Map<string, string> }
+/**
+ * 一段对话的状态怎么推给窗口：头一次发整份，之后只发变了的字段和活。
+ * 用量、航迹这些一直在变的攒 300 毫秒发一次，做完了、等你点头这类马上发。
+ */
+export class TalkFeed {
+  private readonly told = new Map<string, Told>();
+  private readonly waits = new Map<string, NodeJS.Timeout>();
+  constructor(private readonly send: (p: Push) => void, private readonly gap = 300) {}
+  push(k: Talk) {
+    const was = this.told.get(k.id), now = pulse(k), wait = was && now === was.pulse ? was.at + this.gap - Date.now() : 0;
+    if (wait > 0) {
+      if (!this.waits.has(k.id)) this.waits.set(k.id, setTimeout(() => this.flush(k), wait));
+      return;
+    }
+    this.flush(k, now);
+  }
+  private flush(k: Talk, now = pulse(k)) {
+    clearTimeout(this.waits.get(k.id));
+    this.waits.delete(k.id);
+    const was = this.told.get(k.id), keys = new Map<string, string>(), jobs = new Map<string, string>();
+    for (const [key, v] of Object.entries(k)) if (key !== "jobs" && v !== undefined) keys.set(key, JSON.stringify(v));
+    for (const j of k.jobs) jobs.set(j.id, JSON.stringify(brief(j)));
+    this.told.delete(k.id);
+    this.told.set(k.id, { at: Date.now(), pulse: now, keys, jobs });
+    if (this.told.size > 8) this.told.delete(this.told.keys().next().value!);
+    const had = was && [...was.jobs.keys()], ids = [...jobs.keys()];
+    // 活只会往后加。少了、换了先后、有重号的，按 id 补说不清，发整份
+    if (!was || !had || jobs.size !== k.jobs.length || had.some((id, i) => ids[i] !== id)) return this.send({ t: "talk", talk: lean(k) });
+    const set = Object.fromEntries(Object.entries(k).filter(([key]) => keys.has(key) && keys.get(key) !== was.keys.get(key))) as Partial<Talk>;
+    const drop = [...was.keys.keys()].filter((key) => !keys.has(key)), moved = k.jobs.filter((j) => jobs.get(j.id) !== was.jobs.get(j.id)).map(brief);
+    if (drop.length || moved.length || Object.keys(set).length) this.send({ t: "talk-part", id: k.id, set, ...(drop.length ? { drop } : {}), ...(moved.length ? { jobs: moved } : {}) });
+  }
+  drop(id: string) {
+    clearTimeout(this.waits.get(id));
+    this.waits.delete(id);
+    this.told.delete(id);
+  }
+  /** 有新窗口连上：它拿到的是现在的整份，和上次推的对不上，之后重新从整份发起。 */
+  reset() {
+    for (const id of [...this.told.keys(), ...this.waits.keys()]) this.drop(id);
+  }
 }

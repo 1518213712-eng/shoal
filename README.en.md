@@ -93,7 +93,7 @@ You need an account that can lead: a Claude Code, Codex, Antigravity or Grok sub
 
 [Releases](https://github.com/1518213712-eng/shoal/releases/latest) has one installer for the Mac and one for the iPhone.
 
-**Mac: `Shoal-0.3.1-arm64.dmg`**
+**Mac: `Shoal-0.3.2-arm64.dmg`**
 
 1. You need an Apple silicon Mac with macOS 13 or later.
 2. Open it and drag 群游 (Shoal) into Applications.
@@ -101,11 +101,11 @@ You need an account that can lead: a Claude Code, Codex, Antigravity or Grok sub
 
 If you would rather not run an app that isn't notarized, build it yourself.
 
-**iPhone: `Shoal-0.3.1-unsigned.ipa`**
+**iPhone: `Shoal-0.3.2-unsigned.ipa`**
 
 1. You need iOS 26 or later. If the browser is enough for you, there is nothing to install.
 2. The package is unsigned and won't install as it is. Sign it with your own signing tool first.
-3. If signing fails, use `Shoal-0.3.1-no-widget-unsigned.ipa`. The only thing it leaves out is the Home Screen widget.
+3. If signing fails, use `Shoal-0.3.2-no-widget-unsigned.ipa`. The only thing it leaves out is the Home Screen widget.
 
 You can also build the app with Xcode from [ios](ios/README.md). It is not on the App Store.
 

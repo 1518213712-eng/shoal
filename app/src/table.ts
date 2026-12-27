@@ -74,7 +74,7 @@ export function drawTable(host: HTMLElement) {
   const lane = (l: Lane, k: number) => {
     const y = geo.TOP + g.h * k;
     if (stack) {
-      const row = (z: "team" | "spare") => `<div class="tier"><span>${z === "team" ? t("首选，最多 {n} 个", { n: MOST }) : t("备选，按序替补")}</span><div class="zone z-${z}" data-drop="${l.id}/${z}">${l[z].map((s, i) => item({ lane: l.id, zone: z, id: s.who, model: s.model, i })).join("")}${plus(l, z)}</div></div>`;
+      const row = (z: "team" | "spare") => `<div class="tier"><span>${z === "team" ? t("首选，最多 {n} 个", { n: MOST }) : t("备选，按序替补")}${plus(l, z)}</span><div class="zone z-${z}" data-drop="${l.id}/${z}">${l[z].map((s, i) => item({ lane: l.id, zone: z, id: s.who, model: s.model, i })).join("")}</div></div>`;
       return `<section class="lane"><h3>${esc(l.name)}<small>${esc(l.hint)}</small>${how(l)}</h3><p class="now${l.team.some((s) => down(s.who)) ? " amber" : ""}">${esc(now(l))}</p>${row("team")}${row("spare")}</section>`;
     }
     if (list) return `<section class="lane"><h3>${esc(l.name)}<small>${esc(l.hint)}</small></h3><p class="now">${esc(now(l))}</p><div class="zone z-team" data-drop="${l.id}/team">${l.team.map((s, i) => item({ lane: l.id, zone: "team", id: s.who, model: s.model, i })).join("")}${plus(l, "team")}${how(l)}</div><p class="then">${t("备选")}</p><div class="zone z-spare" data-drop="${l.id}/spare">${l.spare.map((s, i) => item({ lane: l.id, zone: "spare", id: s.who, model: s.model, i })).join("")}${plus(l, "spare")}</div></section>`;
@@ -86,7 +86,7 @@ export function drawTable(host: HTMLElement) {
   // 名字在鲨鱼下面，水面认不到这里：让按钮自己接点击。拖动仍从鲨鱼身上起手。
   const tray = (id: string, i: number) => {
     const n = left(id), s = slots.find((x) => x.zone === "tray" && x.id === id);
-    return `<button type="button" class="mate${down(id) ? " out" : ""}" data-pop="give" data-who="${id}" aria-haspopup="menu" style="${flat || !s ? "" : px({ left: g.trayX + g.cell * (i % Math.ceil(all.length / g.rows)), top: s.y + (g.rows === 2 ? 13 : 18), width: g.cell })};pointer-events:auto">${flat ? logo(id, 18) : ""}<b>${esc(ai(id).name)}</b><small>${esc(member(id)?.tool ? t("出图") : down(id) && n === null ? whyDown(id) : leftText(id))}</small></button>`;
+    return `<button type="button" class="mate${down(id) ? " out" : ""}" data-pop="give" data-who="${id}" title="${esc(ai(id).name)}" aria-haspopup="menu" style="${flat || !s ? "" : px({ left: g.trayX + g.cell * (i % Math.ceil(all.length / g.rows)), top: s.y + (g.rows === 2 ? 13 : 18), width: g.cell })};pointer-events:auto">${flat ? logo(id, 18) : ""}<b>${esc(ai(id).name)}</b><small>${esc(member(id)?.tool ? t("出图") : down(id) && n === null ? whyDown(id) : leftText(id))}</small></button>`;
   };
   const all = trayMembers(), group = (name: string, n: number) => (n ? `<span>${name} ${n}</span>` : "");
   // 后台推送会重画按钮，确认弹层刚还回的焦点不能跟着旧节点丢掉。

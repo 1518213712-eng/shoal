@@ -17,6 +17,9 @@ struct Computer: View {
         }.accessibilityLabel(T("电脑屏幕"))
       }
       if state == nil { Text(connection(m)).monospacedDigit() }
+      if let why = detour(m) {
+        Text(why).font(.footnote).foregroundStyle(look.soft).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("detour")
+      }
       if let s = state {
         info(s)
         let layout =

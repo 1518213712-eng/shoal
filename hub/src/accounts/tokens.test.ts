@@ -149,7 +149,7 @@ it("Kimi：用本机登录问官方接口，回 {} 标 quota.none，有窗口时
   expect(get("kimi").quota).toEqual({ via: "web", need: true });
   expect(JSON.stringify([a.members(), log.mock.calls])).not.toContain(SECRET);
 });
-it("MiniMax：cn 登录问 api.minimaxi.com，没有 cn 再看 en；401、文件坏了都落到官网", async () => {
+it("MiniMax：cn 登录问 api.minimaxi.com，没有 cn 再看 en；401 保留上次数并提供官网入口", async () => {
   fake("minimax", ready);
   put(MM_EN, { records: { k: { accessToken: SECRET, expiresAtMs: now + 5000 } } });
   route = (c) => (c.url.startsWith("https://api.minimax.io/v1/api/openplatform/coding_plan/remains") ? [200, mmReply] : undefined);
@@ -164,7 +164,7 @@ it("MiniMax：cn 登录问 api.minimaxi.com，没有 cn 再看 en；401、文件
   calls = [];
   await a.check(true);
   expect(calls.map((c) => c.url)).toEqual(["https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains"]);
-  expect(get("minimax").quota).toEqual({ via: "web", need: true });
+  expect(get("minimax")).toMatchObject({ quota: { via: "cli", at: now }, quotaSite: "minimax", refreshError: { at: now } });
   fs.writeFileSync(join(dir, MM), "{not json");
   fs.rmSync(join(dir, MM_EN));
   calls = [];
@@ -199,35 +199,25 @@ it("千问没有接口：不发请求，走官网读取", async () => {
   expect(get("qwen").quota).toEqual({ via: "web", need: true });
 });
 
-it("check 的最短间隔，fresh 对每个成员 20 秒内只问一次", async () => {
-  let n = 0;
+it("空闲只查额度，完工按成员去重，到点强制核验不受限制", async () => {
   fake("kimi", `echo x >> "${dir}/ran"; ${ready}`);
-  const ran = () => (fs.existsSync(join(dir, "ran")) ? fs.readFileSync(join(dir, "ran"), "utf8").length / 2 : 0);
-  void n;
+  put(KIMI, kimiLogin);
+  route = () => [200, { usage: { limit: "100", used: "30" } }];
+  const ran = () => fs.readFileSync(join(dir, "ran"), "utf8").length / 2;
   a = new Accounts(options());
   await a.check();
   const first = ran();
   expect(first).toBeGreaterThan(0);
   now += 50000;
-  await a.check(false, 45000);
-  expect(ran()).toBeGreaterThan(first);
-  const second = ran();
-  now += 10000;
-  await a.check(false, 45000);
-  expect(ran()).toBe(second);
-  now += 200000;
   await a.check();
-  expect(ran()).toBeGreaterThan(second);
-  const third = ran();
+  expect(calls).toHaveLength(1);
   await a.fresh(["kimi", "kimi"]);
-  expect(ran()).toBe(third); // 刚问过
-  now += 20000;
-  await a.fresh(["kimi", "kimi"]);
-  expect(ran()).toBe(third + 1);
+  expect(calls).toHaveLength(2);
   await a.fresh(["kimi"]);
-  expect(ran()).toBe(third + 1);
+  expect(calls).toHaveLength(2);
   await a.fresh(["kimi"], true);
-  expect(ran()).toBe(third + 2);
+  expect(calls).toHaveLength(3);
+  expect(ran()).toBe(first);
   await a.fresh(["nobody"]);
 });
 
@@ -252,14 +242,14 @@ it("自定义 API：按顺序试余额，记住通的那条，都不通标 none 
   expect(probes()).toEqual(["/usage", "/dashboard/billing/subscription", "/user/balance", "/credits", "/user/info", "/users/me/balance"]);
   expect(calls.every((c) => c.url.startsWith("https://relay.example.com") && c.redirect === "error")).toBe(true);
   expect(get(id).quota).toEqual({ none: true });
-  // 半小时内不再问
+  // 自动检查半小时内不再问，手动刷新直接重试
   calls = [];
-  now += 600000;
-  await a.check(true);
+  now += 960000;
+  await a.check();
   expect(probes()).toEqual([]);
   expect(get(id).quota).toEqual({ none: true });
-  // 到点再问；这回 billing 通了
-  now += 1300000;
+  // 这回 billing 通了
+  now += 1000;
   sub = [200, { hard_limit_usd: 100 }];
   calls = [];
   await a.check(true);
@@ -335,4 +325,97 @@ it("OpenCode Go：命令行的 data.go 和密钥接口的 usage 两种形状都�
   expect(openCodeUsage(JSON.stringify({ data: { go: { rolling: { percent: 30, resetsAt: 5 } } } }))).toEqual([{ name: "5h", left: 70, reset: 5 }]);
   expect(openCodeUsage(JSON.stringify({ usage: { rolling: { status: "ok", percent: 10 }, weekly: { status: "rate-limited", percent: 100, resetsAt: "2026-12-21T00:00:00Z" }, monthly: { percent: 87 } } })))
     .toEqual([{ name: "5h", left: 90, reset: undefined }, { name: "week", left: 0, reset: Date.parse("2026-12-21T00:00:00Z") }, { name: "month", left: 13, reset: undefined }]);
+});
+
+it("官网刷新按站点等待，失败显示原因并保留旧数，手动重试绕过退避", async () => {
+  fake("qwen", ready);
+  fake("kimi", ready);
+  let ok = true;
+  const read = vi.fn((sites: string[], request: string) => {
+    expect(sites).toEqual(["qwen"]);
+    a.web(ok ? { t: "web", request, site: "qwen", state: "in", at: now, reading: { wins: [{ name: "week", left: 73 }] } }
+      : { t: "web", request, site: "qwen", state: "fail", at: now, reason: "load" });
+  });
+  a = new Accounts({ ...options(), reread: read });
+  await a.check(true, "qwen");
+  const at = now++;
+  ok = false;
+  await a.check(true, "qwen");
+  expect(get("qwen")).toMatchObject({ state: "ready", quota: { at }, refreshError: { at: now, why: expect.stringContaining("加载失败") } });
+  expect(a.left("qwen")).toBe(73);
+  ok = true;
+  now++;
+  await a.check(true, "qwen");
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(get("qwen").refreshError).toBeUndefined();
+  expect(get("qwen").quota?.at).toBe(now);
+});
+
+it("回拨后两次官网超时仍能启动第三家，迟到的回复不能结束下次刷新", async () => {
+  vi.useFakeTimers();
+  try {
+    const sent: string[] = [];
+    a = new Accounts({ ...options(), reread: (_sites, request) => { sent.push(request); } });
+    for (const site of ["kimi", "qwen"] as const)
+      a.web({ t: "web", site, state: "in", at: now, reading: { wins: [{ name: "5h", left: 74 }] } });
+    now -= 3600000;
+    const jobs = (["kimi", "qwen", "minimax"] as const).map(site => a["readSite"](site));
+    await vi.advanceTimersByTimeAsync(90000);
+    expect(sent).toHaveLength(3);
+    const again = a["readSite"]("kimi");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent[3]).toBeTruthy();
+    expect(sent[3]).not.toBe(sent[0]);
+    const reply = (request: string, left: number) => a.web({ t: "web", site: "kimi", request, state: "in", at: now,
+      reading: { wins: [{ name: "5h", left }] } });
+    reply(sent[0], 9);
+    expect(a["webReply"].has("kimi")).toBe(true);
+    reply(sent[3], 60);
+    expect(a.left("kimi")).toBe(60);
+    await vi.advanceTimersByTimeAsync(90000);
+    await Promise.all([...jobs, again]);
+    expect(a["webJobs"].size).toBe(0);
+  } finally { vi.useRealTimers(); }
+});
+
+it("换管理密钥清掉旧余额、读取时间和退避，同一密钥刷新失败保留余额", async () => {
+  const id = "api-x";
+  put("channels.json", { connections: [{ id, name: "fixture", preset: "xai", harness: "codex", protocol: "openai",
+    baseUrl: "https://example.invalid/v1", apiKey: key, mgmtKey: "fake-first", models: [] }], agents: [] });
+  let fail = false;
+  route = ({ url }) => {
+    if (url.endsWith("validation")) return [200, { teamId: "team" }];
+    if (url.endsWith("balance")) {
+      if (fail) throw Error();
+      return [200, { total: { val: -1234 } }];
+    }
+    return [200, { data: [{ id: "test" }] }];
+  };
+  a = new Accounts(options());
+  await a.check(true, id);
+  expect(get(id).money?.left).toBe(12.34);
+  fail = true;
+  now++;
+  await a.check(true, id);
+  expect(get(id).money?.left).toBe(12.34);
+  await a.setApi({ id, mgmt: "fake-second" });
+  expect(get(id).money).toBeUndefined();
+  expect(get(id).quota?.at).toBeUndefined();
+  await a.check(false, id);
+  expect(get(id).refreshError).toBeDefined();
+  expect(a["retry"].get(id)?.count).toBe(1);
+});
+
+it("官网退出后拒收上一代和无编号的旧报告，重新登录不受回拨影响", () => {
+  const report: import("../../../shared/web").WebReport = { t: "web", site: "kimi", state: "in", at: now, reading: { wins: [{ name: "5h", left: 74 }] } };
+  a.web({ ...report, generation: 1 });
+  expect(a.left("kimi")).toBe(74);
+  a.web({ ...report, state: "out", generation: 2 });
+  a.web({ ...report, at: now - 100 });
+  a.web({ ...report, generation: 1 });
+  expect(a.left("kimi")).toBeNull();
+  expect(JSON.parse(fs.readFileSync(join(dir, "web-quota.json"), "utf8"))).toEqual([]);
+  now -= 3600000;
+  a.web({ ...report, at: now, generation: 2 });
+  expect(a.left("kimi")).toBe(74);
 });

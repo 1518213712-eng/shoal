@@ -8,6 +8,7 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
+import { Store } from "../../hub/src/pool/store";
 import { DeskSession, type DeskOptions } from "../../hub/src/remote/desk";
 import { Uploads } from "../../hub/src/remote/desk-files";
 import { Transfers } from "../../hub/src/carry/files";
@@ -29,6 +30,9 @@ const state = {
   talks: [talk("a", "首页改成能看七天的天气"), talk("b", "雨天的图标换成新的")],
 } as unknown as ReturnType<DeskOptions["state"]>;
 
+const store = new Store(home, () => {});
+let history = false;
+const pages: string[] = [];
 const s = {
   keep: undefined as { id: string; key: string } | undefined, token: b64(randomBytes(16)), down: false, connections: 0, rests: [] as unknown[], eyes: [] as unknown[],
   calls: [] as string[], wrong: [] as string[], dark: false, locked: false, lost: false, pass: "swordfish", stamp: 1, clip: "电脑上刚复制的", copied: at,
@@ -49,9 +53,22 @@ function connection(ws: WebSocket) {
   let ch: Channel | undefined, psk: Uint8Array | undefined, mine: ReturnType<typeof half> | undefined, said = "", confirmed = false, closed = false, device = false, body: Msg = {}, shots: NodeJS.Timeout | undefined;
   const files = new Transfers(), raw = (m: unknown) => ws.send(JSON.stringify(m));
   const send = (m: unknown) => { if (!closed && ch && ws.readyState === WebSocket.OPEN) ws.send(ch.seal(0, utf8(JSON.stringify(m)))); };
+  let fire: Parameters<DeskOptions["subscribe"]>[0] | undefined;
   const desk = new DeskSession({
+    async tail(id, options) {
+      if (history && id === "b") {
+        const page = await store.tail(id, options);
+        pages.push(page.items[0]!.id);
+        fire?.({ t: "add", thread: id, id: "m122", from: pages.length, text: "流" });
+        return page;
+      }
+      const list = rows[id] ?? [];
+      const end = options.before ? list.findIndex(row => row.id === options.before) : list.length;
+      const start = Math.max(0, end - (options.limit ?? end));
+      return { items: list.slice(start, end), more: start > 0 };
+    },
     state: () => state, thread: id => rows[id] ?? [], root: () => home, home, owner: "test", uploads, calls: {} as DeskOptions["calls"],
-    mac: { name: "测试的 Mac", os: "mac", app: "test" }, log: () => {}, now: Date.now, subscribe: () => () => {}, push: p => send(p),
+    mac: { name: "测试的 Mac", os: "mac", app: "test" }, log: () => {}, now: Date.now, subscribe(fn) { fire = fn; return () => { fire = undefined; }; }, push: p => send(p),
   });
   const me: Conn = { ws, send, jpeg(b) { if (ch && ws.readyState === WebSocket.OPEN) ws.send(ch.seal(1, new Uint8Array(b))); }, image() {
     clearInterval(shots);
@@ -159,7 +176,13 @@ const server = http.createServer((req, res) => {
     // 测试程序在后台写不了系统剪贴板，从模拟器外面放
     case "pb": execFileSync("xcrun", ["simctl", "pbcopy", process.env.SHOAL_SIM!], { input: q.get("text")! }); break;
     // 每条测试从头来：配过的、放过的都不算
-    case "new": phone?.ws.terminate(); Object.assign(s, { keep: undefined, down: false, dark: false, locked: false, lost: false, tray: [], calls: [], wrong: [], rests: [], eyes: [], looks: 0 }); if (crisp) Object.assign(crisp.s, { block: on("block"), px: 1206, quality: "auto", link: "", fits: [], relays: 0, starts: 0, inputs: [], sent: 0, acked: 0, big: 0 }); break;
+    case "history": {
+      pages.length = 0; history = true;
+      writeFileSync(path.join(home, "threads/b.json"), JSON.stringify(Array.from({ length: 123 }, (_, i) =>
+        ({ t: "say", id: "m" + i, at: at + i * 1000, text: i === 122 ? "始" : "编号 " + i, live: i === 122 }))));
+      break;
+    }
+    case "new": history = false; phone?.ws.terminate(); Object.assign(s, { keep: undefined, down: false, dark: false, locked: false, lost: false, tray: [], calls: [], wrong: [], rests: [], eyes: [], looks: 0 }); if (crisp) Object.assign(crisp.s, { block: on("block"), px: 1206, quality: "auto", link: "", fits: [], relays: 0, starts: 0, inputs: [], sent: 0, acked: 0, big: 0 }); break;
     // 从模拟器外面拍，一个像素不差。没给放哪儿就不拍
     case "shot": if (process.env.SHOAL_SHOTS) execFileSync("xcrun", ["simctl", "io", process.env.SHOAL_SIM!, "screenshot", "--type=png", path.join(process.env.SHOAL_SHOTS, q.get("name") + ".png")], { stdio: "ignore" }); break;
     case "block": crisp!.s.block = on("on"); break;
@@ -176,7 +199,7 @@ const server = http.createServer((req, res) => {
       const item = { id, kind: /\.jpg$/.test(name) ? "image" : "file", name, size: statSync(file).size, at: Date.now(), from: { id: "mac", name: "测试的 Mac", kind: "mac" } };
       s.tray.unshift({ item, file }); push({ t: "tray", item }); break;
     }
-    default: out = { connections: s.connections, online: !!phone, code: !!waiting, rests: s.rests, eyes: s.eyes, calls: s.calls, wrong: s.wrong, clip: s.clip, dark: s.dark, locked: s.locked, tray: s.tray.map(x => x.item), looks: s.looks, ...crisp?.s };
+    default: out = { pages, connections: s.connections, online: !!phone, code: !!waiting, rests: s.rests, eyes: s.eyes, calls: s.calls, wrong: s.wrong, clip: s.clip, dark: s.dark, locked: s.locked, tray: s.tray.map(x => x.item), looks: s.looks, ...crisp?.s };
   }
   res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(out));
 });

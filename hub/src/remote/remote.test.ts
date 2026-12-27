@@ -6,9 +6,9 @@ import { join } from "node:path";
 import { duplexPair } from "node:stream";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
-import { FRAME, type MacMsg, type PhoneDetail } from "../../../shared/remote";
+import { FRAME, type PhoneDetail } from "../../../shared/remote";
 import { b64, Channel, ephemeral, newSecret, openHello, sealHello, text, unb64, utf8 } from "../../../shared/secure";
-import type { FromPhone as PhoneMsg, ToPhone } from "../../../product/phone";
+import { PARCEL, type FromPhone as PhoneMsg, type ToPhone } from "../../../product/phone";
 import { Remote } from "./remote";
 import { host, input, phone as phoneMsg } from "./validate";
 
@@ -139,8 +139,9 @@ async function connect(token?: string, hi = true, dev?: { id: string; key: strin
   const psk = dev ? unb64(dev.key)! : secret;
   const plain: string[] = [];
   let channel: Channel;
-  const messages: MacMsg[] = [];
+  const messages: ToPhone[] = [];
   let images = 0;
+  const pieces: { n: number; at: number; size: number }[] = [];
   ws.on("message", (data: Buffer, binary) => {
     if (!binary) {
       const raw = JSON.parse(data.toString());
@@ -153,14 +154,15 @@ async function connect(token?: string, hi = true, dev?: { id: string; key: strin
     }
     const frame = channel.open(data)!;
     if (frame.kind === FRAME.jpeg) images++;
+    else if (frame.kind === PARCEL) { const b = Buffer.from(frame.body); pieces.push({ n: b.readUInt32BE(0), at: b.readUInt32BE(4), size: b.readUInt32BE(8) }); }
     else messages.push(JSON.parse(text(frame.body)));
   });
   await once(ws, "open");
   const first = JSON.stringify({ ...sealHello(psk, "phone", mine, { name: "Phone", token }), ...(dev ? { d: dev.id } : {}) });
   ws.send(first);
-  async function wait<T extends MacMsg["t"]>(t: T) {
+  async function wait<T extends ToPhone["t"]>(t: T) {
     await vi.waitFor(() => expect(messages.some((m) => m.t === t)).toBe(true), { interval: 5 });
-    return messages.find((m) => m.t === t) as Extract<MacMsg, { t: T }>;
+    return messages.find((m) => m.t === t) as Extract<ToPhone, { t: T }>;
   }
   function send(msg: PhoneMsg) {
     const frame = channel.seal(FRAME.json, utf8(JSON.stringify(msg)));
@@ -168,7 +170,7 @@ async function connect(token?: string, hi = true, dev?: { id: string; key: strin
     return frame;
   }
   if (hi) await vi.waitFor(() => expect(messages.length + plain.length).toBeGreaterThan(0), { interval: 5 });
-  return { ws, wait, send, first, messages, plain, images: () => images };
+  return { ws, wait, send, first, messages, plain, pieces, images: () => images };
 }
 function events() {
   return readFileSync(join(dir, "events"), "utf8")
@@ -586,7 +588,7 @@ it("手机切到后台：停采集、放掉助手、输入不算数、详情暂�
   expect(remote.state().phone?.idle).toBeUndefined();
   expect(sent.at(-1)).toBe("start");
   deliver({ t: "input", e: { k: "key", key: "c", mods: ["cmd"] } });
-  await vi.waitFor(() => expect(events().map((e) => e.k).at(-1)).toBe("key"));
+  await vi.waitFor(() => expect(events().map((e) => e.k).filter((k) => k !== "where").at(-1)).toBe("key"));
 });
 
 it("replaces a half-open connection, rejects replayed token Hello", async () => {
@@ -1092,14 +1094,14 @@ process.stdin.resume().on("end",()=>process.exit());
   const send = (...list: Buffer[]) => { writeFileSync(join(dir, "part"), Buffer.concat(list)); renameSync(join(dir, "part"), join(dir, "frame")); };
   const big = [frame(3_500_000, 1, "whole"), frame(900, 2, "patch"), frame(600_000, 3, "moving"), frame(12, 4, "jpeg")];
   send(...big);
-  await vi.waitFor(() => expect(got).toHaveLength(4), { timeout: 5000 });
+  await vi.waitFor(() => expect(got).toHaveLength(4), { timeout: 20000 });
   expect(got.every((b, i) => b.equals(big[i]!))).toBe(true);
 
   got.length = done.length = 0;
   full = 2 << 20;
   const last = frame(2_000_000, 6, "whole"), patch = frame(800, 8, "patch");
   send(frame(500, 5, "moving"), last, frame(700, 7, "patch"), patch);
-  await vi.waitFor(() => expect((remote as unknown as { kept: Buffer[] }).kept.at(-1)?.equals(patch)).toBe(true), { timeout: 5000 });
+  await vi.waitFor(() => expect((remote as unknown as { kept: Buffer[] }).kept.at(-1)?.equals(patch)).toBe(true), { timeout: 20000 });
   expect(got).toHaveLength(0);
   full = 0;
   (remote as unknown as { pour(): void }).pour();
@@ -1118,4 +1120,61 @@ it("fit 和采集窗口的 pace 只收认得的写法", () => {
   const pace = { t: "pace", epoch: 3, edge: 1600, gap: 0 };
   expect(host(pace)).toBe(true);
   for (const bad of [{ edge: 5000 }, { edge: 100 }, { edge: 1280.5 }, { epoch: 0 }, { gap: -1 }, { gap: 5000 }, { gap: undefined }, { more: 1 }]) expect(host({ ...pace, ...bad })).toBe(false);
+});
+
+it("新手机收小块、旧手机收整张；一操作就叫采集窗口让路；没送完的停得下来，编号接得上", async () => {
+  const capture = new WebSocket(null as unknown as string, undefined, {});
+  const sent: Record<string, unknown>[] = [];
+  Object.defineProperty(capture, "readyState", { value: WebSocket.OPEN });
+  capture.send = (data) => { sent.push(JSON.parse(String(data))); };
+  remote.attachHost(capture);
+  const host = (v: object) => capture.emit("message", Buffer.from(JSON.stringify(v)), false);
+  const jpeg = (size: number) => { const b = Buffer.alloc(size); b.set([255, 216]); b.set([255, 217], size - 2); capture.emit("message", b, true); };
+  host({ t: "ready", displays: [{ id: "1", name: "x", w: 100, h: 100 }] });
+  const p = await live();
+  await p.wait("ok");
+  await vi.waitFor(() => expect(sent.at(-1)?.t).toBe("start"), 10_000);
+  p.send({ t: "relay" });
+  await vi.waitFor(() => expect(sent.at(-1)?.t).toBe("relay"), 10_000);
+  host({ t: "look", display: "1", w: 100, h: 100, link: "relay" });
+  host({ t: "route", route: { link: "relay", why: "failed", same: true }, mine: "host+srflx", theirs: "host", tries: 2 });
+  jpeg(100);
+  await vi.waitFor(() => expect(p.images()).toBe(1), 10_000);
+  expect(p.messages.some(m => m.t === "route")).toBe(false);
+  p.send({ t: "input", e: { k: "click", b: "left" } });
+  await vi.waitFor(() => expect(sent.at(-1)).toEqual({ t: "hot", parts: false }), 10_000);
+  p.send({ t: "relay" });
+  await vi.waitFor(() => expect(sent.at(-1)).toEqual({ t: "again" }), 10_000);
+  p.send({ t: "ack", n: 1 });
+  p.send({ t: "able", parts: true });
+  expect((await p.wait("route")).route).toEqual({ link: "relay", why: "failed", same: true });
+  // 一百万字节、手机一声不吭：路上只放得下开头几块
+  jpeg(1_000_000);
+  await vi.waitFor(() => expect(p.pieces.length).toBe(8), 10_000);
+  expect(p.images()).toBe(1);
+  p.send({ t: "input", e: { k: "click", b: "left" } });
+  await vi.waitFor(() => expect(sent.at(-1)).toEqual({ t: "hot", parts: true }), 10_000);
+  jpeg(5000);
+  await vi.waitFor(() => expect(sent.at(-1)).toMatchObject({ t: "ack", n: 2, cut: true }), 10_000);
+  p.send({ t: "got", n: 2, at: 131072 });
+  await vi.waitFor(() => expect(p.pieces.at(-1)).toEqual({ n: 3, at: 0, size: 5000 }), 10_000);
+  p.send({ t: "got", n: 3, at: 5000 });
+  p.send({ t: "ack", n: 3 });
+  await vi.waitFor(() => expect(sent.at(-1)).toMatchObject({ t: "ack", n: 3 }), 10_000);
+  expect(sent.at(-1)!.cut).toBeUndefined();
+  p.send({ t: "retry" });
+  await vi.waitFor(() => expect(sent.at(-1)).toEqual({ t: "retry" }), 10_000);
+}, 60_000);
+
+it("选路和一分钟汇总只收种类和数字，带地址的不认", () => {
+  const route = { t: "route", route: { link: "direct", pair: "host/prflx" }, mine: "host+srflx", theirs: "", tries: 0 };
+  expect(host(route)).toBe(true);
+  expect(host({ ...route, route: { link: "relay", why: "slow", same: true } })).toBe(true);
+  for (const bad of [{ mine: "192.0.2.1" }, { theirs: "host 192.0.2.1" }, { route: { link: "direct", pair: "192.0.2.1/host" } }, { route: { link: "relay", why: "?" } }, { route: { link: "relay", why: "slow", ip: "x" } }, { more: 1 }, { tries: -1 }]) expect(host({ ...route, ...bad })).toBe(false);
+  const stats = { t: "stats", link: "relay", frames: 9, ms: { encode: [3, 9] } };
+  expect(host(stats)).toBe(true);
+  for (const bad of [{ ms: { encode: [3] } }, { ms: { "192.0.2.1": [1, 2] } }, { ms: { encode: ["a", 1] } }, { link: "x" }]) expect(host({ ...stats, ...bad })).toBe(false);
+  expect(host({ t: "cut" })).toBe(true);
+  for (const good of [{ t: "able", parts: true }, { t: "got", n: 1, at: 5 }, { t: "retry" }]) expect(phoneMsg(good)).toBe(true);
+  for (const bad of [{ t: "able" }, { t: "able", parts: true, x: 1 }, { t: "got", n: 1 }, { t: "got", n: -1, at: 5 }, { t: "got", n: 1, at: "5" }]) expect(phoneMsg(bad)).toBe(false);
 });

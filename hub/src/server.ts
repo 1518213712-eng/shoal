@@ -19,14 +19,15 @@ import type { AppCalls as Calls } from "./documents";
 type Call = keyof Calls;
 import { preview } from "./preview";
 import { documentKind, type DocumentResult } from "./documents";
-import type { Site, WebReport } from "../../shared/web";
+import type { SiteReport } from "../../product/web";
+import type { Site } from "../../shared/web";
 import type { RemoteState } from "../../shared/remote";
 import { lang, t } from "../../product/i18n";
 import { Accounts } from "./accounts/accounts";
 import { Bridge } from "./engine/bridge";
 import { startRun } from "./engine/engine";
 import { Files } from "./files";
-import { phoneBoard, phoneDetail } from "./pool/board";
+import { lean, phoneBoard, phoneDetail, TalkFeed } from "./pool/board";
 import { Pool, type PoolOpts } from "./pool/pool";
 import { Remote, executable, type RemoteDeps } from "./remote/remote";
 import { Uploads } from "./remote/desk-files";
@@ -42,7 +43,7 @@ import type { FromShell } from "../../product/shell";
 import { Skills } from "./skills/skills";
 import { Finder } from "./pool/find";
 
-export interface ServerOpts { dir: string; port: number; key: string; root: string; log(s: string): void; /** 碰不碰人真的在用的那块剪贴板。只有装好的应用才是真；不说就用随机的私有剪贴板，跑测试、看演示时不动用户的东西。 */ clipboard?: true; /** 外壳要跟着变的：语言、黑白、手机连没连、有几段在干活、权限申请。 */ tell?(m: { settings: Settings } | { stage: RemoteState["stage"] } | { busy: number } | { sites: Site[] } | { perm: "input" | "screen" }): void; env?: NodeJS.ProcessEnv; /** 窗口没了、后台自己留着的时候，重新打开应用会来敲一下：把窗口叫回来。不用口令，能做的也只有开窗口。 */ wake?(look: boolean): object | undefined; /** 试界面用的假引擎和假账号（tools/try/stage.ts）。 */ fake?: { power?: Driver; clip?: Pick<ConstructorParameters<typeof ClipAuto>[0], "invoke" | "watch">; open?(args: string[]): Promise<unknown>; tunnel?: Pick<RemoteDeps, "cloudflared" | "reach" | "network" | "register" | "listen" | "addresses">; command?: PoolOpts["command"]; start: PoolOpts["start"]; accounts(changed: () => void): Accounts } }
+export interface ServerOpts { dir: string; port: number; key: string; root: string; log(s: string): void; /** 碰不碰人真的在用的那块剪贴板。只有装好的应用才是真；不说就用随机的私有剪贴板，跑测试、看演示时不动用户的东西。 */ clipboard?: true; /** 外壳要跟着变的：语言、黑白、手机连没连、有几段在干活、权限申请。 */ tell?(m: { settings: Settings } | { stage: RemoteState["stage"] } | { busy: number } | { sites: Site[]; request: string } | { perm: "input" | "screen" }): void; env?: NodeJS.ProcessEnv; /** 窗口没了、后台自己留着的时候，重新打开应用会来敲一下：把窗口叫回来。不用口令，能做的也只有开窗口。 */ wake?(look: boolean): object | undefined; /** 试界面用的假引擎和假账号（tools/try/stage.ts）。 */ fake?: { power?: Driver; clip?: Pick<ConstructorParameters<typeof ClipAuto>[0], "invoke" | "watch">; open?(args: string[]): Promise<unknown>; tunnel?: Pick<RemoteDeps, "cloudflared" | "reach" | "network" | "register" | "listen" | "addresses">; command?: PoolOpts["command"]; start: PoolOpts["start"]; accounts(changed: () => void): Accounts } }
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp", ".woff2": "font/woff2", ".json": "application/json" };
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self'; font-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const same = (a: string, b: string) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
@@ -97,7 +98,13 @@ export async function serve(o: ServerOpts) {
     for (const fn of watchers) fn(p);
     events?.push(p);
     if (p.t === "talk" || p.t === "talk-gone") later("awake", () => power?.sync());
-    if (!clients.size) return;
+    if (p.t === "talk-gone") feed.drop(p.id);
+    if (p.t === "project-gone") feed.reset();
+    if (!clients.size) return feed.reset();
+    if (p.t === "talk") return feed.push(p.talk);
+    cast(p);
+  };
+  const cast = (p: Push) => {
     // 多个窗口共用同一份 UTF-8 字节，仍按文本帧发送。
     let message: string | Buffer | undefined;
     for (const client of clients) {
@@ -109,9 +116,10 @@ export async function serve(o: ServerOpts) {
       }
     }
   };
+  const feed = new TalkFeed(cast);
   let port = o.port, pool!: Pool;
   const moved = () => later("members", () => { pool?.exportLanes(); push({ t: "set", members: accounts.members(), ...(pool ? { lanes: pool.lanes() } : {}), setups: accounts.setups(), town: accounts.town(), bench: accounts.bench?.() ?? [] }); });
-  const accounts: Accounts = o.fake?.accounts(moved) ?? new Accounts({ dir: o.dir, env: o.env ?? process.env, log: o.log, changed: moved, reread: sites => o.tell?.({ sites }), hidden: () => pool?.store.base.settings.hidden ?? [] });
+  const accounts: Accounts = o.fake?.accounts(moved) ?? new Accounts({ dir: o.dir, env: o.env ?? process.env, log: o.log, changed: moved, reread: o.tell ? (sites, request) => o.tell?.({ sites, request }) : undefined, hidden: () => pool?.store.base.settings.hidden ?? [] });
   // 一家一家查完都会叫一次：攒一下再推
   const timers = new Map<string, NodeJS.Timeout>();
   const later = (k: string, fn: () => void) => { if (!closed && !timers.has(k)) timers.set(k, setTimeout(() => { timers.delete(k); fn(); }, 80)); };
@@ -202,7 +210,7 @@ export async function serve(o: ServerOpts) {
         subscribe: fn => { watchers.add(fn); return () => watchers.delete(fn); },
         mac: { name: os.hostname(), os: os.release(), app: version },
         home: o.dir, now: Date.now, log: o.log, push: send, uploads, owner,
-        root: id => pool.store.project(id)?.path, thread: id => pool.store.thread(id),
+        root: id => pool.store.project(id)?.path, thread: id => pool.store.thread(id), tail: (id, o) => pool.store.tail(id, o),
         cached: id => pool.store.cachedThread(id), opened: lang => {
           if (device) events?.notify.language(device, lang);
           remote.refresh();
@@ -285,7 +293,7 @@ export async function serve(o: ServerOpts) {
     "outside.list": (a) => pool.outside(a.project), "talk.adopt": (a) => pool.adopt(a),
     "talk.where": (a) => pool.where(a.talk), "talk.show": (a) => pool.show(a.talk),
     "talk.send": (a) => pool.send(a), "talk.unsay": (a) => pool.unsay(a.talk, a.item), "talk.find": (a) => finder.find(typeof a.q === "string" ? a.q : ""), "talk.stop": (a) => (pool.stop(a.talk, a.waitOnly === true), none), "talk.resume": (a) => (pool.resume(a.talk), none), "talk.move": (a) => (pool.move(a.talk, a.job), none), "job.stop": (a) => (pool.stopJob(a.talk, a.job), none), "talk.plan": (a) => (pool.plan(a), none), "talk.set": (a) => (pool.setTalk(a), none),
-    thread: (a) => ({ items: pool.known(a.id) ? pool.store.thread(a.id) : [] }),
+    thread: (a) => pool.known(a.id) ? pool.store.view(a.id, { ...(typeof a.before === "string" ? { before: a.before } : {}), ...(typeof a.limit === "number" ? { limit: a.limit } : {}) }) : { items: [] },
     "file.preview": async a => {
       const base = pool.store.project(a.project)?.path;
       const result = await preview(base, a.path);
@@ -311,14 +319,18 @@ export async function serve(o: ServerOpts) {
       if (lang() !== was) void accounts.check(true);
       return none;
     },
-    "member.check": async (a) => { if (a.soft) { reread(); await accounts.check(false, 45000); } else { accounts.unbar?.(); reread(); await accounts.check(true); } return none; },
+    "member.check": (a) => {
+      if (!a.soft) accounts.unbar?.(a.id);
+      void accounts.check(!a.soft, a.id).catch(() => o.log("成员检查未完成"));
+      return none;
+    },
     // 登录要等人在浏览器里点，几分钟都有可能：先回话，结果从成员状态里看
     "member.login": (a) => { void accounts.login(a.id).catch((e: Error) => push({ t: "oops", text: e.message })); return none; },
     "tool.setup": (a) => { void accounts.setup(a).catch(() => {}); return none; },
-    "tool.stop": (a) => { accounts.stopTool(a.who); return none; },
+    "tool.stop": (a) => { accounts.stopTool(a.who, a.form); return none; },
     "tool.open": async (a) => { await accounts.open(a.who); return none; },
     "api.set": (a) => { accounts.setApi(a); return none; },
-    "api.add": async (a) => { const r = await accounts.addApi(a); void accounts.check(true); return r; },
+    "api.add": async (a) => { const r = await accounts.addApi(a); void accounts.check(true, r.id); return r; },
     "api.drop": (a) => { accounts.dropApi(a.id); pool.forget(a.id); changed(); return none; },
     "api.town": (a) => { accounts.importTown(a.ids); void accounts.check(true); return none; },
     "api.bench": async (a) => { const r = await accounts.importBench(a.ids); if (r.added) void accounts.check(true); return r; },
@@ -383,7 +395,8 @@ export async function serve(o: ServerOpts) {
       if (where === "/capture") return remote.attachHost(ws as never);
       clients.add(ws); ws.on("close", () => clients.delete(ws)).on("error", () => ws.terminate());
       pool.folders();
-      const hello = JSON.stringify({ t: "hello", state: state() } satisfies Push);
+      feed.reset();
+      const now = state(), hello = JSON.stringify({ t: "hello", state: { ...now, talks: now.talks.map(lean) } } satisfies Push);
       highWater.set(ws, Buffer.byteLength(hello) + (8 << 20));
       ws.send(hello);
       void accounts.check(); remote.look();
@@ -392,18 +405,20 @@ export async function serve(o: ServerOpts) {
   await new Promise<void>((r, no) => { server.once("error", no); server.listen(o.port, "127.0.0.1", () => { server.off("error", no); r(); }); });
   port = (server.address() as { port: number }).port;
   o.tell?.({ settings: pool.store.base.settings });
-  const first = accounts.check(true);
+  const first = accounts.check();
   void first.then(() => {
     if (closed) return;
     pool.exportLanes();
     pool.sync();
   }).catch(() => o.log("启动时检查成员或同步失败"));
   remote.boot();
-  // 登录过官网的那几家，额度只有外壳读得到（shared/web.ts）：每十分钟请它悄悄重读一遍；点「重新检查」时也读（外壳自己会限制同一家五分钟一次）。
-  const reread = () => { const sites = accounts.webSites(); if (sites.length) o.tell?.({ sites }); };
-  let ticks = 0; let idle = 0;
-  // 窗口关着也每 5 分钟读一次额度：外面的会话派活前读 dispatch.md，哪家用完了要跟着标出来
-  const tick = setInterval(() => { void power?.refresh().catch(() => {}); if (clients.size) { void accounts.check(); pool.folders(); pool.sync(); if (ticks++ % 10 === 0) reread(); } else if (idle++ % 5 === 4) void accounts.check(); }, 60000);
+  let idle = 0;
+  // 这里只唤醒到期检查，间隔和失败退避由各成员独立计算。
+  const tick = setInterval(() => {
+    void power?.refresh().catch(() => {});
+    if (clients.size) { void accounts.check(); pool.folders(); pool.sync(); }
+    else if (++idle % 5 === 0) void accounts.check();
+  }, 60000);
   return {
     port, pool, accounts,
     shell: async (m: FromShell) => {
@@ -427,9 +442,10 @@ export async function serve(o: ServerOpts) {
     /** 窗口没了：手机遥控要靠窗口截屏，先收起来；回来了再照原样等着。 */
     alone: () => { power?.close(); power = undefined; remote.suspend(); }, back: () => { if (!power) startPower(); remote.boot(); o.tell?.({ settings: pool.store.base.settings }); if (stage) o.tell?.({ stage }); o.tell?.({ busy }); },
     /** 外壳交进来的「登录官网读到的数」。校验在 accounts 里做。 */
-    web: (report: WebReport) => accounts.web(report),
+    web: (report: SiteReport) => accounts.web(report),
     async close(quit = true) {
       closed = true;
+      feed.reset();
       clearInterval(tick);
       clearTimeout(boardTimer);
       for (const timer of timers.values()) clearTimeout(timer);

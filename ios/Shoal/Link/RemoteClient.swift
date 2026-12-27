@@ -40,6 +40,7 @@ struct Snapshot {
     var display = ""
     var screen = CGSize.zero
     var link: Link?
+    var route: Route?
     var rtt: Int?
     var screenAllowed = true, inputAllowed = true
     var asks: [Ask] = []
@@ -75,6 +76,8 @@ struct Snapshot {
     private struct Target { let origin: String; var psk: [UInt8]; var device: DeviceKey?; var token: String? }
 
     static let directWait = 2500.0
+    /** ICE 说断了，其实已经两三秒没收到东西。再等这么一下，没好就先让中转顶着，直连那条留着等它自己好。 */
+    static let shakyWait = 300.0
     static let firstRetry = 450.0, maxRetry = 10_000.0
     static let pingEvery = 3000.0
     /**
@@ -113,10 +116,14 @@ struct Snapshot {
     private(set) var stopped = true
 
     private var peer: Peer?, ice: [IceServer] = []
+    /** 直连那条正断着：操作改走 WebSocket，不然攒在通道里，好了才一起冲过去。 */
+    private var shaky = false, shakyTimer: Ticket?, directTrack: AnyObject?
+    /** 正在收的那张切成小块的图。 */
+    private var parcel: (n: Int, size: Int, data: [UInt8])?
     private var relayAsked = false, frameReady = false, signalled = false
     private var jpegSeq = 0, lastMessage = 0.0, lastPicture = 0.0
     /** 电脑这次采集只在画面变了时才发图（look 里带 local），又已经来过一张：之后没图是没变，不是停了。 */
-    private var steady = false, pictured = false
+    private var steady = false, pictured = false, changingDisplay = false
 
     private var relayTimer: Ticket?, pingTimer: Ticket?, retryTimer: Ticket?, deadline: Ticket?
     private var backoff = firstRetry
@@ -350,20 +357,110 @@ struct Snapshot {
     // MARK: 人在用的时候
 
     func relayDisplayed() {
-        if snap.frozen, snap.link == .relay { set { $0.frozen = false } }
+        if snap.frozen, snap.link == .relay, pictured {
+            changingDisplay = false
+            set { $0.frozen = false }
+        }
     }
 
     func endInput(cancel: Bool, settle: Bool) {
         if let m = pointer.end(cancel:cancel,settle:settle), !sleeping { point(m) }
     }
+    private var pulse: Ticket?, echo = 0.0, lastTick = 0.0
+    private var inputEpoch = 0, relayed = 0, sentDirect = 0
+    private var resend: Ticket?
+    private var nextInput = 0, pendingInputs: [(Int, String)] = []
+
+    private func hear(_ value: String) {
+        if inputEpoch == 0, value.hasPrefix("shoal:ack:"), let id = Int(value.dropFirst(10)) {
+            pendingInputs.removeAll { $0.0 == id }
+        } else if value.hasPrefix("shoal:ping:"), let sent = Double(value.dropFirst(11)), sent <= clock.now {
+            echo = max(echo, sent)
+        } else if value == "shoal:pulse", pulse == nil {
+            echo = clock.now; lastTick = echo
+            probePeer()
+        }
+    }
+    private func probePeer() {
+        pulse = clock.after(150) { [weak self] in
+            guard let self, let peer = self.peer else { return }
+            self.probePeer()
+            let now = self.clock.now
+            defer { self.lastTick = now }
+            // 从后台或主线程卡顿中回来，先给排队的回音一点时间。
+            guard !self.sleeping, self.watched, self.snap.link == .direct, !self.relayAsked, now - self.lastTick <= 450 else {
+                self.echo = now
+                return
+            }
+            #if DEBUG && targetEnvironment(simulator)
+            // 界面测试连续点按和打字可能比切路还慢，让模拟器在断线后的同一拍送出整组操作。
+            if Trace.shared?.takeInput() == true {
+                trace("input")
+                self.input(.click(.left, n: 1))
+                for down in [true, false] {
+                    self.reliable(String(decoding: encode(["k":"raw","code":"ShiftLeft","down":down]), as: UTF8.self))
+                }
+                self.input(.text("abc"))
+            }
+            #endif
+            if now - self.echo >= 1300 {
+                self.shaky = true
+                self.askRelay()
+                return
+            }
+            let ping = "shoal:ping:\(Int(now))"
+            if !peer.motion(ping) { _ = peer.send(ping) }
+        }
+    }
+    private func endInputs() {
+        resend?.cancel(); resend = nil
+        inputEpoch = 0; relayed = 0; sentDirect = 0; nextInput = 0
+        pendingInputs.removeAll()
+        parcel = nil
+    }
+    private func flushInputs() {
+        for (id, msg) in pendingInputs where id > relayed {
+            guard write(Array(msg.utf8)) else { return }
+            relayed = id
+        }
+        if inputEpoch == 0 { pendingInputs.removeAll() }
+    }
+    private func reliable(_ text: String) {
+        let direct = snap.link == .direct && !shaky && !relayAsked
+        guard inputEpoch > 0 || pulse != nil else {
+            if direct, let peer, peer.channelOpen, peer.send(text) { return }
+            _ = write(Array("{\"t\":\"input\",\"e\":\(text)}".utf8))
+            return
+        }
+        nextInput += 1
+        let epoch = inputEpoch > 0 ? ",\"epoch\":\(inputEpoch)" : ""
+        let msg = "{\"t\":\"input\",\"id\":\(nextInput)\(epoch),\"e\":\(text)}"
+        pendingInputs.append((nextInput, msg))
+        guard direct, let peer, peer.channelOpen else { return flushInputs() }
+        // 恢复直连时让还在中转路上的操作先走，缺号时不用等慢路。
+        if inputEpoch > 0, relayed > sentDirect {
+            for (id, old) in pendingInputs where id > sentDirect && id < nextInput {
+                guard peer.send(old) else { return flushInputs() }
+            }
+        }
+        guard peer.send(msg) else { return flushInputs() }
+        sentDirect = nextInput
+        if inputEpoch > 0, resend == nil {
+            resend = clock.after(220) { [weak self] in
+                self?.resend = nil
+                self?.flushInputs()
+            }
+        }
+    }
     private func point(_ m: PointInput) {
         guard let data = try? JSONEncoder().encode(m) else { return }
         let text = String(decoding:data,as:UTF8.self)
-        if snap.link == .direct, let peer, m.moving ? peer.motion(text) : peer.send(text) { return }
+        if !m.moving { return reliable(text) }
+        if snap.link == .direct, !shaky, !relayAsked, let peer, peer.motion(text) { return }
         _ = write(Array(("{\"t\":\"input\",\"e\":" + text + "}").utf8))
     }
     func input(_ e: InputMsg) {
-        guard snap.phase == .live, !sleeping else { return }
+        guard snap.phase == .live, !sleeping, !changingDisplay else { return }
         if snap.can.contains(.point) {
             if snap.frozen || snap.link == nil {
                 if case .up = e, let m = pointer.encode(e) { point(m) }
@@ -377,10 +474,11 @@ struct Snapshot {
             }
         }
         if snap.frozen || snap.link == nil {
-            if case .up = e { send(.input(e)) }
+            if case .up = e { reliable(String(decoding: encode(e.json), as: UTF8.self)) }
             return
         }
-        if snap.link == .direct {
+        if inputEpoch > 0 || pulse != nil { return reliable(String(decoding: encode(e.json), as: UTF8.self)) }
+        if snap.link == .direct, !shaky {
             guard let peer, peer.channelOpen, peer.send(String(decoding: encode(e.json), as: UTF8.self)) else {
                 directLost()
                 if case .up = e { send(.input(e)) }
@@ -392,11 +490,11 @@ struct Snapshot {
     }
     func media(_ value: String) {
         guard snap.phase == .live, !sleeping, snap.can.contains(.desk), snap.inputAllowed else { return }
-        _ = write(encode(["t":"input","e":["k":"media","key":value]]))
+        reliable(String(decoding: encode(["k":"media","key":value]), as: UTF8.self))
     }
     func show(display id: String) {
         guard snap.phase == .live, id != snap.display else { return }
-        resetCapture()
+        resetCapture(changing: true)
         set { $0.display = id }
         send(.look(display: id, quality: spoken))
         armRelay()
@@ -458,7 +556,7 @@ struct Snapshot {
         looking = on
         guard snap.can.contains(.desk), snap.phase == .live, !sleeping else { return }
         if on { lastPicture = clock.now; armRelay() }
-        else { relayTimer?.cancel() }
+        else { relayTimer?.cancel(); endInputs() }
         if on { tune() }
         send(.eyes(on))
         refit(anew: on)
@@ -495,6 +593,7 @@ struct Snapshot {
         if var s = vault.session, !stopped { s.at = Date(); vault.session = s }
         if connected, snap.phase == .live {
             set { $0.asks = [] }
+            endInputs()
             send(.rest(tell: tell))
             closePeer()
             hooks.rest()
@@ -576,6 +675,7 @@ struct Snapshot {
         }
         if snap.phase == .wait { return probeWait(wire) }
         send(.ping(wall))
+        if snap.phase == .live, snap.link == .relay { send(.retry) }
         arm(wire, quick)
     }
     private var quick: Double { min(4800, max(1800, Double(snap.rtt ?? 0) * 4)) }
@@ -671,7 +771,8 @@ struct Snapshot {
             self.deadline?.cancel()
             self.lastMessage = self.clock.now
             if frame.kind == FrameKind.json { self.receive(frame.body) }
-            else if frame.kind == FrameKind.jpeg { self.picture(frame.body, from: wire) }
+            else if frame.kind == FrameKind.parcel { self.piece(frame.body, from: wire) }
+            else if frame.kind == FrameKind.jpeg { self.jpegSeq += 1; self.picture(frame.body, from: wire) }
         }
         wire.onClose = { [weak self, weak wire] in
             guard let self, let wire, self.wire === wire else { return }
@@ -771,7 +872,7 @@ struct Snapshot {
         guard let msg = MacMsg.parse(bytes) else { desk.receive(Data(bytes)); return }
         if snap.can.contains(.point) {
             switch msg {
-            case let .look(display,w,h,_):
+            case let .look(display,w,h,_,_):
                 struct Meta: Decodable { let epoch: Int; var local: Bool? }
                 guard !sleeping, snap.display == display, let meta = try? JSONDecoder().decode(Meta.self,from:Data(bytes)),
                       meta.epoch > 0, meta.epoch >= pointer.epoch else { return }
@@ -797,7 +898,7 @@ struct Snapshot {
             let d = list.first { $0.id == display } ?? list.first
             let old = snap.displays.first { $0.id == snap.display }
             if display != snap.display || d?.w != old?.w || d?.h != old?.h {
-                resetCapture()
+                resetCapture(changing: true)
                 if !sleeping { armRelay(); refit(anew: true) }
             }
             set { $0.displays = list; $0.display = display; if let d { $0.screen = CGSize(width: d.w, height: d.h) } }
@@ -813,19 +914,42 @@ struct Snapshot {
                 return scheduleRetry()
             }
             finish(Phase(rawValue: why.rawValue) ?? .closed)
-        case let .offer(sdp): if !sleeping, !snap.frozen { offered(sdp) }
+        // 换屏时旧图还垫着，新屏仍要协商直连。等到真正显示才解除冻结。
+        case let .offer(sdp): if !sleeping, !snap.frozen || changingDisplay { offered(sdp) }
         case let .ice(c): peer?.add(c)
-        case let .look(display, w, h, link):
+        case let .applied(epoch, id):
+            if epoch == inputEpoch, id <= nextInput { pendingInputs.removeAll { $0.0 <= id } }
+        case let .look(display, w, h, link, order):
             guard !sleeping, snap.display == display else { return }
+            if let order, order != inputEpoch {
+                guard order > inputEpoch else { return }
+                endInputs()
+                inputEpoch = order
+            }
             if link == .direct {
-                guard !snap.frozen, signalled else { return }
+                // 说过「看见画面了」才算数。中转的头一张还没到、直连先好了，也照样切回来
+                guard signalled else { return }
+                parcel = nil
+                shaky = false; echo = clock.now
                 relayTimer?.cancel(); relayAsked = false; jpegSeq = 0
+                changingDisplay = false
+                if snap.frozen { set { $0.frozen = false } }
             } else {
-                if snap.link == .direct { return directLost(alreadyRelaying: true) }
+                if snap.link == .direct {
+                    sentDirect = 0
+                    flushInputs()
+                    guard shaky, peer != nil else { return directLost(alreadyRelaying: true) }
+                    // 先用中转顶着，那条直连不拆：好了等见到真画面再切回来
+                    set { $0.frozen = true }
+                    hooks.swap()
+                    if let directTrack { hooks.track(directTrack) }
+                }
                 relayTimer?.cancel(); relayAsked = true
                 pictured = false; lastPicture = clock.now
             }
             set { $0.display = display; $0.screen = CGSize(width: w, height: h); $0.link = link }
+            trace(link == .direct ? "direct" : "relay")
+        case let .route(route): set { $0.route = route }
         case let .perms(screen, input): set { $0.screenAllowed = screen; $0.inputAllowed = input }
         case let .asks(list):
             // 回答发出后可能还有旧列表在路上，等电脑把那一版移走再放行
@@ -882,6 +1006,7 @@ struct Snapshot {
         pointer.begin()
         ice = ok.ice
         relayAsked = false; jpegSeq = 0; tuned = false
+        changingDisplay = false
         let active = ok.displays.first { $0.id == ok.display } ?? ok.displays.first
         set {
             $0.can = capabilities; $0.lang = ok.lang; $0.away = nil
@@ -892,10 +1017,13 @@ struct Snapshot {
             $0.asks = []
             if let water { $0.water = water }
             $0.usingDevice = self.target?.device != nil
-            $0.mac = ok.mac; $0.displays = ok.displays; $0.display = ok.display; $0.link = nil
+            $0.mac = ok.mac; $0.displays = ok.displays; $0.display = ok.display; $0.link = nil; $0.route = nil
             if let active { $0.screen = CGSize(width: active.w, height: active.h) }
         }
+        endInputs()
+        send(.able)
         if sleeping {
+            endInputs()
             send(.rest(tell: tell))
             rung = 0
             desk.arm(capabilities)
@@ -923,10 +1051,30 @@ struct Snapshot {
         hooks.ready()
     }
 
+    /** 收一小块，马上说收到哪儿了。来了新的编号，没收完的那张就不要了。 */
+    private func piece(_ body: [UInt8], from wire: Wire) {
+        guard snap.link == .relay, body.count > 12 else { return }
+        func number(_ i: Int) -> Int { body[i..<i + 4].reduce(0) { $0 << 8 | Int($1) } }
+        let n = number(0), at = number(4), size = number(8)
+        if at == 0 {
+            parcel = (1...SocketWire.messageLimit).contains(size) ? (n, size, []) : nil
+            parcel?.data.reserveCapacity(size)
+        }
+        guard let p = parcel, p.n == n, p.size == size, p.data.count == at, at + body.count - 12 <= size else { return }
+        parcel?.data.append(contentsOf: body[12...])
+        let got = at + body.count - 12
+        send(.got(n, at: got))
+        // 图在一块块地来，就不算停了
+        lastPicture = clock.now
+        guard got == size, let whole = parcel?.data else { return }
+        parcel = nil
+        jpegSeq = n
+        picture(whole, from: wire)
+    }
+
     private func picture(_ jpeg: [UInt8], from wire: Wire) {
         // 中转跨采集连续编号。只有当前屏幕的 look 之后，才允许接收无屏幕编号的 JPEG。
         // 已经发出的旧帧仍计入网关的累计序号，不能让下一屏的确认少一张。
-        jpegSeq += 1
         guard !sleeping, snap.phase == .live, snap.link == .relay else { return }
         lastPicture = clock.now; pictured = true
         let n = jpegSeq
@@ -938,12 +1086,14 @@ struct Snapshot {
 
     // MARK: 直连
 
-    private func resetCapture() {
+    private func resetCapture(keepInputs: Bool = false, changing: Bool = false) {
+        if changing { changingDisplay = true }
+        if !keepInputs { endInputs() }
         pointer.begin()
         pictured = false
         hooks.swap()
         closePeer()
-        set { $0.link = nil }
+        set { $0.link = nil; if changing { $0.frozen = true } }
     }
 
     private func directLost(alreadyRelaying: Bool = false) {
@@ -952,19 +1102,21 @@ struct Snapshot {
             set { $0.frozen = true; $0.link = alreadyRelaying ? .relay : nil }
             hooks.swap()
         }
+        flushInputs()
         closePeer()
         if alreadyRelaying { relayAsked = true } else { askRelay() }
     }
 
     private func offered(_ sdp: String) {
-        if snap.link != .relay { resetCapture() } else { closePeer() }
-        armRelay()
+        // 中转正顶着：电脑在背后重试直连，眼前的画面和操作都不动，等新的一路真出了画面再切
+        if snap.link == .relay { closePeer() } else { flushInputs(); resetCapture(keepInputs: true); armRelay() }
         guard let peer = makePeer(ice) else { return askRelay() }
         self.peer = peer
         let mine = { [weak self, weak peer] in peer != nil && self?.peer === peer }
+        peer.onPulse = { [weak self] value in if mine() { self?.hear(value) } }
         peer.onAnswer = { [weak self] s in if mine() { self?.send(.answerSdp(s)) } }
         peer.onIce = { [weak self] c in if mine() { self?.send(.ice(c)) } }
-        peer.onTrack = { [weak self] t in if mine() { self?.hooks.track(t) } }
+        peer.onTrack = { [weak self] t in if mine() { self?.directTrack = t; self?.hooks.track(t) } }
         peer.onFrame = { [weak self] in
             guard mine(), let self else { return }
             self.frameReady = true
@@ -977,11 +1129,23 @@ struct Snapshot {
         peer.onHealth = { [weak self] health in
             guard mine(), let self else { return }
             switch health {
-            case .failed, .shaky: self.directLost()
-            case .up: self.confirmFrame()
+            case .failed: self.directLost()
+            case .shaky: self.wobble()
+            case .up:
+                self.shaky = false
+                self.shakyTimer?.cancel(); self.shakyTimer = nil
+                self.confirmFrame()
             }
         }
         peer.start(offer: sdp)
+    }
+    private func wobble() {
+        guard !shaky else { return }
+        shaky = true
+        shakyTimer = clock.after(Self.shakyWait) { [weak self] in
+            guard let self, self.shaky else { return }
+            self.askRelay()
+        }
     }
     /** 真看见画面、能发操作了，才告诉电脑可以切过来。 */
     private func confirmFrame() {
@@ -999,6 +1163,7 @@ struct Snapshot {
     }
     private func askRelay() {
         guard snap.phase == .live, !sleeping, !relayAsked, watched else { return }
+        flushInputs()
         relayAsked = true
         lastPicture = clock.now; pictured = false
         relayTimer?.cancel()
@@ -1075,12 +1240,18 @@ struct Snapshot {
         return true
     }
     private func closePeer() {
-        frameReady = false; signalled = false
+        pulse?.cancel(); pulse = nil
+        if inputEpoch == 0 { pendingInputs.removeAll() }
+        sentDirect = 0
+        frameReady = false; signalled = false; shaky = false
+        shakyTimer?.cancel(); shakyTimer = nil
+        directTrack = nil
         let old = peer
         peer = nil
         old?.close()
     }
     private func closeWire() {
+        endInputs()
         routeAttempt += 1
         discovery.stop()
         desk.disconnect(); pointer.begin()
@@ -1092,8 +1263,8 @@ struct Snapshot {
         old?.close()
     }
     private func clearTimers() {
-        for t in [relayTimer, pingTimer, retryTimer, deadline, watchTimer, fitTimer] { t?.cancel() }
-        relayTimer = nil; pingTimer = nil; retryTimer = nil; deadline = nil; watchTimer = nil; fitTimer = nil
+        for t in [relayTimer, pingTimer, retryTimer, deadline, watchTimer, fitTimer, shakyTimer] { t?.cancel() }
+        relayTimer = nil; pingTimer = nil; retryTimer = nil; deadline = nil; watchTimer = nil; fitTimer = nil; shakyTimer = nil
     }
     private func set(_ change: (inout Snapshot) -> Void) {
         change(&snap)

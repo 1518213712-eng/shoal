@@ -117,7 +117,7 @@ export function codexArgs(o: Pick<RunOpts, "lean" | "tools" | "launch" | "userMc
 export function runCodex(o: RunOpts, plug: Plug, verified?: () => void): Run {
   const { on, cwd } = o, waiting = new Map<number, { ok(v: any): void; no(e: Error): void }>(), items = new Map<string, Json>(), open = new Set<string>(), streamed = new Set<string>();
   let id = 0, thread = "", turn = "", speaking = "", stopped = false, over = false, lastError = "", used = none(), base: Json | undefined, p!: Proc, finish!: (e: RunEnd) => void;
-  const queue: string[] = [];
+  const queue: { text: string; id?: string }[] = [];
   const done = new Promise<RunEnd>((r) => (finish = r));
   let checking = o.strictMcp === true, timeout: NodeJS.Timeout | undefined;
   const checks = checking ? new AbortController() : undefined;
@@ -150,7 +150,7 @@ export function runCodex(o: RunOpts, plug: Plug, verified?: () => void): Run {
     pause(); open.add(i.id);
     const s = stepOf(x.name, x.input, cwd); on.step(i.id, s.verb, s.what, s.file);
   };
-  const steer = (text: string, mine = false) => call("turn/steer", { threadId: thread, expectedTurnId: turn, input: [{ type: "text", text, text_elements: [] }] }).then(() => { if (!mine) on.heard(); }, () => undefined);
+  const steer = (text: string, id?: string, mine = false) => call("turn/steer", { threadId: thread, expectedTurnId: turn, input: [{ type: "text", text, text_elements: [] }] }).then(() => { if (!mine) on.heard(id); }, () => undefined);
   let compactSource = "";
   const notice = (m: string, q: Json) => {
     // 它自己的子 agent 有自己的 thread，说的话不混进来
@@ -163,7 +163,7 @@ export function runCodex(o: RunOpts, plug: Plug, verified?: () => void): Run {
       return;
     }
     if (m === "turn/started" || m === "item/started" && q.item?.type !== "contextCompaction") compactSource = "";
-    if (m === "turn/started") { turn = str(q.turn?.id) ?? turn; for (const x of queue.splice(0)) void steer(x); }
+    if (m === "turn/started") { turn = str(q.turn?.id) ?? turn; for (const x of queue.splice(0)) void steer(x.text, x.id); }
     else if (m === "item/agentMessage/delta") speak("text", q.itemId, q.delta);
     else if (m === "item/reasoning/summaryTextDelta" || m === "item/reasoning/textDelta") speak("think", q.itemId, q.delta);
     else if (m === "item/started" && isObj(q.item)) begin(q.item);
@@ -204,7 +204,7 @@ export function runCodex(o: RunOpts, plug: Plug, verified?: () => void): Run {
     if (over || stopped) ans = { ok: false };
     p.send({ id: m.id, result: a.reply(ans) });
     // 它的批准接口带不了话，补一句插进这一轮
-    if (!ans.ok && ans.say && turn) void steer(ans.say, true);
+    if (!ans.ok && ans.say && turn) void steer(ans.say, undefined, true);
   };
   // 关闭插件不会自动停用本机技能，建立会话前还要检查实际清单。
   const args = codexArgs(o, plug);
@@ -213,6 +213,7 @@ export function runCodex(o: RunOpts, plug: Plug, verified?: () => void): Run {
   const boot = (disabled:string) => {
     const epoch = ++generation;
     p = start(o.launch.bin, ["app-server", ...args, ...(disabled ? ["-c",disabled] : [])], {
+      activity: o.on.activity,
     // 这一轮的口令走环境变量，不写在参数里：参数这台电脑上谁都看得到。地址不是秘密，写死，免得配置文件里同名的把它改到别处
     cwd, profile: o.launch.profile, env: { ...o.launch.env, ...(o.tools.length ? plug.env : {}) },
     line: (m) => {
@@ -227,7 +228,7 @@ export function runCodex(o: RunOpts, plug: Plug, verified?: () => void): Run {
           return end(mcpRejected());
       }
       if (m.id !== undefined && !m.method) { const w = waiting.get(Number(m.id)); waiting.delete(Number(m.id)); if (m.error) w?.no(new Error(m.error.message ?? "error")); else w?.ok(m.result); }
-      else if (m.id !== undefined) void asked(m);
+      else if (m.id !== undefined) void asked(m).catch(() => fail(t("本轮未完成")));
       else try { notice(m.method, isObj(m.params) ? m.params : {}); } catch { /* 一条通知处理出错不能拖垮这一轮 */ }
     },
     close: (code, err, signal) => {
@@ -309,11 +310,13 @@ export function runCodex(o: RunOpts, plug: Plug, verified?: () => void): Run {
     on.session(thread);
     if (over || stopped) return;
     const s = await call("turn/start", { threadId: thread, ...tier, input: [{ type: "text", text: o.prompt, text_elements: [] }], ...(o.effort ? { effort: o.effort } : {}) });
+    on.accepted?.();
     turn = str(s?.turn?.id) ?? turn;
+    if (turn) for (const x of queue.splice(0)) void steer(x.text, x.id);
   })().catch((e: Error) => fail(e.message));
   return {
     done,
-    say(text) { if (checking || over || stopped) return false; if (turn) void steer(text); else queue.push(text); return true; },
+    say(text, id) { if (checking || over || stopped) return false; if (turn) void steer(text, id); else queue.push({ text, id }); return true; },
     stop() { if (over || stopped) return; stopped = true; if (checking) return end({ ok: false }); if (turn) void call("turn/interrupt", { threadId: thread, turnId: turn }).catch(() => undefined); stopTimer = setTimeout(() => end({ ok: false }), turn ? 1500 : 0); },
   };
 }

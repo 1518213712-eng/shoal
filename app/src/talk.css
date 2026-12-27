@@ -68,6 +68,10 @@
 .rule-note { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--faint); margin: 4px 0; }
 .rule-note::before, .rule-note::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .rule-note span { white-space: nowrap; }
+.pauses { display: grid; gap: 14px; }
+.pauses b { overflow-wrap: anywhere; }
+.pauses time { white-space: nowrap; }
+.pauses .cut > div { justify-content: flex-start; flex-wrap: wrap; gap: 8px; }
 .cut-mid { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--faint); }
 .cut-mid .ic { width: 13px; height: 13px; flex: none; }
 .ext-note { margin-top: 8px !important; }

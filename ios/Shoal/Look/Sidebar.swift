@@ -305,6 +305,17 @@ struct Sidebar: View {
   }
 }
 
+/** 没在看画面时不猜传输方式。 */
+@MainActor func detour(_ m: AppModel) -> String? {
+  if m.live, m.snap.link == .direct { return T("画面和操作直接在两台设备之间传送。") }
+  guard m.live, m.snap.link == .relay, let route = m.snap.route, route.link == .relay else { return nil }
+  if route.near { return T("手机和电脑在同一个网络。在电脑的「连接」页打开「在这个 Wi‑Fi 里随时能连」，下次连接会更快。") }
+  switch route.why {
+  case .failed: return T("两边的网络不让直接连，先走中转，会一直自己再试。")
+  case .lost: return T("直连断开了，先走中转，正在自己接回来。")
+  default: return T("先走中转，正在试着直连。")
+  }
+}
 @MainActor func connection(_ m: AppModel) -> String {
   // 没在看画面时本来就没有画面那条线，连着就是连着
   guard m.live else { return m.hush?.text ?? T("已连接") }

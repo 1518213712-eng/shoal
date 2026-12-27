@@ -182,3 +182,273 @@ it("画面一直没变不催电脑重开；头一张等不来才催；断了 15 
     expect(run(old, "auto", 1, 0, 60).cut).toBe(12);
   } finally { vi.useRealTimers(); }
 });
+
+/** 连上了的客户端，WebSocket 换成记账的，直连换成假的。 */
+function joined() {
+  vi.stubGlobal("localStorage", storage()); vi.stubGlobal("sessionStorage", storage());
+  vi.stubGlobal("location", { hash: "", pathname: "/", search: "" });
+  vi.stubGlobal("document", { addEventListener: vi.fn(), hidden: false });
+  const page: Record<string, () => void> = {};
+  vi.stubGlobal("window", { addEventListener: (n: string, f: () => void) => { page[n] = f; }, setTimeout, clearTimeout, setInterval, clearInterval });
+  class Peer {
+    connectionState = "new"; iceConnectionState = "new"; localDescription = { type: "answer", sdp: "" };
+    ontrack?: (e: unknown) => void; ondatachannel?: (e: unknown) => void; onconnectionstatechange?: () => void;
+    lane = { onmessage: undefined as undefined | ((e: { data: string }) => void), label: "input", readyState: "open", sent: [] as string[], send(s: string) { this.sent.push(s); }, close() {} };
+    closed = false;
+    constructor() { peers.push(this); }
+    async setRemoteDescription() {} async createAnswer() { return {}; } async setLocalDescription() {} async addIceCandidate() {}
+    close() { this.closed = true; }
+    turn(s: string) { this.connectionState = this.iceConnectionState = s; this.onconnectionstatechange?.(); }
+    up() { this.ontrack?.({ receiver: {}, track: {}, streams: [{}] }); this.ondatachannel?.({ channel: this.lane }); this.turn("connected"); shown.at(-1)?.(); }
+  }
+  const peers: Peer[] = [], shown: (() => void)[] = [], sent: { t: string; [k: string]: unknown }[] = [], jpegs: Uint8Array[] = [];
+  let swaps = 0;
+  vi.stubGlobal("RTCPeerConnection", Peer); vi.stubGlobal("RTCSessionDescription", class {});
+  const client = new RemoteClient({ onState() {}, onSwap: () => swaps++, onStream: (_s, ready) => { if (ready) shown.push(ready); }, onJpeg: (j, ack, displayed) => { jpegs.push(j); displayed(); ack(); } });
+  Object.assign(client, { snap: { ...client.snapshot(), phase: "live" }, sendJson: (m: { t: string }) => sent.push(m) });
+  const recv = (m: unknown) => (client as unknown as { handleMacMsg(m: unknown): void }).handleMacMsg(m);
+  const look = (link: string) => recv({ t: "look", display: "1", w: 100, h: 100, link });
+  const offer = async () => { recv({ t: "rtc", sdp: { type: "offer", sdp: "v=0" } }); await Promise.resolve(); await Promise.resolve(); };
+  return { client, peers, shown, sent, jpegs, page, look, offer, recv, swaps: () => swaps, relays: () => sent.filter(m => m.t === "relay").length };
+}
+
+it("外屏拔掉后等新图画出来，旧图和解码确认都不能放行输入", () => {
+  const p = joined(), ws = {} as WebSocket, shown: (() => void)[] = [];
+  const display = (id: string) => ({ id, name: id, w: 100, h: 100 });
+  const look = (id: string, epoch: number) => p.recv({ t:"look", display:id, w:100, h:100, epoch, order:epoch, link:"relay" });
+  const c = p.client as unknown as { picture(ws: WebSocket, n: number, data: Uint8Array): void; cb: { onJpeg: (bytes: Uint8Array, ack: () => void, displayed: () => void) => void } };
+  c.cb.onJpeg = (_: Uint8Array, ack: () => void, ready: () => void) => { shown.push(ready); ack(); };
+  Object.assign(p.client, { ws, point:true, snap:{ ...p.client.snapshot(), display:"1", displays:[display("1"),display("2")], can:["keys","point"] } });
+  look("1", 1);
+  Object.assign(p.client, { jpegSeq: 1 });
+  c.picture(ws, 1, new Uint8Array());
+  p.recv({ t:"displays", list:[display("2")], display:"2" });
+  expect(p.client.snapshot()).toMatchObject({ link:null, changingDisplay:true });
+  look("2", 2);
+  expect(p.client.snapshot().changingDisplay).toBe(true);
+  const seq = p.client as unknown as { jpegSeq: number };
+  c.picture(ws, ++seq.jpegSeq, new Uint8Array());
+  expect(p.sent.at(-1)).toEqual({t:"ack", n:2});
+  shown[0]?.();
+  for (const input of [{k:"click",b:"left"}, {k:"down",b:"left"}, {k:"move",dx:.1,dy:0}, {k:"text",s:"x"}, {k:"key",key:"Tab"}, {k:"raw",code:"ShiftLeft",down:true}] as const) p.client.sendInput(input);
+  expect(p.sent.filter(m => m.t === "input")).toHaveLength(0);
+  expect(p.swaps()).toBe(1);
+  shown[1]!();
+  expect(p.client.snapshot().changingDisplay).toBe(false);
+  p.client.sendInput({k:"text",s:"x"});
+  expect(p.sent.at(-1)).toMatchObject({t:"input",epoch:2,id:1});
+});
+
+it("直连抖一下不换路；抖久了中转顶着，那条不拆，好了见到画面再切回来", async () => {
+  vi.useFakeTimers();
+  try {
+    const p = joined();
+    await p.offer(); p.peers[0]!.up(); p.look("direct");
+    p.peers[0]!.turn("disconnected");
+    const before = p.peers[0]!.lane.sent.length;
+    p.client.sendInput({ k: "click", b: "left" });
+    expect(p.peers[0]!.lane.sent.length).toBe(before);
+    expect(p.sent.at(-1)!.t).toBe("input");
+    vi.advanceTimersByTime(200);
+    p.peers[0]!.turn("connected");
+    vi.advanceTimersByTime(1000);
+    expect([p.relays(), p.client.snapshot().link]).toEqual([0, "direct"]);
+    p.peers[0]!.turn("disconnected");
+    vi.advanceTimersByTime(400);
+    expect(p.relays()).toBe(1);
+    p.look("relay");
+    expect(p.peers[0]!.closed).toBe(false);
+    p.peers[0]!.turn("connected");
+    p.shown.at(-1)!();
+    expect(p.peers[0]!.lane.sent.at(-1)).toBe("shoal:frame-ready");
+    p.look("direct");
+    expect([p.client.snapshot().link, p.peers.length]).toEqual(["direct", 1]);
+  } finally { vi.useRealTimers(); }
+});
+
+it("直连断死：走着中转时电脑重新发起，眼前的画面不停，新的一路出了画面再切", async () => {
+  vi.useFakeTimers();
+  try {
+    const p = joined();
+    await p.offer(); p.peers[0]!.up(); p.look("direct");
+    p.peers[0]!.turn("failed");
+    expect(p.relays()).toBe(1);
+    p.look("relay");
+    const swaps = p.swaps();
+    await p.offer();
+    expect([p.peers.length, p.peers[0]!.closed, p.swaps(), p.client.snapshot().link]).toEqual([2, true, swaps, "relay"]);
+    vi.advanceTimersByTime(5000);
+    expect(p.relays()).toBe(1);
+    p.client.sendInput({ k: "click", b: "left" });
+    expect(p.sent.at(-1)!.t).toBe("input");
+    p.peers[1]!.up();
+    expect(p.peers[1]!.lane.sent).toContain("shoal:frame-ready");
+    p.look("direct");
+    expect(p.client.snapshot().link).toBe("direct");
+  } finally { vi.useRealTimers(); }
+});
+
+it("小块拼得回整张，新的一张来了旧的不要；换了网络催一声", () => {
+  const p = joined();
+  const piece = (n: number, at: number, size: number, ...b: number[]) => {
+    const u = new Uint8Array(12 + b.length), v = new DataView(u.buffer);
+    v.setUint32(0, n); v.setUint32(4, at); v.setUint32(8, size); u.set(b, 12);
+    (p.client as unknown as { piece(ws: unknown, b: Uint8Array): void }).piece((p.client as unknown as { ws: unknown }).ws, u);
+  };
+  p.look("relay");
+  piece(1, 0, 4, 1, 2);
+  expect(p.sent.at(-1)).toEqual({ t: "got", n: 1, at: 2 });
+  piece(2, 0, 3, 7, 8); piece(1, 2, 4, 3, 4);
+  expect(p.jpegs).toEqual([]);
+  piece(2, 2, 3, 9);
+  expect(p.jpegs).toEqual([new Uint8Array([7, 8, 9])]);
+  expect(p.sent.at(-1)).toEqual({ t: "ack", n: 2 });
+  p.page.online!();
+  expect(p.sent.at(-1)).toEqual({ t: "retry" });
+});
+
+it("不等 ICE：静止、抖一秒不误切，没回音 1.5 秒内改走中转，未确认的输入只补一次", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "performance"] });
+  try {
+    const p = joined();
+    await p.offer();
+    const pc = p.peers[0]!;
+    pc.up(); p.look("direct");
+    const hear = (data: string) => pc.lane.onmessage?.({ data });
+    hear("shoal:pulse");
+    for (let i = 0; i < 4; i++) {
+      vi.advanceTimersByTime(1000);
+      expect(p.relays()).toBe(0);
+      hear(pc.lane.sent.at(-1)!);
+    }
+    p.client.sendInput({ k: "click", b: "left" });
+    hear("shoal:ack:1");
+    p.client.sendInput({ k: "text", s: "a" });
+    vi.advanceTimersByTime(1500);
+    expect(p.relays()).toBe(1);
+    expect(pc.closed).toBe(false);
+    p.look("relay");
+    vi.advanceTimersByTime(1500);
+    expect(p.sent.filter(m => m.t === "input").map(m => m.id)).toEqual([2]);
+  } finally { vi.useRealTimers(); }
+});
+
+it("短断时中转按下，恢复直连松开，共用一串编号", async () => {
+  vi.useFakeTimers();
+  try {
+    const p = joined();
+    await p.offer();
+    const pc = p.peers[0]!;
+    pc.up();
+    p.recv({ t:"look", display:"1", w:100, h:100, link:"direct", order:7 });
+    pc.lane.onmessage?.({data:"shoal:pulse"});
+    pc.turn("disconnected");
+    p.client.sendInput({k:"text",s:"a"});
+    pc.turn("connected");
+    p.client.sendInput({k:"text",s:"b"});
+    expect(p.sent.at(-1)).toMatchObject({t:"input",id:1,epoch:7});
+    expect(JSON.parse(pc.lane.sent.at(-1)!)).toMatchObject({id:2,epoch:7});
+    p.recv({t:"applied",id:2,epoch:7});
+    vi.advanceTimersByTime(1800);
+    expect(p.sent.filter(m=>m.t==="input")).toHaveLength(1);
+  } finally { vi.useRealTimers(); }
+});
+
+it("切屏结束旧轮次，关掉直连也不补送文字", async () => {
+  vi.useFakeTimers();
+  try {
+    const p = joined();
+    await p.offer();
+    const pc = p.peers[0]!;
+    pc.up(); p.look("direct");
+    pc.lane.onmessage?.({data:"shoal:pulse"});
+    p.client.sendInput({k:"text",s:"a"});
+    p.client.selectDisplay("2");
+    pc.turn("failed");
+    vi.advanceTimersByTime(3000);
+    expect(p.sent.filter(m=>m.t==="input")).toEqual([]);
+  } finally { vi.useRealTimers(); }
+});
+
+it("直连恢复即丢弃半张中转图，晚到整图也不改路", () => {
+  const p = joined();
+  const client = p.client as unknown as { piece(ws: unknown,b: Uint8Array):void; ws: unknown };
+  const part = (at:number,size:number) => client.piece(client.ws,new Uint8Array([0,0,0,1,0,0,0,at,0,0,0,size,9]));
+  p.look("relay"); part(0,2); p.look("direct"); part(1,2); part(0,1);
+  expect(p.client.snapshot().link).toBe("direct");
+  p.look("relay"); part(1,2);
+  expect(p.jpegs).toEqual([]);
+});
+
+it("1000 组随机延迟、断路和换屏，交给助手的操作恰好是本轮有序前缀", async () => {
+  const { Remote } = await import("../../hub/src/remote/remote");
+  vi.useFakeTimers();
+  let seed = 1227;
+  const random = (n:number) => (seed = (Math.imul(seed,1664525) + 1013904223) >>> 0) % n;
+  try {
+    const p = joined();
+    type Action = Extract<import("../../product/phone").FromPhone,{t:"input"}>;
+    let epoch = 0, direct = true, mouse = false, expected:string[] = [], actual:string[] = [];
+    const r = Object.assign(Object.create(Remote.prototype), {
+      conn:{send:(msg:unknown)=>setTimeout(()=>p.recv(msg), random(501))}, s:{phone:{link:"direct"}},
+      pressed:new Set(), keysEnabled:true, eyes:true, helper:{}, now:Date.now,
+      delivered:new WeakMap(), times:[], touch:()=>{},
+      write:(e:{k:string})=>{
+        if (e.k==="release") { mouse=false; return; }
+        if (e.k==="down" || e.k==="up") mouse=e.k==="down";
+        actual.push(JSON.stringify(e));
+      }
+    });
+    // 两条可靠通道各自有序。断掉的直连会丢掉整段在途数据，信令重连则重开一轮。
+    let generation=0, free=[0,0];
+    function post(path:number, m:Action) {
+      if (m.t!=="input") return;
+      const at=free[path]=Math.max(free[path], Date.now()+random(501)), sent=generation;
+      setTimeout(()=>{
+        if (path===0 && sent!==generation) return;
+        r.action(m.e,m.id,m.epoch);
+      }, at-Date.now());
+    }
+    Object.assign(p.client,{
+
+      sendJson:(m:Action)=>post(1,m),armRelayFallback:()=>{},
+      snap:{...p.client.snapshot(),phase:"live",can:["keys"]}
+    });
+    function look() {
+      p.recv({t:"look",display:String(epoch),w:100,h:100,link:direct?"direct":"relay",order:epoch});
+    }
+    function change() {
+      p.client.selectDisplay(String(++epoch));
+      r.release(); r.epoch=epoch; r.times=[];
+      generation++; free[0]=0;
+      expected=[]; actual=[];
+      Object.assign(p.client, { dc:{readyState:"open",send:(s:string)=>post(0,JSON.parse(s)),close(){}}, frameReady:true });
+      look();
+      if (!direct) (p.client as unknown as { picture(ws: null,n: number,bytes: Uint8Array): void }).picture(null,1,new Uint8Array());
+    }
+    for (let i=0;i<1000;i++) {
+      change();
+      for (const e of [
+        {k:"raw",code:"ShiftLeft",down:true},{k:"down",b:"left"},{k:"text",s:String(epoch)},
+        {k:"key",key:"Enter"},{k:"click",b:"left"},{k:"scroll",dx:1,dy:2},
+        {k:"up",b:"left"},{k:"raw",code:"ShiftLeft",down:false}
+      ] as const) {
+        if (!random(4)) { direct=!direct; look(); }
+        if (direct && !random(5)) { generation++; free[0]=0; direct=false; look(); }
+        expected.push(JSON.stringify(e));
+        p.client.sendInput(e);
+        vi.advanceTimersByTime(random(130));
+      }
+      if (random(2)) {
+        expect(actual).toEqual(expected.slice(0,actual.length));
+        change();
+        const e={k:"text" as const,s:String(epoch)};
+        expected.push(JSON.stringify(e)); p.client.sendInput(e);
+      }
+      vi.advanceTimersByTime(1300);
+      expect(actual).toEqual(expected);
+      expect(r.pressed.size).toBe(0);
+      expect(mouse).toBe(false);
+    }
+  } finally { vi.useRealTimers(); }
+}, 60000);

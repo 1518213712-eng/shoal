@@ -1,6 +1,6 @@
 # 账号和接入：分工说明
 
-谁能来干活（订阅、API、自建 agent）、登录了没有、还剩多少额度、起它的命令行要带什么。类型在 `shared/contract.ts`（不要改，有问题写进汇报）。
+谁能来干活（订阅、API、自建 agent）、登录了没有、还剩多少额度、起它的命令行要带什么。基础类型在 `shared/contract.ts`，桌面端可选字段在 `product/contract.ts`。
 
 ## 文件和接口
 
@@ -27,12 +27,13 @@ export class Accounts {
   members(): Member[];            // 同步，给缓存的；自建 agent 也在里面
   vendors(): Vendor[];
   town(): { id: string; name: string }[];
-  /** 重新问一遍各家：在不在、登录没有、有哪些模型、还剩多少。会合并同时到来的请求。 */
-  check(force?: boolean): Promise<void>;
+  /** 自动只查到期成员。手动检查可指定一家，正在查时合并到下一轮。 */
+  check(force?: boolean, id?: string): Promise<void>;
+  fresh(ids: string[], force?: boolean): Promise<void>;
   /** 用官方命令登录，浏览器由它自己弹。登录完自动 check。 */
   login(id: string): Promise<void>;
   addApi(a: Calls["api.add"][0]): Promise<{ id: string }>;   // 先用免费的列模型接口验一下密钥，不对就报错，不存
-  setApi(a: Calls["api.set"][0]): void;
+  setApi(a: Calls["api.set"][0]): void | Promise<void>;
   dropApi(id: string): void;
   setups(): Setup[];
   setup(a: Calls["tool.setup"][0]): Promise<void>;
@@ -54,7 +55,7 @@ export class Accounts {
 
 ## 成员
 
-- 订阅的 id 固定：`claude codex gemini grok opencode kimi qwen minimax workbuddy`，`base` 与 id 相同（只有 `gemini` 这一家例外：它是 Google 的 Antigravity，对外叫 Antigravity、`base` 是 `antigravity`，用户 2026-12-18 纠正的；「Gemini」只是 API 厂商的名字），`harness` 与 id 相同（gemini 用 `agy`，workbuddy 用 `codebuddy`，minimax 用 `mcode`）。没装的也列出来，`state: "missing"`。
+- 订阅的 id 固定：`claude codex gemini grok opencode kimi qwen minimax workbuddy zcode`，`base` 与 id 相同（只有 `gemini` 这一家例外：它是 Google 的 Antigravity，对外叫 Antigravity、`base` 是 `antigravity`，用户 2026-12-18 纠正的；「Gemini」只是 API 厂商的名字），`harness` 与 id 相同（gemini 用 `agy`，workbuddy 用 `codebuddy`，minimax 用 `mcode`）。没装的也列出来，`state: "missing"`。
 - API 的 id 是 `api-<8 位随机>`，`base` 按厂商（或接口地址的域名）对到：`claude codex gemini grok opencode kimi qwen minimax workbuddy zhipu doubao deepseek openrouter`，认不出用 `openrouter`。`harness` 默认：按协议从左到右选第一个已安装的命令行。Anthropic 可选 claude、opencode，OpenAI 可选 opencode、codex、qwen、claude，Gemini 预设末尾另加 gemini。自定义地址在填写前显示全集，提交后按实际协议校验。添加和切换都要检查本机安装情况，选定后写入 channels.json。卸载后不会悄悄切换，成员和启动错误会列出可选项。
 - 自建 agent 的 id 是 `ag-<8 位随机>`，`base` 跟着它用的那个成员，`launch` 时按 `agent.of` 起。
 - 模型：能从官方拿到就用官方的（`codex app-server` 的 `model/list`，`agy models`，`grok models`，`opencode models`，ACP `session/new` 回的列表），名字给人看的（「GPT-6.3 Astra」「Opus 5.5」），`efforts` 有就填。agy 把推理强度写在模型 id 后缀里（`gemini-4-neon-high`），合并成一个模型加 `efforts`，`launch` 时再拼回去——拼的函数导出来：`modelArg(member, model, effort)`。Claude 没有列模型的命令，写死：`claude-fable-5-2`、`claude-opus-5-5`、`claude-sonnet-5-5`、`claude-haiku-5-5`，efforts 五档（haiku 不填）。
@@ -74,14 +75,22 @@ export class Accounts {
   - MiniMax：`~/.minimax/auth/prod/cn/mcode-public/auth.json` 的 `records[*].accessToken` → `GET https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains`（`en` 目录对应 `api.minimax.io`）。回话里 `current_interval_remaining_percent`、`current_weekly_remaining_percent` 是剩余百分比，`end_time`、`weekly_end_time` 是重置时刻；`remains_time` 是「还剩多少毫秒」不是时刻。
   - WorkBuddy：`~/Library/Application Support/CodeBuddyExtension/Data/Public/auth/Tencent-Cloud.coding-copilot.info` 的 `auth.accessToken` 和 `account.uid` → `POST https://www.codebuddy.cn/billing/meter/get-user-resource-summary`（各包本期积分的剩余和总量、套餐名）和 `…/get-user-resource`（`CycleEndTime`，北京时间，当重置时间）。
 - 千问：没找到接口，它的登录在本机也过期了，仍然走「登录官网读额度」。
-- **额度要新**（用户要的「实时」）：界面窗口看得见时每分钟带 `soft` 调一次 `member.check`（离上次不到 45 秒不重复问），窗口回到前面、打开设置页时各一次；每回合做完，总控和这回合派过活的成员马上各读一次（`fresh`，同一成员 20 秒内不重复）。窗口不在前面时后台自己仍是三分钟一轮，免得白白起进程。
 - API：DeepSeek、OpenRouter、硅基流动、Moonshot 有官方余额接口。智谱用密钥问得到余额（`bigmodel.cn/api/biz/account/query-customer-account-report`，官方没写进文档，开源工具在用）和 Coding Plan 额度（`/api/monitor/usage/quota/limit`）。Kimi、MiniMax 的编程套餐密钥问得到套餐窗口。Anthropic、OpenAI、Gemini 的普通密钥查不到余额（官方只给管理员密钥查花费），走「登录官网读额度」。xAI、百炼、豆包、MiniMax 按量的余额，官方只给管理密钥或 AK/SK 的接口，也走「登录官网读额度」（读页面上的余额字样），同时带 `quota.page` 让界面给「在官网查看」。
 - 自己填地址的 API：试读余额，按顺序试 one-api / new-api 通用的 `/dashboard/billing/subscription` + `/dashboard/billing/usage`，再试 DeepSeek、OpenRouter、硅基流动、Moonshot 那四种写法，都只发给渠道自己的地址；记住哪一条通，下次只问那一条。都不通就标 `quota.none`，界面写「不提供余额」，之后半小时才再试一轮。
 - 每个成员带 `quota`（`shared/contract.ts`）：数是从哪条路来的（`cli`、`api`、`web`）、什么时候读的、是不是还差一步登录官网（`need`）、读不了数时官网的余额页（`page`）。
-- 缓存 3 分钟；`check(true)` 马上问。每家单独超时（20 秒），一家卡住不耽误别家。失败保留上一次的数，不编。重置时间过了的窗口按 100 算并标 `guess`。
+### 检查、缓存和重试
+
+- 桌面端发 `member.check { id? }` 立即收到应答。省略 id 查全部，指定自建成员时查它用的账号。后台按成员独立排队，同一家正在查时再点，合并成后续一轮。界面从成员推送取 `refreshing`、`queued`、`refreshError { at, why }`，读数时间仍是 `quota.at`。一次失败不改旧读数时间。
+- 启动、手动检查和每小时查一次模型、登录、版本。窗口在前台不再每分钟发请求，回到窗口和打开设置时发 `soft`。后台有连接每分钟、无连接每五分钟检查谁到期。空闲成员每 15 分钟只查额度。完工走 `fresh`，同一账号 20 秒去重。等待恢复到点的 `fresh(ids, true)` 绕过去重和退避，失败会通知等待方，不能把缓存或估值当成恢复依据。
+- 同一后台最多同时启动 3 条探测命令，版本检测也占位置。拿到位置再计时，状态和额度每条 60 秒，版本每条 30 秒。排队时取消立即退队。停止或超时经 `killTree` 清理本次子进程树。正常等管道关闭后交还位置，命令退出后仍有后台进程占着管道时最多再等 2 秒，取消后最多等 5 秒。
+- 自动扫描、完工去重、完整检查及接口和官网退避都按间隔判断。时钟回拨到上次检查之前，下次唤醒就可以再查。时钟跳过周期也只补查一轮。手动和到点核验按本轮是否写入了新读数判断恢复。
+- 超时、启动失败、网络异常或返回值无法识别，保留已知状态，按 1、2、4、8、16、30 分钟退避，之后最多每 30 分钟一次。连续 3 次无法确认可用性才标 off，给瞬时高负载留两次重试机会。单独余额接口或网页失败不暂停派活。明确未登录才标 login，明确拒绝 API 密钥会标 off。手动检查清除对应的临时登录过期标记，确认可用后也清除。手动或到点重查得到新的实测窗口且通用和专属窗口都至少剩 5% 才提前清除耗尽标记。
+- `cli-quota.json` 按固定订阅 id 保存实际读到的窗口名、剩余百分比、恢复时间、来源和读取时间。Claude 的模型专属窗口只认固定系列名。读写双向白名单，临时文件 0600 后原子替换。没有账号、套餐名、令牌、原文、金额或可用状态。重启直接显示并重新检查，过恢复时间的窗口按 100% 标 `guess`，不回写估值。
+- 进程数按空闲且正常响应、无手动刷新和完工重查计算。以 Antigravity 为例，旧版按 68 秒的中位间隔折算每小时约 106 次（models 和 usage 各一次），新版模拟一小时实测 6 次（4 次 usage、1 次 models、1 次版本）。若十家都装好，按 Claude 每轮 3 条、Codex 1 条、Antigravity、Grok 2.x、OpenCode 各 2 条、四家 ACP 各 1 条、ZCode 读取本地配置，原来约 741 次/小时。新版首小时完整检查 14 条加 10 条版本，再加三轮各 5 条额度，共 39 次。Claude 握手命中缓存后少一次。若 Kimi 的短期令牌每 15 分钟到期且没有干活时的自动续期，每小时另外最多补三次命令行握手。只计厂商命令行，不计系统辅助工具和官网窗口，实际取决于安装和登录情况。
 
 ## API 接入和中转
 
+- 管理密钥、API 密钥或接口地址变更并保存后，立即清除这个渠道的读数、读取时间、失败次数、退避和余额接口探测记录。在途请求用渠道对象区分版本，旧对象的回话不写回。缓存和日志不存密钥或其哈希。同一版本遇到暂时性失败才保留旧读数。ZCode 借用智谱渠道的额度随该渠道一起失效，不写入订阅缓存。
 - 密钥存 `<dir>/channels.json`，0600，原子写入。密钥不进日志、不进任何返回值、不进报错（报错里出现就抹掉）。
 - 中转见 `hub/src/accounts/relay.ts`：命令行只拿到一次性口令；只发给这条渠道自己的地址；不跟随重定向；活完作废；请求数上限 300。配置目录用 `<dir>/harness/<哪家>/`。
 - 接口地址同时接受 HTTP 和 HTTPS。保存时会去掉末尾斜杠，根地址统一补成 `/v1`，已有版本路径保持不变。地址不能带用户名密码、查询串或锚点，也不能指向云元数据这类地址；本机（localhost）和局域网里的中转可以填。
@@ -91,7 +100,7 @@ export class Accounts {
 
 ## 安装和登录
 
-- 每个订阅分别报告 cli 和 app 的 has、version。命令行用 findBin，桌面应用只看系统和个人的应用程序目录，测试主目录只看自己的目录。版本从空目录运行 --version（5 秒）或用 plutil 读应用包。日常检查复用版本，重新检查和安装更新后重读。
+- 每个订阅分别报告 cli 和 app 的 has、version。命令行用 findBin，桌面应用只看系统和个人的应用程序目录，测试主目录只看自己的目录。版本从空目录运行 --version（刷新时 30 秒）或用 plutil 读应用包。额度单查复用版本，每小时、重新检查和安装更新后重读。
 - tool.setup 只接受清单中的成员、形态和步骤。服务器立即返回，队列串行执行，每家每种形态只展示当前或最近一条，完成后保留十分钟。tool.stop 按成员停止，结束后重新检查。登录网址和设备码仅在进行中发送。
 - 命令行安装和更新运行 setup/catalog.ts 中固定的官方脚本，十五分钟超时。更新时对比版本。正在用的那份命令行如果是桌面应用自带的（路径在某个 `.app/Contents/` 或 Claude 桌面端的 `claude-code` 目录里，`Tool.bundled`），不跑更新脚本，界面写「随桌面应用更新」——原来会另装一份到 `~/.local/bin`。更新跑完后记下「这一版确认过是最新」（`Tool.latest`，一天内有效），界面写「已是最新」、不再给按钮；没查过时按钮叫「检查更新」。OpenCode 随应用安装，更新由桌面应用负责。Grok 桌面端和 Intel 版 Codex 没有查证过的直链：点「安装」直接打开那一家的官方下载页（`catalog` 里的 `page`，没有就用 `subscriptions.ts` 的 `subs`），装完点「重新检查」。安装包要先同意许可、挂不上的也走这条。
 - Cursor 不单列（2026-12-18 定）：官方 2026-11-30 公告「Cursor is now Grok Build」——桌面应用就是原来的 Cursor（新版包名 Grok Build.app，旧版仍叫 Cursor.app，下载页 cursor.com/download），命令行统一成 `grok`（旧的 `agent` / `cursor-agent` 还能装，官方给的路是 `cursor-agent update --channel grok` 升过去）。所以算在 Grok 这一家：命令行认 `grok`，桌面应用两个包名都认。前一天加过的 Cursor 单独一行已经拿掉。本机另有一个「Grok Bot.app」，那是另一个产品（云端的主动助手），不是 Grok Build 的桌面端，不认。
@@ -113,7 +122,7 @@ export class Accounts {
 | Anthropic | 控制台网页登录 | `platform.claude.com` 登录后 `/api/organizations` → 有 `api` 能力的组织 → `/api/organizations/<uuid>/prepaid/credits`，`amount` 是美分 |
 | OpenAI | 控制台网页登录 | 2026-11-23 账单页改版后旧接口失效，读 `settings/organization/billing/credit-grants` 页面上的「API credit balance US$…」 |
 | Gemini | 谷歌账号网页登录 | 读 `aistudio.google.com/billing` 页面文字 |
-| Stitch | 谷歌账号网页登录 | 读 `stitch.google.com/settings`，数在跨域 iframe（`app-companion-430619.appspot.com`）里，是 0–100 的剩余百分比。**还没做** |
+| Stitch | 谷歌账号网页登录 | 读 `stitch.google.com/settings`，从指定跨域 iframe（`app-companion-430619.appspot.com`）读取每日已用及上限，换算剩余百分比。 |
 | 阿里百炼、火山豆包 | 网页登录 | 没有公开接口，读页面上的余额字样（没在真站点验证过） |
 
 ## 把订阅移出去
@@ -141,7 +150,10 @@ Google Stitch 是出图 / 出界面设计的工具，接口是一个 MCP 服务�
 
 - 外壳替每个站点开一个单独的窗口、单独一份登录状态（只存在本机，和主窗口、和别的站点都不相通）。用户自己登录；群游不填账号、不看密码。
 - 登录后外壳读页面自己的接口（在页面里同源请求，或者截取页面自己发的那一条请求的响应），只把数字（窗口百分比、金额、套餐名）经进程间消息交给后台。页面返回的别的内容不留、不进日志。
-- 后台校验后存 `<dir>/web-quota.json`，并到对应成员上；24 小时没更新算过期。后台每十分钟让外壳把登录过的站点悄悄重读一遍（不弹窗口）。登录过期了成员上标 `need`，界面给「登录官网读取」。
+- 后台校验后存 `<dir>/web-quota.json`，并到对应成员上；24 小时没更新算过期。需要官网时跟随成员查额度，同一站点合并，最多两个站点同时静默读。官网失败后按 15、30、60 分钟退避，手动和到点检查不受限制。外壳不再用 5 分钟限流拦手动请求。登录过期了成员上标 `need`，界面给「登录官网读取」。静默读取失败保留未过期的读数，并给出检查网络、打开官网等提示。
+- 后台给每次静默读取分配独立请求编号，外壳原样带回。等待 90 秒后后台直接结束该次请求并交还名额，记录超时原因。迟到回话既不能更新数值，也不能结束下一次读取。
+- 外壳为各站点分别维护退出代号（见 `product/web.ts`）。退出时先取消该站点的静默读取，再清理登录状态。清理完成后后台撤销排队和正在等回复的请求，删除内存与磁盘中的官网读数，保留退出代号。旧代号的回话即使时间更晚也丢弃。
+- Google AI Studio 和 Stitch 由 WebKit 读取。只在指定页面和框内匹配余额或每日积分。等待输出管道关闭后才结算，避免丢最后一行。智谱先截取页面的 quota/limit 响应，没截到时在 bigmodel.cn 同源补问。未拿到读数的原因可能是网页没加载完、要求重新登录、没有对应的字段或接口格式改变，仅凭旧日志的 fail 不能区分。
 - 站点：`anthropic`、`openai`、`google`、`xai`、`aliyun`（百炼）、`volc`（豆包）、`minimaxpay`（MiniMax 按量）对应那一家 API 的余额；`kimi`、`minimax`、`workbuddy`、`qwen` 对应订阅的套餐额度（前三家先用命令行的登录令牌直接问，问不到才用这条路）。`anthropic`、`openai`、`google` 的读法是用户的工作台里实际在用的；`kimi`、`minimax`、`workbuddy`、`qwen` 照开源项目 CodexBar 的文档写；`xai`、`aliyun`、`volc`、`minimaxpay` 没有公开资料，认的是页面上的余额字样（标签后面紧跟带币种的金额才认，宁可读不出也不读错）。**真站点上的登录只有用户能做**，哪几家在真站点上验证过，以最后一次汇报为准。
 
 ## 测试

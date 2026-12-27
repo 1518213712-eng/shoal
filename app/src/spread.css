@@ -19,8 +19,9 @@
 #tags.stack .lane h3 { justify-content: flex-start; align-items: baseline; gap: 10px; white-space: nowrap; }
 #tags.stack .lane h3 small { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 400; color: var(--faint); font-size: 12px; }
 #tags.stack .lane h3 .how { flex: none; }
-#tags.stack .tier { display: grid; grid-template-columns: 7.5em minmax(0, 1fr); align-items: start; gap: 10px; margin-top: 8px; }
-#tags.stack .tier > span { padding-top: 11px; font-size: 12px; color: var(--faint); line-height: 14px; }
+#tags.stack .tier { display: grid; grid-template-columns: 124px minmax(0, 1fr); align-items: start; gap: 10px; margin-top: 8px; }
+#tags.stack .tier > span { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-height: 56px; font-size: 12px; color: var(--faint); line-height: 14px; }
+#tags.stack .tier .add { flex: none; }
 #tags.stack .zone { display: flex; flex-wrap: wrap; align-items: center; align-content: flex-start; gap: 6px; min-height: 56px; padding: 6px; background: none; overflow: visible; }
 #tags.stack .zone.z-team { background: var(--hover); }
 #tags.stack .slot, #tags.stack .mate { display: flex; flex-wrap: nowrap; align-items: center; justify-content: flex-start; gap: 6px; max-width: 100%; border-radius: 12px; padding: 6px 6px 6px 10px; background: var(--hover); text-shadow: none; text-align: left; cursor: grab; user-select: none; touch-action: none; }
@@ -39,6 +40,8 @@
 #tags.stack .tray header { width: 100%; min-height: 28px; padding: 0 0 6px; flex-wrap: wrap; white-space: normal; }
 #tags.stack .tray .mate { flex: 0 1 auto; min-width: 0; }
 
+/* 画布布局里模型按钮紧贴移除按钮，负边距会让两者的点击区域相交。 */
+#tags:not(.list, .stack) .slot .md { min-height: 20px; margin: 0; }
 /* 移除是破坏性动作，给足点击面积并与名字留出间隔，避免窄屏误触。 */
 #tags .rm { width: 24px; height: 24px; min-width: 24px; margin-left: 4px; flex: none; }
 

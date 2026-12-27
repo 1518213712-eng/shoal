@@ -1,7 +1,7 @@
 // 界面自己的状态：正在看哪儿、下一句怎么说。后台的数据在 live.ts，换算成画面要的在 data.ts。
 import { codexOnly, EFFORTS, type Effort, type Mode, type Step, type Verb } from "../../product/contract";
 import { t } from "../../product/i18n";
-import { A, latest, rev, threads } from "./live";
+import { A, latest, rev, stepsBefore, threads } from "./live";
 import { ai, cutOf, effortsOf, here, holdText, LEADS, member, members, modelsOf, poolOf, PROJECTS, TABLE, whoOf, type Lane, type Project, type State, type Sub, type Talk } from "./data";
 
 export type Status = "idle" | "think" | "work" | "wait" | "visit" | "done" | "fail";
@@ -126,7 +126,7 @@ export function runs(): Run[] {
   if (!k) return list;
   const from = k.raw.rounds.at(-1)?.from ?? k.at, subs = k.subs.filter((u) => u.state !== "done" || u.job.from >= from), busy = subs.filter((u) => u.state !== "done").length;
   const ask = A.asks.find((a) => a.talk === k.id && !a.job), d = doing(k.id), cut = cutOf(k);
-  const n = threads.get(k.id)?.reduce((a, i) => a + (i.t === "steps" && i.at >= from ? i.list.length : 0), 0) ?? 0;
+  const n = threads.get(k.id)?.reduce((a, i) => a + (i.t === "steps" && i.at >= from ? i.list.length : 0), stepsBefore(k.id, from)) ?? 0;
   list.push({ id: k.boss, n, ...(k.state === "done" ? { status: cut ? "fail" : "think", now: cut ? t("已停止") : t("已完成") } : ask ? { status: "wait", now: ask.title, wait: ask.id } : k.raw.quotaWait ? { status: "think", now: holdText(k.raw.quotaWait.until), hold: true } : d.status === "work" ? d : busy ? { status: "think", now: t("等待 {n} 份结果", { n: busy }) } : d) });
   for (const u of subs) {
     const q = A.asks.find((a) => a.job === u.id), e = doing(u.sid);

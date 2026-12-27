@@ -1,6 +1,6 @@
 // 界面看的样子。后台存的是时间戳和记录，这里换算成画面要的：谁、什么颜色、在时间轴的哪儿、还剩多少。
 import { keysOf, nth } from "../../product/names";
-import { codexOnly, total, type WorkerSlot, type Effort, type Job, type WorkerLane as RawLane, type Lead, type Member, type Memo as RawMemo, type Project as RawProject, type Talk as RawTalk, type Why, type Win } from "../../product/contract";
+import { codexOnly, total, type WorkerSlot, type Effort, type Item, type Job, type WorkerLane as RawLane, type Lead, type Member, type Memo as RawMemo, type Project as RawProject, type Talk as RawTalk, type Why, type Win } from "../../product/contract";
 import { lang, t } from "../../product/i18n";
 import type { SharkKind } from "./ascii-sharks/world";
 import { A, call, rev } from "./live";
@@ -340,6 +340,11 @@ export function sessions(k: Talk): Session[] {
   }
   for (const s of out) s.many = out.some((x) => x.who === s.who && x.sid !== s.sid);
   return out;
+}
+/** 只取了末尾时，前面已经接过几件：派活那句话和那件活开工是同一刻，按时间对。 */
+export function jobsBefore(jobs: { job: { from: number } }[], l: Item[]): number {
+  const by = l.find((i) => i.t === "say" && i.by), at = by?.at ?? l[0]?.at ?? Infinity, n = jobs.filter((u) => u.job.from <= at + 2000).length;
+  return Math.max(0, by ? n - 1 : n);
 }
 /**
  * 一个项目的对话怎么排：按主对话排，主对话在前，它的追问紧跟在后面；删掉的只留一个位置。

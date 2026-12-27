@@ -65,7 +65,7 @@ export class Files {
     const real = await fs.promises.realpath(entry.path).catch(() => undefined);
     const type = real && MIME[ext(real)];
     if (!real || !type || !this.allowed(real, entry)) return gone();
-    const h = await fs.promises.open(real, fs.constants.O_RDONLY | NOFOLLOW).catch(() => undefined), size = h && (await h.stat().then((x) => (x.isFile() ? x.size : -1), () => -1));
+    const h = await fs.promises.open(real, fs.constants.O_RDONLY | NOFOLLOW | fs.constants.O_NONBLOCK).catch(() => undefined), size = h && (await h.stat().then((x) => (x.isFile() ? x.size : -1), () => -1));
     if (!h || size === undefined || size < 0) { await h?.close(); return gone(); }
     const head = { "content-type": type, "accept-ranges": "bytes", "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox", "cross-origin-resource-policy": "same-origin" };
     // 播放器拖进度条靠 Range，长视频也不用整份读进来
@@ -77,7 +77,7 @@ export class Files {
       code = 206;
     }
     s.writeHead(code, { ...head, "content-length": String(Math.max(0, to - from + 1)), ...(code === 206 ? { "content-range": `bytes ${from}-${to}/${size}` } : {}) });
-    if (!size) { await h.close(); return void s.end(); }
+    if (!size || q.method === "HEAD") { await h.close(); return void s.end(); }
     pipeline(h.createReadStream({ start: from, end: to }), s, () => {});
   }
 }

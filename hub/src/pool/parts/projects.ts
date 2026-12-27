@@ -78,6 +78,7 @@ export function makeProject(
       }
     });
   if (had) return { project: had, created: false };
+  const dropped = ctx.store.base.dropped;
   if (!c.found && ctx.store.base.dropped?.length) {
     ctx.store.base.dropped = ctx.store.base.dropped.filter((x) => x !== real);
   }
@@ -95,7 +96,11 @@ export function makeProject(
   };
   for (const x of c.memo ?? []) if (str(x?.trim())) p.memo.push(makeMemo(x, p, /^[~/]/.test(x.trim()) && !x.includes("\n")));
   ctx.store.base.projects.unshift(p);
-  ctx.store.saveProject(p);
+  if (!ctx.store.saveProject(p, true)) {
+    ctx.store.base.projects.shift();
+    ctx.store.base.dropped = dropped;
+    bad(t("项目还没保存，请重试"));
+  }
   return { project: p, created: true };
 }
 
@@ -144,6 +149,7 @@ export function folders(ctx: PoolState) {
 
 export function setProject(ctx: PoolState, c: Calls["project.set"][0]) {
   const p = getProject(ctx, c.id);
+  const before = structuredClone(p), dropped = ctx.store.base.dropped;
   if (c.path !== undefined) {
     // 文件夹挪了地方：重新指过去。共同记忆里记的文件跟着换
     const real = folder(ctx, c.path),
@@ -166,7 +172,12 @@ export function setProject(ctx: PoolState, c: Calls["project.set"][0]) {
   }
   if (c.boss !== undefined) p.boss = checkLead(ctx, c.boss);
   for (const k of ["pinned", "quiet", "keep"] as const) if (typeof c[k] === "boolean") p[k] = c[k]!;
-  ctx.store.saveProject(p);
+  if (!ctx.store.saveProject(p, c.name !== undefined || c.path !== undefined)) {
+    for (const key of Object.keys(p)) Reflect.deleteProperty(p, key);
+    Object.assign(p, before);
+    ctx.store.base.dropped = dropped;
+    bad(t("项目还没保存，请重试"));
+  }
 }
 
 export function dropProject(ctx: PoolState, id: string) {

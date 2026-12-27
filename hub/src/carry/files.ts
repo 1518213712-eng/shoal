@@ -55,6 +55,7 @@ export function openRegular(input: string, canonical = false) {
 }
 
 type Entry = ReturnType<typeof openRegular> & {
+  reading?: Promise<number>;
   until: number; timer: NodeJS.Timeout; busy: boolean; hashed: number;
   hash: ReturnType<typeof createHash>; cleanup?: () => void;
 };
@@ -78,7 +79,10 @@ export class Transfers {
     if (!e) return;
     this.entries.delete(ref);
     clearTimeout(e.timer);
-    try { fs.closeSync(e.fd); } finally { e.cleanup?.(); }
+    const release = () => { try { fs.closeSync(e.fd); } finally { e.cleanup?.(); } };
+    // 异步读完成前不能归还描述符，否则下一个文件可能复用它。
+    if (e.reading) void e.reading.then(release, release);
+    else release();
   }
 
   close() {
@@ -98,27 +102,32 @@ export class Transfers {
     try {
       check();
       const data = Buffer.allocUnsafe(Math.min(CHUNK, e.size - from));
-      const read = (buf: Buffer, at: number) => {
+      const read = async (buf: Buffer, at: number) => {
         let n = 0;
         while (n < buf.length) {
-          const count = fs.readSync(e.fd, buf, n, buf.length - n, at + n);
+          e.reading = new Promise<number>((resolve, reject) => {
+            fs.read(e.fd, buf, n, buf.length - n, at + n, (error, bytes) => error ? reject(error) : resolve(bytes));
+          });
+          let count: number;
+          try { count = await e.reading; } finally { e.reading = undefined; }
+          check();
           if (!count) throw changed();
           n += count;
         }
       };
       // 重取已读区间不重复计入摘要。跳过的前缀也必须用同一描述符补齐。
       if (from > e.hashed) {
+        await setImmediate();
+        check();
         const buf = Buffer.allocUnsafe(1024 * 1024);
         while (from > e.hashed) {
           const part = buf.subarray(0, from - e.hashed);
-          read(part, e.hashed);
+          await read(part, e.hashed);
           e.hash.update(part);
           e.hashed += part.length;
-          await setImmediate();
-          check();
         }
       }
-      read(data, from);
+      await read(data, from);
       check();
       if (from + data.length > e.hashed) {
         e.hash.update(data.subarray(e.hashed - from));

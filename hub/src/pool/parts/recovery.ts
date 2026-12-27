@@ -7,6 +7,7 @@ import { settle, addNote } from "./settle";
 import { pump, launchPlan } from "./jobs";
 import { restoreCodexFailureAsk } from "./quota";
 import { waitLead } from "./quotaWait";
+import { pauses, park } from "./pause";
 import { close } from "./approval";
 
 // ---------- 起来和退出 ----------
@@ -27,6 +28,16 @@ export function recover(ctx: PoolState) {
   for (const s of ctx.store.talks.values()) {
     const k = s.talk,
       asked = s.back.open && s.back.asked?.id === s.back.open ? s.back.asked : undefined;
+    for (const j of k.jobs) if (!j.ext && !isDone(j) && (j.cut === "you" || j.cut === "lead")) {
+      j.state = "done";
+      j.to = k.touched;
+      delete j.hold;
+      delete j.blocked;
+      delete s.back.held?.[j.id];
+      if (j.cut === "you") (s.back.quiet ??= []).push(j.id);
+    }
+    const pending = quit || s.back.manual ? [] : pauses(s).filter(x => !x.api);
+    delete k.pause;
     delete s.back.open;
     delete s.back.asked;
     const reopen = () => {
@@ -51,17 +62,18 @@ export function recover(ctx: PoolState) {
       else delete k.native;
       ctx.store.saveTalk(s, true);
     }
-    // 送出去了、后面却什么动静都没有的话：它多半没读到，退出前的最后一刻说的
+    // 只重排没有收到引擎回执的编号。后续输出可能来自更早的输入。
     if (s.back.sent?.length) {
-      const l = ctx.store.thread(k.id);
-      s.back.queue.unshift(
-        ...s.back.sent.filter((id) => {
-          const i = l.findIndex((x) => x.id === id);
-          return i >= 0 && !s.back.queue.includes(id) && !l.slice(i + 1).some((x) => x.t === "say" || (x.t === "steps" && !x.id.startsWith("diag-")));
-        }),
-      );
+      const ids = new Set(ctx.store.thread(k.id).filter(x => x.t === "me").map(x => x.id));
+      s.back.queue.unshift(...s.back.sent.filter(id => ids.has(id) && !s.back.queue.includes(id)));
     }
     delete s.back.sent;
+    if ((quit || s.back.manual) && k.quotaWait) {
+      delete k.quotaWait;
+      s.back.manual = true;
+      k.state = "done";
+      ctx.store.commit(s);
+    }
     if (k.quotaWait) {
       lively(ctx, s).halt = "quota";
       // 构造 Pool 时服务器还不能接收状态推送。
@@ -91,7 +103,7 @@ export function recover(ctx: PoolState) {
       restoreCodexFailureAsk(ctx, plan);
       job.state = "wait";
     }
-    if (blocked.length && !rest.length && !s.back.queue.length && !s.back.reply && !s.back.inbox.length && !s.back.turning) {
+    if (!pending.length && blocked.length && !rest.length && !s.back.queue.length && !s.back.reply && !s.back.inbox.length && !s.back.turning) {
       reopen();
       k.state = "wait";
       ctx.store.saveTalk(s, true);
@@ -99,7 +111,7 @@ export function recover(ctx: PoolState) {
     }
     // 总控断在原地时，压着的消息和交回也不能触发崩溃重试。
     const paused = k.quotaWait || s.back.manual;
-    if ((paused || (rest.length && !s.back.queue.length && !s.back.reply && !s.back.inbox.length && !s.back.turning)) &&
+    if (!quit && !s.back.manual && !pending.length && (paused || (rest.length && !s.back.queue.length && !s.back.reply && !s.back.inbox.length && !s.back.turning)) &&
       rest.every(j => j.hold && held?.[j.id])) {
       reopen();
       for (const j of rest) {
@@ -129,8 +141,8 @@ export function recover(ctx: PoolState) {
         }
       };
     delete s.back.turning;
-    if (!quit && !k.away && (s.back.falls ?? 0) < 3) {
-      s.back.falls = (s.back.falls ?? 0) + 1;
+    if (!quit && !s.back.manual && !k.away && (pending.length || (s.back.falls ?? 0) < 3)) {
+      if (!pending.length) s.back.falls = (s.back.falls ?? 0) + 1;
       // 出图不重来：那边可能还在生成，再要一次就是再花一次钱
       cut(rest.filter((j) => !held?.[j.id]));
       reopen();
@@ -141,6 +153,16 @@ export function recover(ctx: PoolState) {
           ctx.plans.set(j.id, plan);
           if (j.hold) (ctx.parked ??= []).push(() => launchPlan(ctx, plan, true));
         }
+      for (const entry of pending) {
+        const plan = entry.job ? ctx.plans.get(entry.job) : undefined;
+        if (entry.job && !plan) continue;
+        if (plan) plan.started = false;
+        (ctx.parked ??= []).push(() => {
+          if (plan ? !ctx.plans.has(plan.job.id) : lively(ctx, s).halt) return;
+          if (plan) plan.started = true;
+          park(ctx, s, entry, plan);
+        });
+      }
       if (s.back.speaking) {
         delete s.back.speaking;
         s.back.reply = [
@@ -151,6 +173,7 @@ export function recover(ctx: PoolState) {
           .join("\n\n");
       }
       (ctx.parked ??= []).push(() => {
+        if (lively(ctx, s).halt || !ctx.store.talks.has(k.id)) return;
         addNote(ctx, k.id, { k: "back" });
         begin(ctx, s);
         settle(ctx, s, !!turning && !asked);
@@ -163,6 +186,7 @@ export function recover(ctx: PoolState) {
     if (!blocked.length) delete s.back.held;
     delete s.back.speaking;
     lively(ctx, s).halt = "quit";
+    s.back.manual = true;
     k.state = blocked.length ? "wait" : "done";
     cutItem(ctx, s, "quit", "");
     ctx.store.saveTalk(s, true);
@@ -183,7 +207,7 @@ export function goingCount(ctx: PoolState) {
   return [...ctx.store.talks.values()].filter((s) => {
     const l = ctx.live.get(s);
     return (
-      !!(l?.run || l?.starting || l?.voice) ||
+      !!(l?.run || l?.starting || l?.voice || l?.waits.size) ||
       (!!ctx.parked && s.talk.state === "work") ||
       (!s.talk.away && !l?.halt && s.talk.jobs.some((j) => !j.ext && !isDone(j) && !j.hold))
     );
@@ -211,6 +235,13 @@ export function knownThread(ctx: PoolState, id: string) {
 export function shut(ctx: PoolState, quit = true) {
   if (ctx.closing) return;
   if (quit) {
+    for (const s of ctx.store.talks.values()) {
+      if (!s.talk.quotaWait) continue;
+      delete s.talk.quotaWait;
+      s.back.manual = true;
+      if (s.talk.jobs.every(j => j.ext || isDone(j))) s.talk.state = "done";
+      ctx.store.commit(s);
+    }
     ctx.store.base.quit = true;
     ctx.store.saveBase();
   }
@@ -225,6 +256,7 @@ export function shut(ctx: PoolState, quit = true) {
   for (const s of ctx.store.talks.values()) {
     const l = ctx.live.get(s);
     if (!l) continue;
+    for (const wait of l.waits.values()) wait.cancel();
     l.cancelQuota?.("shutdown");
     l.run?.stop();
     l.voice?.abort();

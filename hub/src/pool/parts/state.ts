@@ -70,8 +70,11 @@ export const delivery = ({ model, effort, perm, fast, ultracode }: Delivery): De
 export const sameDelivery = (a: Delivery, b: Delivery) =>
   a.model === b.model && a.effort === b.effort && a.perm === b.perm && !!a.fast === !!b.fast && !!a.ultracode === !!b.ultracode;
 export interface Live {
+  retries: Map<string, number>;
+  waits: Map<string, { cancel(): void; retry(): void }>;
   active?: Delivery;
   ownSteps?: number;
+  priorJobs?: Set<string>;
   run?: Run;
   starting?: boolean;
   halt?: Why;
@@ -90,6 +93,7 @@ export interface RoutingNote {
   swaps: number;
 }
 export interface Plan {
+  sleeping?: boolean;
   quotaReady?: boolean;
   perm?: Mode;
   resume?: string;
@@ -163,8 +167,18 @@ export class PoolState {
   timer?: NodeJS.Timeout;
   following = false;
   spendTimer?: NodeJS.Timeout;
+  // 用户输入必须在提交后才能广播。同步写入期间没有其他回合穿插。
+  private staged?: Push[];
+  stage(save: () => boolean) {
+    const pushes: Push[] = [];
+    this.staged = pushes;
+    let ok: boolean;
+    try { ok = save(); } finally { delete this.staged; }
+    if (ok) for (const p of pushes) this.o.push(p);
+    return ok;
+  }
   constructor(o: PoolOpts) {
-    this.o = { env: process.env, command: runCommand, quotaStarted: () => {}, log: () => undefined, stall: 8 * MIN, tick: 2000, ...o };
+    this.o = { env: process.env, command: runCommand, quotaStarted: () => {}, log: () => undefined, stall: 5 * MIN, tick: 2000, ...o };
     const { env, command } = this.o;
     this.scanner = new Scanner(env, command, new Protocol(o.accounts), o.dir);
     const home = env.HOME || os.homedir();
@@ -186,7 +200,7 @@ export class PoolState {
         : undefined);
     void this.reload?.check?.().catch(() => undefined);
     this.root = env.SHARK_DESKTOP_ROOT || path.join(home, "Library/Application Support/Claude/claude-code-sessions");
-    this.store = new Store(o.dir, o.push, this.o.log);
+    this.store = new Store(o.dir, p => this.staged ? this.staged.push(p) : o.push(p), this.o.log);
     setLang(this.store.base.settings.lang);
   }
   get settings(): Settings {
@@ -194,25 +208,10 @@ export class PoolState {
   }
 }
 
-// 检查账号和刷新额度都只等六秒，提前返回要撤掉超时器。
-export async function waitForAccount(check: Promise<unknown>) {
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    await Promise.race([
-      check,
-      new Promise((resolve) => {
-        timer = setTimeout(resolve, 6000);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 export function lively(ctx: PoolState, s: Saved): Live {
   const current = ctx.live.get(s);
   if (current) return current;
-  const live: Live = { jobs: new Map(), stop: new Map(), files: new Set(), unheard: [] };
+  const live: Live = { retries: new Map(), waits: new Map(), jobs: new Map(), stop: new Map(), files: new Set(), unheard: [] };
   ctx.live.set(s, live);
   return live;
 }

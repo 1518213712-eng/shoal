@@ -79,6 +79,19 @@ it("拒绝清单外请求和桌面更新", () => {
   expect(() => q.add({ ...req, form: "shell" as never })).toThrow(/不支持/);
   expect(q.list()).toEqual([]);
 });
+it("同一家命令行和桌面应用都排着，停哪一件就是哪一件", async () => {
+  const q = new Queue(async (_a, signal) => {
+    if (!signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve));
+    return "done";
+  }, vi.fn());
+  const cli = q.add({ who: "claude", form: "cli", step: "install" }), app = q.add({ who: "claude", form: "app", step: "install" });
+  await Promise.resolve();
+  q.stop("claude", "app");
+  expect(q.list().map(x => [x.form, x.state])).toEqual([["cli", "run"], ["app", "run"]]);
+  q.stop("claude", "cli");
+  await expect(cli).rejects.toThrow(/停止/);
+  await expect(app).rejects.toThrow(/停止/);
+});
 it("串行处理、停止、十分钟后清理", async () => {
   vi.useFakeTimers();
   const action = vi.fn<ConstructorParameters<typeof Queue>[0]>(async ({ who }, signal) => {

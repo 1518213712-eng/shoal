@@ -26,6 +26,7 @@ export class Tray {
     const id = `t${++this.count}`, first = "text" in v ? v.text.trim().split("\n")[0]!.slice(0, 80) : v.name.split("/").pop()!;
     const item: TrayRow = "text" in v ? { id, kind: "text", name: first, text: v.text.slice(0, HEAD), ...(v.text.length > HEAD ? { cut: true as const } : {}), size: bytes(v.text).length, at, from } : { id, kind: picture.test(first) ? "image" : "file", name: first, size: v.body.length, at, from };
     this.body.set(id, "text" in v ? v.text : v.body); this.items = [item, ...this.items];
+    if (this.items.length > 200) this.drop(this.items[200]!.id);
     this.laid.touched = true; this.o.tell({ t: "tray", item }); return { id };
   }
   private find(id: string) { const body = this.body.get(id); if (body === undefined) throw new Refusal(t("这件东西已经不在中转站了")); return body; }
@@ -38,7 +39,7 @@ export class Tray {
     ...this.shared,
     "tray.put": (a: { paths?: string[]; text?: string }) => { if (a.text) this.put({ text: a.text }); else throw new Refusal(t("官网里的演示做不到这一步，下载后可以用")); return {}; },
     "tray.copy": (a: { id: string }) => { const b = this.find(a.id); disk.clip = typeof b === "string" ? b : { name: this.items.find(x => x.id === a.id)!.name, bytes: b }; this.stamp++; return {}; },
-    "tray.clear": () => { for (const x of [...this.items]) this.drop(x.id); return {}; },
+    "tray.clear": ({ ids }: { ids: string[] }) => { for (const id of ids) this.drop(id); return {}; },
     "clip.state": (): ClipState => ({ on: this.auto, access: "ok" }), "clip.auto": (a: { on: boolean }): ClipState => { this.auto = a.on; return { on: a.on, access: "ok" }; },
   };
   /** 手机那边，接在后台的 DeskSession 上，查参数、截短、推送都由它管。 */

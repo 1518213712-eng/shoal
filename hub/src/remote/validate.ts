@@ -154,10 +154,16 @@ export function phone(v: unknown): v is PhoneMsg {
     case "rtc":
       return rtc(v, "answer");
     case "input":
-      return only(v, "t", "e") && input(v.e);
+      return only(v, "t", "e", "id", "epoch") && (v.id === undefined || serial(v.id)) &&
+        (v.epoch === undefined || (v.id !== undefined && serial(v.epoch))) && input(v.e);
     case "rest":
       return only(v, "t", "tell") && (v.tell === undefined || v.tell === true);
+    case "able":
+      return only(v, "t", "parts") && v.parts === true;
+    case "got":
+      return only(v, "t", "n", "at") && serial(v.n) && serial(v.at);
     case "bye":
+    case "retry":
     case "relay":
       return only(v, "t");
     case "ping":
@@ -186,6 +192,9 @@ export function phone(v: unknown): v is PhoneMsg {
       return false;
   }
 }
+
+/** 地址的种类会进日志：只许是这几个词，免得把地址带进去。 */
+const kinds = (s: unknown) => str(s, 64) && /^((host|srflx|prflx|relay)([+/]|$))*$/.test(s);
 
 export function host(v: unknown): v is HostOut {
   if (!object(v)) return false;
@@ -216,6 +225,17 @@ export function host(v: unknown): v is HostOut {
         Number.isInteger(v.gap) && range(v.gap, 0, 1000);
     case "failed":
       return str(v.why, 1024);
+    case "cut":
+      return only(v, "t");
+    case "route": {
+      const r = v.route;
+      return only(v, "t", "route", "mine", "theirs", "tries") && kinds(v.mine) && kinds(v.theirs) && Number.isInteger(v.tries) && range(v.tries, 0, 1e6) && object(r) &&
+        (r.link === "direct" ? only(r, "link", "pair") && (r.pair === undefined || kinds(r.pair))
+          : r.link === "relay" && only(r, "link", "why", "same") && ["slow", "failed", "lost"].some(w => w === r.why) && (r.same === undefined || r.same === true));
+    }
+    case "stats":
+      return only(v, "t", "link", "frames", "ms") && (v.link === "direct" || v.link === "relay") && Number.isInteger(v.frames) && range(v.frames, 0, 1e6) &&
+        object(v.ms) && Object.keys(v.ms).length <= 12 && Object.entries(v.ms).every(([k, p]) => /^[a-z]{1,12}$/.test(k) && Array.isArray(p) && p.length === 2 && p.every(n => range(n, 0, 1e6)));
     default:
       return false;
   }

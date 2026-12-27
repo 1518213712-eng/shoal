@@ -4,7 +4,7 @@ import { codexTier } from "../../../product/speed";
 import { CODEX_EFFORTS, EFFORTS, type Harness, type Member, type Model, type Win } from "../../../product/contract";
 import { t } from "../../../shared/i18n";
 import { workerFlavor } from "./bins";
-import { run, text, rpc, type Command } from "./run";
+import { run, text, rpc, ProbeError, type Command } from "./run";
 import { zcodeFacts } from "./zcode";
 import { agyModels, agyUsage, claudeModels, claudeModelsFrom, claudeUsage, codexUsage, grokUsage, grokUsageCli, model, openCodeUsage } from "./quota";
 
@@ -28,8 +28,7 @@ export function missing(h: Harness) {
 const loggedOut = /not authenticated|not logged in|not signed in|authentication required|please (log|sign) in|login required/i;
 function facts(ready?: boolean, models?: Model[], wins?: Win[], plan?: string): Partial<Member> {
   return {
-    state: ready === true ? "ready" : ready === false ? "login" : "off",
-    why: ready === true ? undefined : ready === false ? t("请先登录") : t("暂无法检测登录状态"),
+    ...(ready === undefined ? {} : { state: ready ? "ready" as const : "login" as const, why: ready ? undefined : t("请先登录") }),
     ...(models?.length ? { models } : {}),
     ...(wins?.length ? { wins } : {}),
     ...(plan ? { plan: plan[0]!.toUpperCase() + plan.slice(1) } : {}),
@@ -84,42 +83,42 @@ async function claudeList(c: Command): Promise<Model[]> {
   return list;
 }
 
-export async function probe(h: Harness, c: Command, now: number): Promise<{ member: Partial<Member>; special?: Map<string, Win>; authType?: string }> {
+interface Result {
+  member: Partial<Member>;
+  special?: Map<string, Win>;
+  authType?: string;
+  error?: ProbeError;
+}
+
+export async function probe(h: Harness, c: Command, now: number, full = true): Promise<Result> {
   if (h === "claude") {
     let auth: Reply = {};
-    const listed = claudeList(c);
-    try {
-      auth = JSON.parse(await text(c, "auth", "status"));
-    } catch {}
-    if (auth.loggedIn === false) return { member: facts(false, await listed) };
-    let usage = "";
+    if (full) {
+      const raw = await text(c, "auth", "status");
+      try { auth = JSON.parse(raw) ?? {}; } catch { if (loggedOut.test(raw)) return { member: facts(false) }; }
+      if (auth.loggedIn === false) return { member: facts(false) };
+    }
+    let usage = "", error: ProbeError | undefined;
     try {
       const raw = await text(
         { ...c, env: { ...c.env, LANG: "en_US.UTF-8", DISABLE_AUTOUPDATER: "1" } },
-        "-p",
-        "/usage",
-        "--output-format",
-        "json",
-        "--no-session-persistence",
-        "--strict-mcp-config",
-        "--setting-sources",
-        "project",
+        "-p", "/usage", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", "project",
       );
-      usage = JSON.parse(raw).result ?? "";
-    } catch {}
+      if (loggedOut.test(raw)) return { member: facts(false) };
+      const result = JSON.parse(raw)?.result;
+      if (typeof result === "string") usage = result;
+    } catch (e) { error = e instanceof ProbeError ? e : new ProbeError("reply"); }
     const { wins, special } = claudeUsage(usage, now);
-    return { member: facts(auth.loggedIn ?? (wins.length ? true : undefined), await listed, wins, auth.subscriptionType), special };
+    const listed = full ? await claudeList(c) : undefined;
+    return { member: facts(wins.length || auth.loggedIn === true ? true : undefined, listed, wins, auth.subscriptionType), special, error };
   }
   if (h === "codex") {
-    const [models = {}, limits = {}, account = {}] = await rpc(
-      c,
-      ["app-server"],
-      [
-        ["model/list", { limit: 100 }],
-        ["account/rateLimits/read", {}],
-        ["account/read", { refreshToken: false }],
-      ],
-    );
+    const rows = await rpc(c, ["app-server"], full ? [
+      ["model/list", { limit: 100 }],
+      ["account/rateLimits/read", {}],
+      ["account/read", { refreshToken: false }],
+    ] : [["account/rateLimits/read", {}]]);
+    const [models = {}, limits = {}, account = {}] = full ? rows : [{}, rows[0]];
     const list: Model[] = (models.result?.data ?? []).flatMap((m: Reply) => {
       const id = m.id ?? m.model;
       if (!id || m.hidden) return [];
@@ -131,50 +130,47 @@ export async function probe(h: Harness, c: Command, now: number): Promise<{ memb
     });
     const rates = limits.result?.rateLimits;
     const acct = account.result?.account;
-    return { member: facts(acct || rates ? true : acct === null ? false : undefined, list, codexUsage(rates), rates?.planType ?? acct?.planType) };
+    return { member: facts(acct || rates ? true : acct === null || loggedOut.test(limits.error?.message) ? false : undefined, list, codexUsage(rates), rates?.planType ?? acct?.planType) };
   }
   if (h === "gemini") {
-    const [raw, usage] = await Promise.all([text(c, "models"), text(c, "usage").catch(() => "")]);
-    const models = agyModels(raw),
-      wins = agyUsage(usage);
-    return { member: facts(models.length || wins.length ? true : loggedOut.test(raw) ? false : undefined, models, wins) };
+    const raw = full ? await text(c, "models") : "";
+    if (loggedOut.test(raw)) return { member: facts(false) };
+    const usage = await text(c, "usage");
+    const models = agyModels(raw), wins = agyUsage(usage);
+    return { member: facts(loggedOut.test(usage) ? false : models.length || wins.length ? true : undefined, models, wins) };
   }
   if (h === "grok") {
-    const raw = await text(c, "--no-auto-update", "models");
+    const raw = full ? await text(c, "--no-auto-update", "models") : "";
     const models = [...raw.matchAll(/^\s*[*-]\s+([\w.:/-]+)/gm)].map((m) => model(m[1]));
-    const member = facts(loggedOut.test(raw) ? false : /logged in|authenticated|XAI_API_KEY/i.test(raw) ? true : undefined, models);
-    if (member.state === "ready") {
-      // 统一版命令行（2.x）直接给：`grok usage --json`。老版本这条命令用不了，退回它协议里的 _x.ai/billing（2.x 里又没有这个方法了）。
-      const fresh = grokUsageCli(await text(c, "--no-auto-update", "usage", "--json").catch(() => ""));
-      if (fresh) Object.assign(member, fresh, { quota: { via: "cli", at: now } });
-      else {
-        const billing = await rpc(c, ["--no-auto-update", "agent", "--no-leader", "stdio"], [
-          ["authenticate", { methodId: "cached_token" }],
-          ["_x.ai/billing", {}],
-        ], true).then(rows => rows[1]?.result).catch(() => undefined);
-        if (billing?.config) Object.assign(member, grokUsage(billing), { quota: { via: "cli", at: now } });
-      }
+    if (loggedOut.test(raw)) return { member: facts(false, models) };
+    const member = facts(/logged in|authenticated|XAI_API_KEY/i.test(raw) ? true : undefined, models);
+    const usage = await text(c, "--no-auto-update", "usage", "--json");
+    if (loggedOut.test(usage)) return { member: facts(false, models) };
+    const fresh = grokUsageCli(usage);
+    if (fresh?.wins?.length) Object.assign(member, fresh, facts(true));
+    else {
+      // 旧版只有协议查询。免费档的有效回包可能没有百分比。
+      try {
+        const [auth, result] = await rpc(c, ["--no-auto-update", "agent", "--no-leader", "stdio"], [
+          ["authenticate", { methodId: "cached_token" }], ["_x.ai/billing", {}],
+        ], true);
+        if (loggedOut.test(auth?.error?.message)) return { member: facts(false, models) };
+        if (result?.result?.config) Object.assign(member, grokUsage(result.result), facts(true), { quota: { via: "cli", at: now } });
+      } catch (e) { return { member, error: e instanceof ProbeError ? e : new ProbeError("reply") }; }
     }
     return { member };
   }
   if (h === "opencode") {
-    const [raw, wins] = await Promise.all([
-      text(c, "models", "--standalone"),
-      text(c, "api", "GET", "/api/experimental/usage/limits")
-        .then(openCodeUsage)
-        .catch(() => []),
-    ]);
-    const models = raw
-      .split(/\r?\n/)
-      .filter((id) => /^opencode-go\/[\w.:-]+$/.test(id))
-      .map(model);
-    return {
-      member: facts(wins.length ? true : loggedOut.test(raw) ? false : models.length ? true : undefined, models, wins, wins.length ? "Go" : undefined),
-    };
+    const raw = full ? await text(c, "models", "--standalone") : "";
+    const usage = await text(c, "api", "GET", "/api/experimental/usage/limits");
+    const wins = openCodeUsage(usage);
+    const models = raw.split(/\r?\n/).filter((id) => /^opencode-go\/[\w.:-]+$/.test(id)).map(model);
+    return { member: facts(wins.length ? true : loggedOut.test(raw + " " + usage) ? false : models.length ? true : undefined, models, wins, wins.length ? "Go" : undefined) };
   }
+  if (!full) return { member: {} };
   if (h === "zcode") return { member: zcodeFacts(c.env.HOME) };
   const ask = async (authType?: string) => (await rpc(c, workerFlavor(h, { authType }).args, [["session/new", { cwd: c.cwd, mcpServers: [] }]]))[0];
-  const needsLogin = (r: Reply) => r.error?.code === -32000 || loggedOut.test(r.error?.message);
+  const needsLogin = (r: Reply) => loggedOut.test(r.error?.message);
   let reply = await ask(),
     authType;
   // 千问不会把订阅登录方式写进设置，只判断文件在不在。
@@ -183,5 +179,5 @@ export async function probe(h: Harness, c: Command, now: number): Promise<{ memb
     reply = await ask(authType);
   }
   const models = reply.result ? acpModels(reply.result) : [];
-  return { member: facts(reply.result ? h !== "qwen" || models.length > 0 : needsLogin(reply) ? false : undefined, models), authType };
+  return { member: facts(reply.result ? (h !== "qwen" || models.length ? true : undefined) : needsLogin(reply) ? false : undefined, models), authType };
 }

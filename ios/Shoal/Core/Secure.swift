@@ -225,7 +225,7 @@ private func derive(_ label: String, _ parts: [UInt8]...) -> [UInt8] {
     return Array(h.finalize().prefix(32))
 }
 
-enum FrameKind { static let json: UInt8 = 0, jpeg: UInt8 = 1 }
+enum FrameKind { static let json: UInt8 = 0, jpeg: UInt8 = 1, /** 切成小块的图。 */ parcel: UInt8 = 2 }
 
 /** 握手之后的加密通道：两个方向各一把钥匙，序号严格递增，重放、乱序、改过的都打不开。 */
 final class Channel {

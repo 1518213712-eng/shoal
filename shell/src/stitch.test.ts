@@ -34,9 +34,54 @@ test("谷歌登录页的请求换成 Firefox 标识；Stitch 改走系统 WebKit
     loadURL.mockClear();
     openWeb("stitch");
     expect(loadURL).not.toHaveBeenCalled();
-    await vi.waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ t: "web", site: "stitch", state: "out" })));
+    await vi.waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ t: "web", site: "stitch", state: "fail", reason: "helper" })));
   } finally {
     vi.doUnmock("electron");
     vi.unstubAllGlobals();
+  }
+});
+
+test("退出时取消静默读，Cookie 和 WebKit 进程的旧回话都不能越过退出代号", async () => {
+  vi.resetModules();
+  const send = vi.fn();
+  let cookies!: (value: object[]) => void, text!: (value: object) => void, exit!: () => void;
+  const stop = vi.fn();
+  const clearStorageData = vi.fn(async () => {});
+  const get = vi.fn(() => new Promise<object[]>(resolve => { cookies = resolve; }));
+  vi.stubGlobal("process", { ...process, versions: { ...process.versions, chrome: "123.0" } });
+  vi.doMock("electron", () => ({ app: { isPackaged: true }, session: { fromPartition: () => ({ cookies: { get }, clearStorageData }) } }));
+  vi.doMock("./webkit", () => ({
+    storeId: String, countCookies: async () => 2, clearStore: async () => {}, killAllWebKit() {},
+    openWebKit: () => ({ stop, on: (listener: typeof text) => { text = listener; }, onExit(fn: () => void) { exit = fn; } }),
+  }));
+  try {
+    const web = await import("./web");
+    web.setupWeb({ send, log: vi.fn() });
+    web.askWeb(["openai"], "first");
+    web.askWeb(["google"], "second");
+    await vi.waitFor(() => expect(text).toBeTypeOf("function"));
+    web.forgetWeb("openai");
+    web.forgetWeb("google");
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    expect(stop).toHaveBeenCalled();
+    expect(clearStorageData).toHaveBeenCalled();
+    for (const [message] of send.mock.calls) expect(message).toMatchObject({ state: "out", generation: expect.any(Number) });
+    cookies([]);
+    text({ t: "text", text: "Prepay balance US$12.34" });
+    exit();
+    await Promise.resolve();
+    expect(send).toHaveBeenCalledTimes(2);
+    const version = send.mock.calls.find(([m]) => m.site === "openai")![0].generation;
+    web.askWeb(["openai"], "third");
+    cookies([]);
+    await vi.waitFor(() => expect(send).toHaveBeenLastCalledWith(expect.objectContaining({
+      state: "fail", site: "openai", request: "third", generation: version,
+    })));
+    web.closeWeb();
+  } finally {
+    vi.doUnmock("./webkit");
+    vi.doUnmock("electron");
+    vi.unstubAllGlobals();
+    vi.resetModules();
   }
 });

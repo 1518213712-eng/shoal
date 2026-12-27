@@ -10,6 +10,7 @@ import { b64, Channel, ephemeral, newSecret, openHello, sealHello, text, utf8 } 
 import type { Hello, ToPhone as MacMsg, FromPhone as PhoneMsg } from "../../../product/phone";
 import type { PairDown } from "../../../product/pair";
 import type { Pairing, Slot } from "./pair";
+import { Parcels } from "./parcels";
 import { hello, object, parse, phone } from "./validate";
 
 const assets = new Map<string, string[]>([
@@ -39,7 +40,11 @@ export interface Peer {
   lag?: number;
   send(msg: MacMsg): void;
   flush(msg: MacMsg): Promise<void>;
-  jpeg(data: Buffer): void;
+  /** n 是这次连接里的第几张。切块送时，停着没送完的那张会被它顶掉，返回被顶掉的编号。 */
+  jpeg(data: Buffer, n: number): number | undefined;
+  /** 手机收得下小块才有。 */
+  parcels?: Parcels;
+  split(): void;
   /** 在后台等提醒的那台心跳放慢，省手机的电。 */
   calm(on: boolean): void;
   end(): void;
@@ -150,8 +155,13 @@ export function gateway(
           });
         });
       },
-      jpeg(data) {
-        if (channel && ws.readyState === WebSocket.OPEN) ws.send(channel.seal(FRAME.jpeg, data));
+      jpeg(data, n) {
+        if (!channel || ws.readyState !== WebSocket.OPEN) return;
+        if (peer.parcels) return peer.parcels.put(n, data);
+        ws.send(channel.seal(FRAME.jpeg, data));
+      },
+      split() {
+        peer.parcels ??= new Parcels((kind, body) => { if (channel && ws.readyState === WebSocket.OPEN) ws.send(channel.seal(kind, body)); });
       },
       calm(on) { beat(on ? 60000 : 15000); },
       end() {
@@ -190,6 +200,7 @@ export function gateway(
       clearTimeout(timer);
       clearInterval(heartbeat);
       waiting.delete(ws);
+      peer.parcels?.clear();
       if (slot) hooks.pairing?.list.drop(slot);
       hooks.disconnect(peer);
     });

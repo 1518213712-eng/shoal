@@ -32,7 +32,7 @@ export const opening = {
   start() {
     if (started) return;
     started = true;
-    if (!shouldPlay()) return;
+    if (!shouldPlay() || document.hidden) return;
     opening.on = true;
     play();
   },
@@ -92,6 +92,8 @@ function play() {
     window.addEventListener(name, skip, { signal: listeners.signal, capture: true, passive: true });
   }
   window.addEventListener("pagehide", finish, { signal: listeners.signal });
+  calmly.addEventListener("change", finish, { signal: listeners.signal });
+  document.addEventListener("visibilitychange", finish, { signal: listeners.signal });
   if (reduced) prepare(false);
   else {
     // 首次栅格化可能要向系统查询字体，不和首批格子的绘制挤在同一帧。

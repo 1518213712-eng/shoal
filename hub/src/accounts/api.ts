@@ -206,7 +206,7 @@ function management(c: Channel, path: string, signal: AbortSignal) {
 
 export async function xaiTeam(c: Channel, signal: AbortSignal): Promise<string | undefined> {
   if (c.preset !== "xai" || !c.mgmtKey) return;
-  const data = await management(c, "/auth/management-keys/validation", signal).catch(() => undefined);
+  const data = await management(c, "/auth/management-keys/validation", signal);
   const id = data?.scopeId || data?.teamId;
   if (typeof id === "string" && /^[a-zA-Z0-9_-]+$/.test(id) && !id.includes(c.mgmtKey)) return id;
 }
@@ -355,8 +355,9 @@ export async function balance(c: Channel, signal: AbortSignal, at: number, memo?
   if (c.preset === "xai" && c.mgmtKey) {
     const limited = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
     const team = await xaiTeam(c, limited);
-    if (!team) return result;
+    if (!team) { result.money = undefined; return result; }
     const data = await management(c, `/v1/billing/teams/${team}/prepaid/balance`, limited).catch(() => undefined);
+    if (data === null) result.money = undefined;
     const val = data?.total?.val;
     const cents = typeof val === "string" && /^-?\d+$/.test(val) ? Number(val) : val;
     if (Number.isSafeInteger(cents)) result.money = { left: -cents / 100, unit: "USD", at };
@@ -400,7 +401,7 @@ export async function balance(c: Channel, signal: AbortSignal, at: number, memo?
   } else if (c.preset === "custom" && memo) {
     const note = memo.get(c.id);
     // 上一轮全都不通，半小时内不再问，照旧算「不提供余额」。
-    if (note?.none !== undefined && at - note.none < NONE_RETRY) return { none: true };
+    if (note?.none !== undefined && at >= note.none && at - note.none < NONE_RETRY) return { none: true };
     const usage = await get(c, "/usage", eight(signal)).then(customUsage).catch(() => undefined);
     const b = usage ?? await guess(c, signal, at, memo);
     if (b) result.money = { left: b.amount, unit: b.currency ?? "", at };

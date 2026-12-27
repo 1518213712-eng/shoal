@@ -42,10 +42,12 @@ export type Media = "play" | "next" | "prev" | "louder" | "quieter" | "mute";
  */
 export type RawKey = { k: "raw"; code: string; down: boolean; again?: true };
 export type Control = InputMsg | PointInput | { k: "media"; key: Media } | RawKey;
+/** 两路共用采集轮次和操作编号。旧客户端可能只带编号或都不带。 */
+type Action = { t: "input"; e: Control; id?: number; epoch?: number };
 export type FromPhone = Exclude<PhoneMsg, { t: "input" | "look" | "ping" | "rest" | "home" }>
   /** 切到后台。tell：App 还会一直连着等提醒，别过十分钟就收掉。 */
   | { t: "rest"; tell?: true }
-  | { t: "input"; e: Control }
+  | Action
   | { t: "look"; display?: string; quality?: Quality }
   /**
    * 手机现在要多细的画面。电脑在 ok.can 里报了 crisp 才发；不重开采集，画面不断，epoch 不变。
@@ -53,6 +55,12 @@ export type FromPhone = Exclude<PhoneMsg, { t: "input" | "look" | "ping" | "rest
    */
   | { t: "fit"; px?: number; quality?: Quality }
   | { t: "ping"; at: number; point?: true }
+  /** 接上以后说一声：中转的图可以切成小块送（PARCEL），也想知道画面走的哪条路（route）。老电脑不认识这句，当没听见。 */
+  | { t: "able"; parts: true }
+  /** 第 n 张图已经收到第 at 个字节。电脑按它回来的快慢决定路上放多少，和「画好了」的 ack 是两回事。 */
+  | { t: "got"; n: number; at: number }
+  /** 手机这头换了网络：走着中转就马上再试一次直连，不等下一轮。 */
+  | { t: "retry" }
   /** 人在不在看画面。false 停采集，连接、待确认、推送照旧，不算切到后台；true 接着传。连上后直接在对话页，就先发 false。 */
   | { t: "eyes"; on: boolean }
   | CallMsg;
@@ -60,20 +68,42 @@ export type FromPhone = Exclude<PhoneMsg, { t: "input" | "look" | "ping" | "rest
 export type Hello = PhoneHello & { kind?: "app" | "mac" };
 /** 同一个 Wi‑Fi 里找电脑：Bonjour 服务，实例名和 TXT 里的 id 都是 ok 里给的 near，不带电脑名字。 */
 export const NEAR = { type: "_shoal._tcp", v: "1" } as const;
-export type ToPhone = (Exclude<MacMsg, { t: "home" }> & { can?: Can[]; epoch?: number; local?: boolean; seq?: number; shape?: Shape; /** 这台电脑在局域网里报的随机编号。记住的 App 和 Mac 存下来，地址变了靠它找。 */ near?: string }) | BackMsg | PushMsg
+export type ToPhone = (Exclude<MacMsg, { t: "home" }> & { can?: Can[]; order?: number; epoch?: number; local?: boolean; seq?: number; shape?: Shape; /** 这台电脑在局域网里报的随机编号。记住的 App 和 Mac 存下来，地址变了靠它找。 */ near?: string }) | BackMsg | PushMsg
+  /** 画面走的哪条路，只发给说过 able 的。near：在电脑的「连接」页打开「在这个 Wi‑Fi 里随时能连」会更快，只有 App 走得了那扇门。 */
+  | { t: "route"; route: Route; near?: true }
+  | { t: "applied"; epoch: number; id: number }
   /** 另一台设备接手了：别自动连回去。只发给用过 desk.open 的，老客户端仍收 closed。 */
   | { t: "no"; why: "moved" };
+/** 切成小块的图：编号、从第几个字节起、一共多少字节，各 4 字节大端，后面是内容。来了新的编号，没收完的那张就不要了。类型接着 shared/remote.ts 的 FRAME 往下排。 */
+export const PARCEL = 2;
+/** 为什么在走中转。slow 直连还没通，failed 两边的网络打不通，lost 直连着断了。 */
+export type RouteWhy = "slow" | "failed" | "lost";
+/** 直连那一对地址各是怎么来的：host 本机的，srflx 从路由器外面看到的，prflx 打洞时才发现的。只说种类，不带地址。 */
+export type Route = { link: "direct"; pair?: string } | { link: "relay"; why: RouteWhy;
+  /** 两边从外面看是同一个地址，多半在同一个 Wi‑Fi 里。 */ same?: true };
 export type FromCapture = Exclude<HostOut, { t: "input" }>
-  & { epoch?: number; local?: boolean } | { t: "input"; e: Control }
+  & { epoch?: number; local?: boolean } | Action
   /** 动的时候长边该抓多大、两张至少隔多少毫秒。采集窗口看网速和编码定，后台转给输入助手。 */
-  | { t: "pace"; epoch: number; edge: number; gap: number };
+  | { t: "pace"; epoch: number; edge: number; gap: number }
+  /** 换了一条路，或者又试了一次直连。mine、theirs 是两边各找到了哪几种地址。 */
+  | { t: "route"; route: Route; mine: string; theirs: string; tries: number }
+  /** 正在路上的那张大图不用送完了，画面已经变了。 */
+  | { t: "cut" }
+  /** 一分钟里各段耗时的中位和九成位，毫秒。 */
+  | { t: "stats"; link: "direct" | "relay"; frames: number; ms: Record<string, [number, number]> };
 /**
  * still 是停着不动时长边最多发多少像素，后台按手机的 fit 算好：留了余量，封顶 STILL_MAX，没算这块屏幕自己有多大。
  * 有它就说明这次连接用过 fit。没有就是老客户端，按老尺寸发。
  */
 export type ToCapture = Exclude<HostIn, { t: "start" | "ack" }>
   /** lag：到手机一来一回最少多少毫秒，算吞吐时要扣掉。 */
-  | { t: "ack"; n: number; lag?: number }
+  /** cut：这一张没送完就停了，手机没见到。parts：手机收得下小块。 */
+  | { t: "ack"; n: number; lag?: number; cut?: true; parts?: true }
+  /** 人刚点了、打了字：路让给接下来的变化，大图先别发。parts：发到一半也停得下来。 */
+  | { t: "hot"; parts: boolean }
+  /** 手机没等到直连又要了一次中转：把眼前这张再送一遍，老 App 等不到图会从头重来。 */
+  | { t: "again" }
+  | { t: "retry" }
   | { t: "start"; display: string; quality: Quality; ice: { urls: string }[]; epoch?: number; still?: number }
   | { t: "fit"; quality: Quality; still: number };
 export const STILL_MAX = 4096;

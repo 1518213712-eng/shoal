@@ -49,7 +49,7 @@ export interface TrayLocal {
   /** 用默认应用打开。 */ "tray.open": [{ id: string }, object];
   /** 在访达里显示。 */ "tray.show": [{ id: string }, object];
   /** 放进这台电脑的剪贴板。 */ "tray.copy": [{ id: string }, object];
-  "tray.clear": [object, object];
+  "tray.clear": [{ ids: string[] }, object];
   "clip.state": [object, ClipState];
   /** 开的时候读一次剪贴板：系统要问，就趁人在电脑前问掉。 */
   "clip.auto": [{ on: boolean }, ClipState];

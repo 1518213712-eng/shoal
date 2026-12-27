@@ -7,17 +7,27 @@ import type { ChildProcess } from "node:child_process";
 import { hire, killTree } from "../own";
 
 export interface Proc { child: ChildProcess; send(v: unknown): void; stderr(): string; kill(): void }
-export function start(bin: string, args: string[], o: { cwd: string; env: NodeJS.ProcessEnv; profile?: string; line(v: Record<string, any>): void; close(code: number | null, error?: string, signal?: NodeJS.Signals): void }): Proc {
+export function start(bin: string, args: string[], o: { cwd: string; env: NodeJS.ProcessEnv; profile?: string; activity?(): void; line(v: Record<string, any>): void; close(code: number | null, error?: string, signal?: NodeJS.Signals): void }): Proc {
   const child = hire(o.profile ? "/usr/bin/sandbox-exec" : bin, o.profile ? ["-p", o.profile, bin, ...args] : args, { cwd: o.cwd, env: o.env, stdio: "pipe" });
   let buf = "", err = "", over = false;
   const one = (s: string) => { if (!s.startsWith("{")) return; let v: Record<string, any>; try { v = JSON.parse(s); } catch { return; } o.line(v); };
   const end = (code: number | null, error?: string) => { if (over) return; over = true; one(buf.trim()); o.close(code, error, child.signalCode ?? undefined); };
-  child.stdout!.setEncoding("utf8").on("data", (c: string) => { buf += c; for (let i; (i = buf.indexOf("\n")) >= 0; ) { const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1); one(l); } });
+  child.stdout!.setEncoding("utf8").on("data", (c: string) => { o.activity?.(); buf += c; for (let i; (i = buf.indexOf("\n")) >= 0; ) { const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1); one(l); } });
   // 只保留末尾，等数据到齐再清理跨块的颜色指令和凭据。
-  child.stderr!.setEncoding("utf8").on("data", (c: string) => { err = (err + c).slice(-6000); });
+  child.stderr!.setEncoding("utf8").on("data", (c: string) => { o.activity?.(); err = (err + c).slice(-6000); });
   child.stdin!.on("error", () => undefined);
   child.on("error", (e) => setImmediate(() => end(null, e.message)));
-  child.on("close", (code) => end(code));
+  // 独立进程可能一直占用管道，不能无限等待 close。
+  let late: NodeJS.Timeout | undefined;
+  child.once("exit", code => {
+    late = setTimeout(() => {
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      child.stdin?.destroy();
+      end(code);
+    }, 9000).unref();
+  });
+  child.once("close", code => { clearTimeout(late); end(code); });
   const stderr = () => {
     let text = sanitize(stripVTControlCharacters(err)).trim();
     for (const [key, value] of Object.entries(o.env)) {
@@ -25,7 +35,7 @@ export function start(bin: string, args: string[], o: { cwd: string; env: NodeJS
     }
     return text.replace(/(authorization|x-api-key)\s*[:=][^\n]*/gi, "$1: [redacted]");
   };
-  return { child, send: (v) => { if (!over) child.stdin!.write(`${JSON.stringify(v)}\n`); }, stderr, kill: () => killTree(child) };
+  return { child, send: (v) => { if (!over && child.stdin?.writable) child.stdin!.write(`${JSON.stringify(v)}\n`); }, stderr, kill: () => killTree(child) };
 }
 
 // 标准错误还混着启动、同步等日志。只用能归类的错误，原文留给可展开的详情。

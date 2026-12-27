@@ -9,7 +9,7 @@ import { language } from "../language";
 import { IMAGE_MAX } from "../carry/link";
 import fs from "node:fs";
 import path from "node:path";
-import { CODEX_EFFORTS, LEADS, unread, workerEffort, type AppState, type Calls, type Item, type Lang, type Member, type Push, type Step, type Talk } from "../../../product/contract";
+import { CODEX_EFFORTS, LEADS, unread, workerEffort, type AppState, type Calls, type Item, type Lang, type Member, type Push, type Step, type Talk, type ThreadPage } from "../../../product/contract";
 import { FRAME_MAX, OPEN, PAGE, type BackMsg, type CallMsg, type Desk, type DeskCalls, type DeskItem, type DeskPush, type DeskTalk, type JobCount, type OpenCall, type PushMsg } from "../../../product/desk";
 import { t } from "../../../product/i18n";
 import { keysOf, nth } from "../../../product/names";
@@ -24,6 +24,8 @@ export interface DeskOptions {
   calls: { [K in OpenCall]: Handler<Calls[K][0], Calls[K][1]> };
   subscribe(fn: (p: Push) => void): () => void;
   thread(id: string): Item[];
+  /** 末尾一页，或 before 前面的一页：不必读完整段对话。 */
+  tail?(id: string, o: { before?: string; limit?: number }): Promise<ThreadPage>;
   /** 列表不能为每段对话去读盘。 */
   cached?(id: string): Item[] | undefined;
   root(project: string): string | undefined;
@@ -237,6 +239,40 @@ function page(items: Item[], kept: Set<string>, before?: string) {
   return { items: result.reverse(), more: end > 0 };
 }
 const kept = (s: State, k: Talk) => new Set(s.projects.find(p => p.id === k.project)?.memo.map(m => m.id));
+type ThreadPush = Extract<Push, { thread: string }>;
+/** 一次读盘。late 是从开始读起收到的全部推送，读完并进这一页；first 是头一页。 */
+interface Reading {
+  first: boolean;
+  late: ThreadPush[];
+  size: number;
+  /** 攒得太多，或整段被换掉了：合不了，要重读。 */
+  lost?: boolean;
+}
+/**
+ * 把读盘期间的推送并进这一页，规矩和 store 一样：带 old 的原地换，不带的接到末尾，改了时间的也是挪到末尾。
+ * 快照可能已经包含前面几条，从头再放一遍结果不变。往前翻的页只留还在原处的，挪到末尾的已经另外推过。
+ */
+function catchUp(items: Item[], late: ThreadPush[], first: boolean) {
+  const rows = [...items];
+  for (const p of late) {
+    if (p.t === "thread-reset") continue;
+    const key = p.t === "item" ? p.item.id : p.id, i = rows.findLastIndex(x => x.id === key), row = rows[i];
+    if (p.t === "item") {
+      if (p.old) { if (row) rows[i] = p.item; continue; }
+      if (row) rows.splice(i, 1);
+      if (first) rows.push(p.item);
+    } else if (!row) continue;
+    else if (p.t === "item-gone") rows.splice(i, 1);
+    // 行是存储里的那一份，不能就地改。
+    else if (p.t === "add" && row.t === "say" && p.from <= row.text.length) rows[i] = { ...row, text: row.text.slice(0, p.from) + p.text };
+    else if (p.t === "step" && row.t === "steps") {
+      const list = [...row.list], at = list.findIndex(x => x.id === p.step.id);
+      list[at < 0 ? list.length : at] = p.step;
+      rows[i] = { ...row, list };
+    }
+  }
+  return rows;
+}
 const rate = Symbol();
 export const methods: ReadonlySet<string> = new Set<string>([...OPEN, "desk.open", "desk.close", "desk.thread", "desk.file", "desk.jobs", "desk.files", "desk.put", "desk.put.at", "desk.put.drop",
   "power.state", "power.do", "power.unlock", "power.awake", "wake",
@@ -259,7 +295,16 @@ export class DeskSession {
   private closed = false;
   private unsubscribe?: () => void;
   /** memos 是已经送到手机上的记忆条目。没送过的不补发：手机不认得，会接在最后面。 */
-  private current?: { id: string; talk: string; trails?: string; sent?: number; memos: Map<string, boolean> };
+  private current?: {
+    id: string; talk: string; trails?: string; sent?: number; memos: Map<string, DeskItem & { t: "memo" }>;
+    /** 手机手里这一段的编号，按它排的顺序。老手机见到不认识的编号一律接到末尾，所以排对要靠这边。 */
+    held: string[];
+    /** 从 held 中间挪到末尾或删掉的。front 里的原是最上面那条：手机可能还拿它当翻页的起点。 */
+    off: Set<string>; front: Set<string>;
+    readings: Set<Reading>;
+    /** 回包还没入队，这时来的推送先攒着，不能赶到它前面。 */
+    hold?: ThreadPush[];
+  };
   private trailTimer?: NodeJS.Timeout;
   private base = new Map<string, string>();
   private rows = new Map<string, string>();
@@ -384,14 +429,54 @@ export class DeskSession {
         const s = o.state();
         const k = s.talks.find(k => k.id === a.id || k.ses.some(x => x.id === a.id));
         check(k && available(s, k));
-        const result = page(o.thread(a.id), kept(s, k), a.before);
         if (a.before === undefined) {
           this.listen();
           clearTimeout(this.trailTimer);
-          this.current = { id: a.id, talk: k.id, trails: this.trails(k, this.row(s, k)), memos: new Map() };
+          this.current = { id: a.id, talk: k.id, trails: this.trails(k, this.row(s, k)), memos: new Map(), held: [], off: new Set(), front: new Set(), readings: new Set() };
         }
-        if (this.current?.id === a.id) for (const item of result.items) this.remember(item);
-        return result;
+        const current = this.current?.id === a.id ? this.current : undefined;
+        const reset = () => {
+          if (!this.current || this.current === current) this.emit({ t: "thread-reset", thread: a.id });
+          return { items: [], more: false };
+        };
+        // 推送攒得合不了、翻页的起点自己挪走或删掉了、这一页正好全被删掉，就再读一次。
+        for (let tries = 0; tries < 4; tries++) {
+          while (a.before !== undefined && current?.hold) await new Promise(resolve => setTimeout(resolve, 0));
+          const before = a.before !== undefined && current?.front.has(a.before) ? current.held[0] : a.before;
+          if (a.before !== undefined && (!before || current?.off.has(before) && current.held[0] !== before)) return reset();
+          const read: Reading | undefined = current && o.tail ? { first: a.before === undefined, late: [], size: 0 } : undefined;
+          if (read) current!.readings.add(read);
+          let done = false;
+          try {
+            const slice = o.tail && await o.tail(a.id, { before, limit: PAGE });
+            const state = slice ? o.state() : s, live = state.talks.find(t => t.id === k.id);
+            check(live && available(state, live) && (live.id === a.id || live.ses.some(x => x.id === a.id)));
+            done = true;
+            if (slice?.lost) return reset();
+            if (read?.lost) continue;
+            const memo = kept(state, live);
+            if (before !== undefined && read?.late.some(p => p.t === "item" ? !p.old && p.item.id === before : p.t === "item-gone" && p.id === before)) continue;
+            const result = slice ? page(read ? catchUp(slice.items, read.late, read.first) : slice.items, memo) : page(o.thread(a.id), memo, before);
+            // 帧装不下的留给下次，手机用实际收到的第一条续取。
+            result.more ||= !!slice?.more;
+            if (!result.items.length && result.more) continue;
+            if (current && this.current === current) {
+              const ids = result.items.map(x => x.id), got = new Set(ids);
+              current.held = [...ids, ...(a.before === undefined ? [] : current.held.filter(x => !got.has(x)))];
+              current.front.clear();
+              for (const item of result.items) this.remember(item);
+              if (read) this.seal(current, []);
+            }
+            return result;
+          } finally {
+            if (read && current) {
+              current.readings.delete(read);
+              // 头一页没读出来，这期间没推的补上，手机手里那份才接得住。
+              if (!done && read.first && this.current === current) this.seal(current, read.lost || tries ? [{ t: "thread-reset", thread: a.id }] : read.late);
+            }
+          }
+        }
+        return reset();
       }
       case "desk.put.at":
       case "desk.put.drop":
@@ -573,17 +658,35 @@ export class DeskSession {
     return summary(s, k, this.o);
   }
 
+  /** 先让调用方把回包入队，期间新来的推送也排在它后面。 */
+  private seal(current: NonNullable<DeskSession["current"]>, first: ThreadPush[]) {
+    // 两页挨着读完：前一页的定时器会一起放掉。
+    if (current.hold) { current.hold.push(...first); return; }
+    current.hold = first;
+    setTimeout(() => this.local(() => {
+      const list = current.hold ?? [];
+      delete current.hold;
+      if (this.current !== current || this.closed) return;
+      for (const p of list) this.deliver(p);
+      const s = this.o.state(), k = s.talks.find(k => k.id === current.talk);
+      if (k && available(s, k)) this.memos(s, k);
+    }), 0);
+  }
+
   private remember(item: DeskItem) {
-    if (item.t === "memo") this.current?.memos.set(item.id, !!item.on);
+    if (item.t === "memo") this.current?.memos.set(item.id, item);
+    else this.current?.memos.delete(item.id);
   }
 
   // 共同记忆改了，条目本身没变，存储不会再推一次。
   private memos(s: State, k: Talk) {
     const { id: thread, memos } = this.current!, now = kept(s, k);
     if (!memos.size) return;
-    for (const item of this.o.thread(thread)) {
-      if (item.t !== "memo" || !memos.has(item.id) || memos.get(item.id) === now.has(item.kept)) continue;
+    const known = this.o.tail ? memos.values() : this.o.cached?.(thread) ?? memos.values();
+    for (const item of known) {
+      if (item.t !== "memo" || !memos.has(item.id) || !!memos.get(item.id)?.on === now.has(item.kept)) continue;
       const row = limitItem(item, now);
+      if (!now.has(item.kept)) delete row.on;
       this.remember(row);
       this.emit({ t: "item", thread, item: row });
     }
@@ -698,7 +801,7 @@ export class DeskSession {
     }
     if (p.t === "project") {
       const s = this.o.state(), k = s.talks.find(k => k.id === current.talk);
-      if (k && k.project === p.project.id && available(s, k)) this.memos(s, k);
+      if (k && k.project === p.project.id && !current.hold && available(s, k)) this.memos(s, k);
       return;
     }
     if (!("thread" in p) || p.thread !== current.id) return;
@@ -707,6 +810,44 @@ export class DeskSession {
       this.current = undefined;
       return;
     }
+    if (current.readings.size || current.hold) {
+      // 存储里的行之后还会接着改，留下的得是这一刻的样子。
+      const copy = p.t === "item" || p.t === "step" ? structuredClone(p) : p;
+      let first = false;
+      for (const read of current.readings) {
+        first ||= read.first;
+        if (read.lost) continue;
+        // 读盘太慢或整段被替换时不再攒，限制积压量。
+        if (p.t === "thread-reset" || read.late.length >= 1000 || (read.size += bytes(p)) > FRAME_MAX * 4) Object.assign(read, { lost: true, late: [] });
+        else read.late.push(copy);
+      }
+      if (current.hold) { current.hold.push(copy); return; }
+      // 头一页会带上，不用另推。
+      if (first) return;
+    }
+    this.deliver(p);
+  }
+
+  /** 推给手机，同时记着它手里变成了什么样。 */
+  private deliver(p: ThreadPush) {
+    const current = this.current, s = this.o.state(), k = current && s.talks.find(k => k.id === current.talk);
+    if (!current || !k) return;
+    const { held } = current;
+    if (p.t === "thread-reset") { current.held = []; current.off.clear(); current.front.clear(); }
+    if (p.t === "item" || p.t === "item-gone") {
+      const key = p.t === "item" ? p.item.id : p.id, i = held.lastIndexOf(key);
+      // 页外的旧行改了：手机没有它，推过去会接在最后面。翻到那页时自然是新的。
+      if (p.t === "item" && p.old && i < 0) return;
+      if (i >= 0 && (p.t === "item-gone" || !p.old && i < held.length - 1)) {
+        held.splice(i, 1);
+        current.off.add(key);
+        if (!i) current.front.add(key);
+        // 挪到末尾的先撤掉再补：手机见到认识的编号只会原地换。
+        if (p.t === "item") this.emit({ t: "item-gone", thread: p.thread, id: key });
+      }
+      if (p.t === "item" && held.at(-1) !== key && !p.old) held.push(key);
+    }
+    if (p.t === "item-gone") current.memos.delete(p.id);
     switch (p.t) {
       case "item": {
         const item = limitItem(p.item, kept(s, k));

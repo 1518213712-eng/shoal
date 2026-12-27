@@ -87,17 +87,19 @@ it("拔电后马上重读电量，低于 20% 放开，接回来又顶住", async
 it("没有外壳报信，电量慢慢掉下去也看得见；没有理由时不去查", async () => {
   vi.useFakeTimers();
   const h = setup();
-  await vi.advanceTimersByTimeAsync(180_000);
+  // server 每分钟调用一次。
+  const tick = async () => { await vi.advanceTimersByTimeAsync(60_000); await h.power.refresh(); };
+  await tick(); await tick(); await tick();
   expect(h.run).not.toHaveBeenCalled();
   h.remote.standing = true;
   h.world.batt = battery(21);
-  await vi.advanceTimersByTimeAsync(60_000);
+  await tick();
   expect(h.held()).toBe(1);
   h.world.batt = battery(19);
-  await vi.advanceTimersByTimeAsync(60_000);
+  await tick();
   expect(h.held()).toBe(0);
   h.world.batt = "Now drawing from 'AC Power'\n-InternalBattery-0 19%; charging";
-  await vi.advanceTimersByTimeAsync(60_000);
+  await tick();
   expect(h.held()).toBe(1);
 });
 
@@ -261,4 +263,39 @@ it("五种事件分别到期，远端注入不冒充人在电脑前，同一轮�
   await h.power.shell({ t: "power", why: "ac", ac: true });
   await h.power.shell(discharge);
   expect(h.emit).toHaveBeenCalledOnce();
+});
+
+it("没有防睡需求时后台分钟检查和锁屏事件都不起进程", async () => {
+  const h = setup();
+  await h.power.refresh();
+  await h.power.shell({ t: "power", why: "lock", locked: true });
+  expect(h.power.info().locked).toBe(true);
+  expect(h.run).not.toHaveBeenCalled();
+});
+it("手机查询超时有明确回话，下一次可以重试", async () => {
+  vi.useFakeTimers();
+  const h = setup();
+  h.run.mockImplementationOnce(() => new Promise(() => {}));
+  const result = says(h.power.controls["power.state"]());
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(await result).toContain("超时");
+  expect(await says(h.power.controls["power.state"]())).toContain("暂时读不到");
+});
+it("锁屏和睡眠期间不再采集空闲秒数，恢复后只留一份定时器", async () => {
+  const { reportPower } = await import("../../../shell/src/power");
+  const { EventEmitter } = await import("node:events");
+  vi.useFakeTimers();
+  const idle = vi.fn(() => 5);
+  const monitor = Object.assign(new EventEmitter(), { isOnBatteryPower: () => false, getSystemIdleState: () => "active" as const, getSystemIdleTime: idle });
+  const stop = reportPower(monitor, () => {});
+  monitor.emit("lock-screen");
+  monitor.emit("suspend");
+  monitor.emit("resume");
+  vi.advanceTimersByTime(60000);
+  expect(idle).not.toHaveBeenCalled();
+  monitor.emit("unlock-screen");
+  vi.advanceTimersByTime(20000);
+  expect(idle).toHaveBeenCalledTimes(1);
+  stop();
+  expect(vi.getTimerCount()).toBe(0);
 });

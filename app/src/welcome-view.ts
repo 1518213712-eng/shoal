@@ -5,6 +5,7 @@ import type { World } from "./ascii-sharks/world";
 import { logo, seg } from "./bits";
 import { ai } from "./data";
 import { esc } from "./md";
+import { calm } from "./pace";
 import { Pool } from "./pool";
 import { S } from "./state";
 import { colorOf, soak } from "./water";
@@ -74,21 +75,22 @@ const rgb = (c: string) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16))
 class Tank {
   private pool = new Pool();
   private paint: AsciiRenderer;
-  private W = 0; private H = 0; private raf = 0; private last = 0; private night: boolean | null = null; private want: string[] = [];
+  private W = 0; private H = 0; private dirty = true; private night: boolean | null = null; private want: string[] = [];
   private watch = new ResizeObserver(() => this.size());
-  private calm = matchMedia("(prefers-reduced-motion: reduce)");
-  private wake = () => { cancelAnimationFrame(this.raf); this.last = 0; if (!document.hidden) this.raf = requestAnimationFrame(this.tick); };
+  private calm = calm;
+  private wake = () => { this.place(); };
   constructor(private canvas: HTMLCanvasElement) {
     this.paint = new AsciiRenderer(canvas); soak(this.paint); this.paint.setFontFamily('"SF Mono", ui-monospace, Menlo, monospace'); this.paint.deep = true;
     this.paint.over = (g) => this.names(g);
-    this.watch.observe(canvas); document.addEventListener("visibilitychange", this.wake); this.calm.addEventListener("change", this.wake);
-    this.size(); this.wake();
+    this.watch.observe(canvas);
+    this.calm.addEventListener("change", this.wake);
+    this.size();
   }
   show(ids: string[]) { if (ids.join() === this.want.join()) return; this.want = ids; this.place(); }
-  end() { cancelAnimationFrame(this.raf); this.watch.disconnect(); document.removeEventListener("visibilitychange", this.wake); this.calm.removeEventListener("change", this.wake); }
+  end() { this.watch.disconnect(); this.calm.removeEventListener("change", this.wake); }
   private size() {
     const w = this.canvas.clientWidth, h = this.canvas.clientHeight; if (!w || !h || (w === this.W && h === this.H)) return;
-    this.W = w; this.H = h; this.paint.resize(w, h, Math.min(2, devicePixelRatio || 1), 5); this.place(); if (this.calm.matches) this.wake();
+    this.W = w; this.H = h; this.paint.resize(w, h, Math.min(2, devicePixelRatio || 1), 5); this.place();
   }
   private place() {
     if (!this.W) return;
@@ -100,14 +102,16 @@ class Tank {
       if (this.calm.matches) { s.length = len; for (let k = 0; k < s.nodes.length / 2; k++) { s.nodes[k * 2] = s.duty.x - (len * k) / (s.nodes.length / 2 - 1); s.nodes[k * 2 + 1] = s.duty.y; } }
     });
     for (const s of [...this.pool.sharks]) if (!ids.includes(s.key)) { if (this.calm.matches) this.pool.remove(s.key); else { s.duty = { do: "hold", x: this.W + s.length * 2.2, y: s.nodes[1]! }; s.settled = 0; } }
-    this.pool.sort(); if (this.calm.matches) this.wake();
+    this.pool.sort();
+    this.dirty = true;
   }
   private names(g: CanvasRenderingContext2D) {
     g.font = '12px "SF Mono", ui-monospace, Menlo, monospace'; g.textAlign = "center"; g.fillStyle = S.night ? "#ced5dc" : "#38414b";
     for (const s of this.pool.sharks) if (s.key) g.fillText(ai(s.key).name, s.nodes[0]! - s.length / 2, Math.min(this.H - 12, s.nodes[1]! + s.length * 0.24 + 18));
   }
-  private tick = (now: number) => {
-    const dt = this.last ? Math.min(0.05, (now - this.last) / 1000) : 0.016; this.last = now;
+  tick(dt: number) {
+    if (this.calm.matches && !this.dirty && this.night === S.night) return;
+    this.dirty = false;
     if (this.night !== S.night) { this.night = S.night; this.paint.setTheme(S.night ? "dark" : "light"); }
     for (const s of this.pool.sharks) {
       const skin = s.key ? rgb(colorOf(s.key)) : S.night ? [150, 156, 164] as [number, number, number] : [92, 100, 110] as [number, number, number];
@@ -115,10 +119,11 @@ class Tank {
       if (!this.want.includes(s.key) && (s.key || this.want.length) && s.nodes[0]! - s.length > this.W) this.pool.remove(s.key);
     }
     if (this.W) { if (!this.calm.matches) this.pool.step(dt); this.paint.render(this.pool as unknown as World, dt); }
-    if (!this.calm.matches) this.raf = requestAnimationFrame(this.tick);
-  };
+  }
 }
 let tank: Tank | null = null, drawn = -1;
+
+export function stepWelcome(dt: number) { tank?.tick(calm.matches ? 0 : Math.min(dt, 0.05)); }
 
 export function closeWelcomeView(root: HTMLElement) { tank?.end(); tank = null; drawn = -1; root.replaceChildren(); }
 

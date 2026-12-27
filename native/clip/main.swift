@@ -68,7 +68,7 @@ func handedOver(_ type: NSPasteboard.PasteboardType) -> Bool {
 }
 
 /// prompt：0 系统会弹窗就不读；1 从没问过的可以让它问这一次；2 每次都问也读。
-struct Limits { let prompt: Int, text: Int, image: Int }
+struct Limits { let prompt: Int, text: Int, image: Int, known: Int? }
 
 func get(_ board: NSPasteboard, output: String, limits: Limits) throws -> Reply {
     let count = board.changeCount
@@ -98,6 +98,9 @@ func content(_ board: NSPasteboard, count: Int, output: String, limits: Limits) 
     // 第二项也可能是保密标记，检查完所有类型才能取数据。
     guard !hidden() else { throw Failure.protected }
     guard !items.contains(where: { $0.types.contains(.fileURL) }) else { throw Failure.unsupported }
+    // 保密标记可以在编号不变时补上。核对完类型才能复用内容。
+    guard count == board.changeCount else { throw Failure.changed }
+    if limits.known == count { return ["count": count, "error": "same"] }
     let kind: String, data: Data
     let images: [NSPasteboard.PasteboardType] = [.png, .tiff] + first.types.filter {
         UTType($0.rawValue)?.conforms(to: .image) == true
@@ -173,11 +176,9 @@ func clone() throws -> Reply {
 
 /// 一直盯着编号，变了报一行。只看编号，不读内容，系统不会为这个问人。
 func watch(_ board: NSPasteboard, every: TimeInterval) -> Never {
-    // 标准输入只当生命线：后台没了它就断，这边跟着退，不留孤儿。
-    Thread.detachNewThread {
-        while !FileHandle.standardInput.availableData.isEmpty {}
-        exit(0)
-    }
+    // 查询和编号通知共用主线程，避免并发访问 AppKit。管道断了就退出。
+    var pipe = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+    var buffer = Data()
     signal(SIGPIPE, SIG_IGN)
     func say(_ value: Reply) {
         guard var line = try? JSONSerialization.data(withJSONObject: value) else { return }
@@ -190,10 +191,25 @@ func watch(_ board: NSPasteboard, every: TimeInterval) -> Never {
     var boot = [CChar](repeating: 0, count: max(size, 1))
     sysctlbyname("kern.bootsessionuuid", &boot, &size, nil, 0)
     var last = board.changeCount
-    say(["count": last, "boot": String(cString: boot)])
+    say(["count": last, "boot": String(cString: boot), "queries": true])
     while true {
-        Thread.sleep(forTimeInterval: every)
+        let result = poll(&pipe, 1, Int32(min(every * 1000, 60000)))
+        if result < 0 { if errno == EINTR { continue }; exit(1) }
         autoreleasepool {
+            if result > 0 {
+                let chunk = FileHandle.standardInput.availableData
+                if chunk.isEmpty { exit(0) }
+                buffer.append(chunk)
+                if buffer.count > 65536 { exit(1) }
+                while let end = buffer.firstIndex(of: 10) {
+                    let line = buffer[..<end]
+                    buffer.removeSubrange(...end)
+                    guard let req = try? JSONSerialization.jsonObject(with: line) as? Reply,
+                          let op = req["op"] as? String, op == "get" || op == "status" else { exit(1) }
+                    let answer = (try? handle(board, req, named: false)) ?? ["error": "failed"]
+                    say(["reply": answer])
+                }
+            }
             let now = board.changeCount
             if now != last { last = now; say(["count": now]) }
         }
@@ -221,6 +237,10 @@ func run() throws -> Reply {
     if let every { watch(board, every: every) }
     let input = FileHandle.standardInput.readDataToEndOfFile()
     guard let req = try JSONSerialization.jsonObject(with: input) as? Reply else { throw Failure.invalid }
+    return try handle(board, req, named: named)
+}
+
+func handle(_ board: NSPasteboard, _ req: Reply, named: Bool) throws -> Reply {
     let objects: [NSPasteboardWriting]
     var written: String?
     switch req["op"] as? String {
@@ -230,10 +250,8 @@ func run() throws -> Reply {
         return [:]
     case "get":
         guard let path = req["output"] as? String else { throw Failure.invalid }
-        // 编号没变，手里那份还作数，不用再读一遍内容。
-        if let known = req["known"] as? Int, known == board.changeCount { return ["count": known, "error": "same"] }
         return try get(board, output: path, limits: Limits(prompt: req["prompt"] as? Int ?? 0,
-            text: req["text"] as? Int ?? limit, image: req["image"] as? Int ?? limit))
+            text: req["text"] as? Int ?? limit, image: req["image"] as? Int ?? limit, known: req["known"] as? Int))
     case "text":
         guard let value = req["text"] as? String else { throw Failure.invalid }
         objects = [value as NSString]

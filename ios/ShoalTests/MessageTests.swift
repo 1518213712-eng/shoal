@@ -10,7 +10,7 @@ final class MessageTests: XCTestCase {
         for i in inputs { XCTAssertTrue(try check("input", i.json), "\(i)"); XCTAssertTrue(try check("phone", PhoneMsg.input(i).json)) }
         let all: [PhoneMsg] = [
             .answerSdp("v=0"), .ice(IceCandidate(candidate: "c", sdpMid: "0", sdpMLineIndex: 0, usernameFragment: "u")), .ice(IceCandidate(candidate: "c")), .relay, .ack(1), .look(display: "12", quality: .smooth), .look(display: nil, quality: .sharp), .look(display: nil, quality: nil), .fit(px: 320, quality: .auto), .fit(px: 16384, quality: .sharp), .fit(px: nil, quality: .smooth),
-            .answer(id: "a", ok: true, picks: nil), .answer(id: "a", ok: false, picks: nil), .answer(id: "a", ok: true, picks: ["上面"]), .watch("t"), .watch(nil), .ping(1_790_000_000_000), .rest(tell: false), .rest(tell: true), .bye,
+            .answer(id: "a", ok: true, picks: nil), .answer(id: "a", ok: false, picks: nil), .answer(id: "a", ok: true, picks: ["上面"]), .watch("t"), .watch(nil), .ping(1_790_000_000_000), .rest(tell: false), .rest(tell: true), .bye, .able, .got(3, at: 16384), .retry,
         ]
         for m in all { XCTAssertTrue(try check("phone", m.json), "\(m)") }
         XCTAssertTrue(try check("hello", ["name": "iPhone"])); XCTAssertTrue(try check("hello", ["name": "iPhone", "token": "t", "was": "dev"]))
@@ -23,7 +23,7 @@ final class MessageTests: XCTestCase {
     }
     func testParsesEveryMacMessage() throws {
         let list = try XCTUnwrap(ask(["op": "mac"])["list"] as? [String])
-        XCTAssertEqual(list.count, 17)
+        XCTAssertEqual(list.count, 18)
         var seen: [String] = []
         for raw in list {
             switch try XCTUnwrap(MacMsg.parse(Array(raw.utf8)), raw) {
@@ -33,16 +33,18 @@ final class MessageTests: XCTestCase {
             case let .no(w): seen.append(w.rawValue)
             case let .offer(s): seen.append("offer"); XCTAssertEqual(s, "v=0")
             case let .ice(c): seen.append("ice"); XCTAssertEqual(c, IceCandidate(candidate: "candidate:1", sdpMid: "0", sdpMLineIndex: 0))
-            case let .look(d, w, h, l): seen.append("look"); XCTAssertEqual(d, "2"); XCTAssertEqual(w / h, 16 / 9, accuracy: 0.001); XCTAssertEqual(l, .direct)
+            case .applied: seen.append("applied")
+            case let .look(d, w, h, l, _): seen.append("look"); XCTAssertEqual(d, "2"); XCTAssertEqual(w / h, 16 / 9, accuracy: 0.001); XCTAssertEqual(l, .direct)
             case let .perms(s, i): seen.append("perms"); XCTAssertTrue(s); XCTAssertFalse(i)
             case let .asks(l): seen.append("asks"); XCTAssertEqual(l[0].detail, "npm test -- 🐟"); XCTAssertEqual(l[0].why, "要跑"); XCTAssertTrue(l[1].isMulti && l[1].onMacOnly && l[1].isQuestion); XCTAssertEqual(l[1].options, [.init(title: "上面", why: "显眼", best: true), .init(title: "下面")])
             case let .board(t): seen.append("board"); XCTAssertEqual(t[0].more, 2); XCTAssertEqual(t[0].shown, .ask)
             case let .detail(t): seen.append("detail"); XCTAssertEqual(t.steps?.count, 2); XCTAssertNil(t.steps?[1].ok); XCTAssertEqual(t.all?[0].result, "好了"); XCTAssertEqual(t.last, "排好了")
             case let .cursor(x, y): seen.append("cursor"); XCTAssertEqual([x, y], [0.25, 0.75])
             case let .pong(at): seen.append("pong"); XCTAssertEqual(at, 1234)
+            case let .route(r): seen.append("route"); XCTAssertEqual(r, Route(link: .relay, why: .lost, near: true))
             }
         }
-        XCTAssertEqual(Set(seen).count, 17)
+        XCTAssertEqual(Set(seen).count, 18)
     }
     func testUnknownAndBrokenMessagesAreIgnored() {
         for raw in ["", "[]", "{}", #"{"t":"home","id":"x","key":"y"}"#, #"{"t":"look"}"#, #"{"t":"cursor","x":2,"y":0}"#, #"{"t":"no","why":"新的"}"#, #"{"t":"ok"}"#] { XCTAssertNil(MacMsg.parse(Array(raw.utf8)), raw) }

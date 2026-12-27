@@ -16,20 +16,32 @@ export function reportPower(monitor: Monitor, send: Send) {
       const state = why === "lock" ? "locked" : why === "unlock" ? "active" : monitor.getSystemIdleState(1);
       if (state !== "unknown") message.locked = state === "locked";
     } catch {}
+    if (why === "start") locked = message.locked === true;
     send(message);
   };
+  let locked = false, sleeping = false, timer: ReturnType<typeof setInterval> | undefined;
+  const track = () => {
+    clearInterval(timer);
+    if (locked || sleeping) return;
+    timer = setInterval(() => {
+      try {
+        const secs = monitor.getSystemIdleTime();
+        if (Number.isSafeInteger(secs) && secs >= 0) send({ t: "idle", secs });
+      } catch {}
+    }, 20_000);
+  };
   const listeners = Object.entries(events).map(([event, why]) => {
-    const fn = () => report(why);
+    const fn = () => {
+      if (why === "lock" || why === "unlock") locked = why === "lock";
+      if (why === "suspend" || why === "resume") sleeping = why === "suspend";
+      if (why !== "ac" && why !== "battery") track();
+      report(why);
+    };
     monitor.on(event, fn);
     return () => monitor.off(event, fn);
   });
-  const timer = setInterval(() => {
-    try {
-      const secs = monitor.getSystemIdleTime();
-      if (Number.isSafeInteger(secs) && secs >= 0) send({ t: "idle", secs });
-    } catch {}
-  }, 20_000);
   report("start");
+  track();
   return () => { clearInterval(timer); for (const remove of listeners) remove(); };
 }
 

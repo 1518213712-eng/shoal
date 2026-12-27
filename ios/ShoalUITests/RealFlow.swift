@@ -158,7 +158,7 @@ final class RealFlow: PhoneCase {
         XCTAssertEqual(px, Int((app.frame.width * UIScreen.main.scale).rounded()), accuracy: 1)
         // 后台按 fit 算：留四分之一余量，取到 64 的倍数。fit 到之前已经发了 1920 的，眼前那张更清楚，电脑不重发
         XCTAssertTrue(look().feed.contains { $0.what == "fit" }, "后台没把 fit 交给助手")
-        XCTAssertTrue([1920, max(1280, (px * 5 / 4 + 63) / 64 * 64)].contains(last?.size.first ?? 0), "后台没按 fit 给")
+        XCTAssertTrue([1920, max(1280, (px * 5 / 4 + 63) / 64 * 64)].contains(last?.size.first ?? 0), "后台没按 fit 给，fit \(px)，画面 \(last?.size ?? [])")
         print("清晰度：\(way)连上 → fit \(fit?.a.joined(separator: " ") ?? "")，收到 \(last?.a.joined(separator: "×") ?? "")")
 
         // 触屏模式整块都是画面，两根手指才都落在上面
@@ -174,10 +174,21 @@ final class RealFlow: PhoneCase {
         let took = (full?.t ?? .max / 2) - (asked?.t ?? 0) + 150
         print("清晰度：\(way)放大 \(String(format: "%.1f", Double(big) / Double(px))) 倍（fit \(big)）→ 停手 \(took) 毫秒后收到 3024×1964"); XCTAssertLessThan(took, 1500)
 
-        sleep(1); from = look().now; ctl("blink", ["on": "1"]); usleep(3_300_000); ctl("blink", ["on": "0"])
+        // 中转每次补图后至少休息一秒，延长观察时间，仍须收到至少四张原生图。
+        let blinkSeconds = relay ? 8 : 3
+        sleep(1); from = look().now; ctl("blink", ["on": "1"]); usleep(useconds_t(blinkSeconds * 1_000_000 + 300_000)); ctl("blink", ["on": "0"])
         let blinks = look(from).notes.filter(\.frame)
-        print("清晰度：\(way)光标闪 3 秒 → 收到 \(blinks.count) 张，尺寸 \(Set(blinks.map { $0.a.joined(separator: "×") }).sorted())")
-        XCTAssertGreaterThanOrEqual(blinks.count, 4); XCTAssertTrue(blinks.allSatisfy { $0.size == native })
+        print("清晰度：\(way)光标闪 \(blinkSeconds) 秒 → 收到 \(blinks.count) 张，尺寸 \(Set(blinks.map { $0.a.joined(separator: "×") }).sorted())")
+        XCTAssertGreaterThanOrEqual(blinks.count, 4)
+        if relay {
+            var last = from + 500
+            for blink in blinks {
+                XCTAssertLessThanOrEqual(blink.t - last, 3000)
+                last = blink.t
+            }
+            XCTAssertLessThanOrEqual(from + 8000 - last, 3000)
+        }
+        XCTAssertTrue(blinks.allSatisfy { $0.size == native })
 
         sleep(1); from = look().now; ctl("want", ["v": "scroll"]); sleep(3); ctl("want", ["v": "still"]); sleep(3)
         let rolled = look(from), stop = rolled.feed.last { $0.what == "still" }?.t ?? 0, moving = rolled.notes.filter { $0.frame && $0.t < stop }
@@ -207,6 +218,115 @@ final class RealFlow: PhoneCase {
         print("清晰度：\(way)换三档录了 \(dark["frames"] ?? 0) 帧，最暗 \(low)、最亮 \(high)，重开采集 \(starts) 次，位置 \(place ?? [])")
         XCTAssertGreaterThan(dark["frames"] as? Int ?? 0, 5); XCTAssertGreaterThan(low, high * 0.8, "有黑帧"); XCTAssertEqual(starts, 0); XCTAssertEqual(quiet.notes.filter { $0.what == "look" }.count, 0)
     }
+    private func startPicture(detour: Bool) {
+        app.launchArguments += ["-trace", "-clarity", "auto"]
+        if detour { app.launchArguments.append("-lossProbe") }
+        XCTAssertNil(ctl("eye", ["on": "1"])["error"])
+        if detour { XCTAssertNil(ctl("detour")["error"]) }
+        pair(); tap("screen"); see(item("chat"))
+        waitFrame("直连画面", from: 0, 30) { $0.what == "video" }
+        until("已走直连", 20) { _ in (self.remote()["phone"] as? [String: Any])?["link"] as? String == "direct" }
+    }
+
+    private func checkHistory() throws {
+        tap("chat"); see(item("draft")); tap("sidebar")
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'talk' AND label CONTAINS '重构七天预报卡片与接口'")).firstMatch
+        see(row); row.tap()
+        see(app.staticTexts["联调编号 44"])
+        let older = app.buttons["更早的消息"]
+        for _ in 0..<12 {
+            if older.exists && older.isHittable { break }
+            app.swipeDown(velocity: .fast)
+        }
+        XCTAssertTrue(older.isHittable)
+        see(app.staticTexts["联调编号 5"])
+        older.tap()
+        XCTAssertTrue(older.waitForNonExistence(timeout: 8))
+        for _ in 0..<5 where !app.staticTexts["联调编号 0"].isHittable { app.swipeDown() }
+        see(app.staticTexts["联调编号 0"])
+        // 两版都靠界面验收。每屏与上一屏留有重叠，逐个核对页缝和所有可见行。
+        func rows(_ node: XCUIElementSnapshot) -> [Int] {
+            if node.elementType == .staticText, node.label.hasPrefix("联调编号 "),
+               let n = Int(node.label.dropFirst(5)) { return [n] }
+            return node.children.flatMap(rows)
+        }
+        var last = -1
+        for _ in 0..<24 {
+            let page = rows(try app.snapshot())
+            let first = try XCTUnwrap(page.first)
+            XCTAssertLessThanOrEqual(first, last + 1)
+            XCTAssertEqual(page, Array(first..<(first + page.count)))
+            last = try XCTUnwrap(page.last)
+            if last == 44 { break }
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.68))
+            start.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.32)), withVelocity: .slow, thenHoldForDuration: 0.15)
+        }
+        XCTAssertEqual(last, 44)
+        print("联调：长对话 45 条，向前翻一页，编号连续无重复")
+    }
+
+    func testCompatibility() throws {
+        until("演示对话已就绪") { _ in self.talk("重构七天预报卡片与接口") != nil }
+        XCTAssertNil(ctl("history")["error"])
+        startPicture(detour: false)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.62)).tap()
+        tap("keyboard"); see(app.keyboards.firstMatch)
+        let field = app.textViews["keyfield"]; see(field); field.typeText("abc")
+        until("点击和文字按序到达") { _ in self.ctl("hits")["hits"] as? String == "clickabc" }
+        tap("hidekeys")
+        door("off"); until("连接已断") { _ in !self.online }
+        let at = look().now
+        door("on")
+        let frame = waitFrame("重连后重新看到画面", from: at, 30) { $0.what == "video" }
+        XCTAssertTrue(online)
+        XCTAssertEqual(ctl("hits")["hits"] as? String, "clickabc")
+        try checkHistory()
+        XCTAssertEqual(ctl("hits")["hits"] as? String, "clickabc")
+        print("联调：配对、直连画面、点击和文字各一次，重新开门后到直连画面 \((frame?.t ?? 0) - at) ms")
+    }
+
+    func testDirectRecovery() throws {
+        startPicture(detour: true)
+        var relays = [Int](), returns = [Int]()
+        for i in 1...3 {
+            sleep(2)
+            let broken = ctl("break")
+            let at = try XCTUnwrap(broken["at"] as? Int)
+            XCTAssertGreaterThan(broken["packets"] as? Int ?? 0, 0)
+            let jpeg = try XCTUnwrap(waitFrame("中转画面", from: at) { $0.what == "jpeg" })
+            let video = try XCTUnwrap(waitFrame("恢复直连画面", from: jpeg.t, 25) { $0.what == "video" })
+            sleep(1)
+            let notes = look(at).notes
+            let relay = try XCTUnwrap(notes.first { $0.what == "relay" })
+            let direct = try XCTUnwrap(notes.first { $0.what == "direct" && $0.t >= relay.t })
+            let input = try XCTUnwrap(notes.first { $0.what == "input" })
+            XCTAssertLessThan(input.t, relay.t)
+            XCTAssertEqual(ctl("hits")["hits"] as? String, String(repeating: "clickDUabc", count: i))
+            relays.append(relay.t - at); returns.append(direct.t - relay.t)
+            print("联调：第 \(i) 轮输入 +\(input.t - at) ms，切中转 \(relay.t - at) ms，再回直连 \(direct.t - relay.t) ms，首帧 \(jpeg.t - at)/\(video.t - jpeg.t) ms，单击、Shift 按下和松开、文字各一次")
+        }
+        XCTAssertLessThanOrEqual(relays.sorted()[1], 1500)
+        XCTAssertLessThanOrEqual(returns.sorted()[1], 5000)
+    }
+    func testShortLoss() throws {
+        startPicture(detour: true)
+        for i in 1...3 {
+            sleep(2)
+            let broken = ctl("break", ["short":"1"])
+            let at = try XCTUnwrap(broken["at"] as? Int)
+            XCTAssertGreaterThan(broken["packets"] as? Int ?? 0, 0)
+            sleep(2)
+            let video = try XCTUnwrap(waitFrame("短断后直连画面", from: at + 1000) { $0.what == "video" })
+            let notes = look(at).notes
+            let input = try XCTUnwrap(notes.first { $0.what == "input" })
+            XCTAssertLessThan(input.t - at, 1000)
+            XCTAssertFalse(notes.contains { $0.what == "relay" || $0.what == "jpeg" })
+            let result = ctl("hits")
+            XCTAssertGreaterThan(result["dropped"] as? Int ?? 0, 0)
+            XCTAssertEqual(result["hits"] as? String, String(repeating: "clickDUabc", count: i))
+            print("联调：第 \(i) 轮短断一秒，输入 +\(input.t - at) ms，恢复后 \(video.t - at - 1000) ms 收到直连画面，未切中转")
+        }
+    }
     func testClarityDirect() { clarity(relay: false) }
     func testClarityRelay() { clarity(relay: true) }
 
@@ -217,7 +337,8 @@ final class RealFlow: PhoneCase {
         let project = talk("首页布局重排")!["project"] as! String
         let id = api("talk.send", ["project": project, "to": "new", "mode": "split", "boss": "claude", "model": "claude-opus-5-5", "effort": "high", "perm": "ask", "text": "小卡片放哪儿，问我"])["talk"] as? String
         XCTAssertNotNil(id)
-        until("问出来了", 30) { l in (l["talks"] as? [[String: Any]])?.contains { $0["id"] as? String == id && $0["state"] as? String == "wait" } == true }
+        // 提问已经送到时，对话摘要仍可能是 work，按本次对话的待答项判断。
+        until("问出来了", 30) { l in (l["talks"] as? [[String: Any]])?.contains { $0["id"] as? String == id && $0["asking"] as? Bool == true } == true }
         sleep(1); _ = widget(wide: true); sleep(12)
         let line = board.descendants(matching: .any).matching(NSPredicate(format: "label MATCHES '在做 [0-9]+，等你 [1-9][0-9]*'")).firstMatch
         see(line, 20); print("联调：小组件上写着 \(line.label)"); keepShot("real-widget")

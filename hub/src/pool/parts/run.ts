@@ -11,6 +11,8 @@ import { newId, type Native, type Saved } from "../store";
 import { MIN, userMcpFor, type Plan, type QuotaChoice, bad, lively, PoolState } from "./state";
 import { getMember, engineEffortFor } from "./models";
 import { subscription } from "./sync";
+import { holdForDisk } from "./control";
+import { status } from "./pause";
 import { flush } from "./messages";
 import { refresh, addNote } from "./settle";
 import { tool } from "./tools";
@@ -73,6 +75,14 @@ export async function run(
       refresh(ctx, s);
     }
   };
+  let retryUntil: number | undefined;
+  const progress = () => {
+    beat();
+    if (retryUntil !== undefined) {
+      retryUntil = undefined;
+      status(ctx, s, job?.id);
+    }
+  };
   const closeQuota = () => {
     if (quotaId && ctx.waits.has(quotaId)) close(ctx, quotaId);
   };
@@ -96,9 +106,18 @@ export async function run(
   };
   try {
     const engineEffort = engineEffortFor(ctx, o.m, o.model, o.effort);
-    const launch = await ctx.o.accounts.launch(o.m.id, modelArg(of ?? o.m, o.model, engineEffort));
+    const opening = ctx.o.accounts.launch(o.m.id, modelArg(of ?? o.m, o.model, engineEffort));
+    // 准备账号时也能停止。迟到的资源由原请求释放，不能交给下一轮。
+    let cancel!: () => void;
+    const cancelled = new Promise<undefined>(resolve => { cancel = () => resolve(undefined); });
+    o.hold({ stop: cancel, say: () => false, done: cancelled.then(() => ({ ok: false, stopped: true })) });
+    const launch = await Promise.race([opening, cancelled]);
+    if (!launch) {
+      void opening.then(x => x.close()).catch(() => undefined);
+      return { ok: false, stopped: true, why: "you" };
+    }
     const files = o.skillFiles ?? [];
-    // 等账号准备好时，用户可能已叫停或关掉后台。此时还没有 Run 能供 halt/shut 停止。
+    // 账号准备完成和停止可能在同一轮事件循环里发生。
     const live = lively(ctx, s);
     const stopped = plan ? live.stop.get(plan.job.id) : live.halt;
     if (ctx.closing || stopped || !ctx.store.talks.has(s.talk.id)) {
@@ -111,6 +130,12 @@ export async function run(
     }
     // 订阅账号沿用自己的 MCP 配置，API 账号由引擎隔离。
     const userMcp = userMcpFor(of);
+    const initial = new Set(s.back.sent);
+    const acknowledge = (ids: Set<string>) => {
+      if (job || ctx.closing || lifetime.signal.aborted || !s.back.sent?.some(id => ids.has(id))) return;
+      s.back.sent = s.back.sent.filter(id => !ids.has(id));
+      if (!ctx.store.commit(s)) holdForDisk(ctx, s);
+    };
     const r = ctx.o.start({
       userMcp,
       skillRoots: files.map((f) => path.dirname(f)),
@@ -128,6 +153,13 @@ export async function run(
       tools: [...o.tools, ...(files.length ? [READ_SKILL] : [])],
       ...(nat.id ? { session: nat.id } : {}),
       on: {
+        activity: beat,
+        retry: (tries, max, delay) => {
+          if (stopping || lifetime.signal.aborted) return;
+          beat();
+          retryUntil = at + Math.min(Math.max(0, delay), 30 * MIN);
+          status(ctx, s, job?.id, { who: o.m.id, job: job?.id, why: "busy", tries, since: at, next: retryUntil, api: { max } });
+        },
         notice: (text) => ctx.o.push({ t: "oops", text }),
         session: (id) => {
           nat.id = id;
@@ -138,17 +170,17 @@ export async function run(
           } else ctx.store.saveTalk(s, true);
         },
         text: (d) => {
-          beat();
+          progress();
           say(d);
         },
-        think: beat,
+        think: progress,
         pause: () => {
           if (head) flushTitle(true);
           scribe.pause();
         },
         step: (id, verb, what, file) => {
           // 它先动手、后说话的时候，标题那一行还没来：缓冲里有字才结
-          beat();
+          progress();
           busy.add(id);
           if (head) flushTitle(true);
           scribe.step(id, verb, what, file);
@@ -191,14 +223,18 @@ export async function run(
             ctx.store.saveTalk(s);
           }
         },
-        heard: () => {
-          if (!job) lively(ctx, s).unheard.shift();
+        accepted: () => acknowledge(initial),
+        heard: (id = live.unheard[0]) => {
+          if (job || !id || lifetime.signal.aborted || !live.unheard.includes(id)) return;
+          live.unheard = live.unheard.filter(x => x !== id);
+          acknowledge(new Set([id]));
         },
         ask: (q) => {
           beat();
           return askUser(ctx, s, o.m.id, o.perm, q, mine, job, o.skillFiles).finally(beat);
         },
         call: async (name, args) => {
+          if (lifetime.signal.aborted) return bad("This turn has ended.");
           beat();
           if (name === READ_SKILL.name) {
             const skill = str(args.name);
@@ -229,6 +265,8 @@ export async function run(
             }
           }
           if (job) return bad("No such worker tool.");
+          // 自带工具没有厂商的 step 事件，但调用本身已经证明收到了消息。
+          scribe.any = true;
           return tool(ctx, s, name, args, nat, files);
         },
       },
@@ -249,7 +287,7 @@ export async function run(
     const waiting = () => [...mine].some((id) => ctx.waits.has(id));
     watch = setInterval(
       () => {
-        if (stopping || Date.now() - at < limit || busy.size || waiting()) return;
+        if (stopping || Date.now() - Math.max(at, retryUntil ?? 0) < limit || busy.size || waiting()) return;
         stuck = true;
         ctx.o.log(`stalled: ${o.m.id}`);
         stop();
@@ -268,7 +306,7 @@ export async function run(
     const checkQuota = () => {
       if (stopping || ctx.closing) return;
       const dry = quotaDry(ctx, o.m.id),
-        quiet = Date.now() - at;
+        quiet = Date.now() - Math.max(at, retryUntil ?? 0);
       if (dry && plan && !plan.asked && !quotaId) quotaId = askQuota(ctx, plan, o.m, true, stopForQuota);
       if (busy.size || waiting()) return;
       if (dry && quiet >= limit / 8) stopForQuota();
@@ -280,6 +318,7 @@ export async function run(
     checkQuota();
     dryWatch = setInterval(checkQuota, Math.min(1000, limit / 8));
     const end = await r.done;
+    if (retryUntil !== undefined) progress();
     flushTitle(true);
     // 诊断信息不算模型输出，否则会把未送达的输入误记为已读。
     if (end.detail && !stuck && !quotaStopped && !ctx.closing) {
@@ -293,11 +332,13 @@ export async function run(
     if (quotaStopped && (quotaChoice || !end.ok))
       return { ok: false, why: "quota", error: t("{name} 额度已用尽", { name: o.m.name }), quotaStopped, quotaChoice };
     return stuck
-      ? { ok: false, why: "error", error: t("{n} 分钟无响应，已自动停止", { n: Math.max(1, Math.round(limit / MIN)) }) }
+      ? { ok: false, why: "error", silent: true, error: t("连续三次等待 {n} 分钟都没有回应，已停止重试", { n: Math.max(1, Math.round(limit / MIN)) }) }
       : end;
   } catch (e) {
-    return { ok: false, why: "error", error: (e as Error).message };
+    ctx.o.log("引擎回合异常中断");
+    return { ok: false, why: "error", error: e instanceof Error ? e.message : t("本轮未完成") };
   } finally {
+    if (retryUntil !== undefined) progress();
     lifetime.abort();
     clearInterval(watch);
     clearInterval(dryWatch);
@@ -305,7 +346,7 @@ export async function run(
     // 人都走了，它留下的确认框答了也没用
     for (const id of mine) if (ctx.waits.has(id)) close(ctx, id);
     scribe.end();
-    ctx.store.saveTalk(s);
+    if (!ctx.closing && !ctx.store.commit(s, scribe.thread)) holdForDisk(ctx, s);
     spent(ctx);
   }
 }

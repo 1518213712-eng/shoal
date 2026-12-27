@@ -1,5 +1,5 @@
 // 总导演：一只表、一份后台、几块屏。换场、拖时间、换语言都是「算出那一刻该是什么样，再把差的推出去」。
-import type { Ask, Push } from "../../../product/contract";
+import type { Ask, Calls, Push } from "../../../product/contract";
 import type { FarMac, FarShell } from "../../../product/far";
 import type { LocalInput } from "../../../phone/src/pointer";
 import { wind } from "./clock";
@@ -9,7 +9,7 @@ import { disk } from "./stub";
 import type { TrayFrom } from "../../../product/tray";
 import type { PowerDo } from "../../../product/desk";
 import { Screen } from "./stage";
-import { power, reduce, revive, tray, world, type Beat, type Book, type Tape } from "./world";
+import { power, reduce, revive, threadPage, tray, world, type Beat, type Book, type Tape } from "./world";
 import type { Host, MacInside, PhoneInside, Port } from "./wire";
 import type { Answer, Live, LiveEvent, Look, More, Scene, Spot } from "./index";
 
@@ -218,7 +218,7 @@ export function play(at: At, first: Look, tapes: Record<"zh" | "en", () => Promi
   const quietHost: Pick<Host, "call" | "connect"> = {
     call: async (name, a) => {
       if (name === "remote.pair") { if ((a as { code: string }).code !== CODE || link !== "code") return { no: "none" }; matched(); return { name: macName() }; }
-      return name === "thread" ? { items: reel.base.threads[(a as { id: string }).id] ?? [] } : name === "talk.set" || name === "settings.set" ? {} : world.call(name === "talk.send" ? "remote.start" : name, a);
+      return name === "thread" ? threadPage(reel.base, a as Calls["thread"][0]) : name === "talk.set" || name === "settings.set" ? {} : world.call(name === "talk.send" ? "remote.start" : name, a);
     },
     connect(sink) { otherSink = sink; back.timeout(() => sink(JSON.stringify({ t: "hello", state: quiet() })), 0); return () => { otherSink = undefined; }; },
   };
@@ -495,13 +495,17 @@ export function play(at: At, first: Look, tapes: Record<"zh" | "en", () => Promi
       const lang = v.lang ?? look.lang, turned = lang !== look.lang; Object.assign(look, v); if (!reel) return;
       const apply = () => {
         reel = reels[look.lang]!; suit(); world.lang = look.lang; world.tape = reel.tape; disk.files = reel.tape.files; tray.reset(look.lang, STORY, TRAY[look.lang]);
-        if (answered) beats = reel.after(answered, tap); else beats = reel.pre;
+        // 两种语言的逐字推送条数不同，换录像要按已播时间找位置。
+        const next = answered ? reel.after(answered, tap) : reel.pre;
+        if (turned && i) i = i === beats.length ? next.length : last(next, beats[i - 1]![0]) + 1;
+        beats = next;
         if (late) { const l = late; late = null; const list = reel.moved(l.tap), books: Book[] = []; let b = reel.nights[last(reel.log, l.t * MIN)] ?? reel.night0; for (const [, p] of list) books.push(b = reduce(b, p)); late = { ...l, beats: list, books }; }
         if (turned && !phone?.active) phoneSide?.relang(topic());
         world.morph(dress(nowBook())); for (const m of [macSide, miniSide, otherSide]) m?.night(look.night); for (const p of [phoneSide, paneSide]) p?.look({ lang: look.lang, night: look.night }); panePort?.change(); otherSink?.(JSON.stringify({ t: "hello", state: quiet() })); farNews(); shot = undefined; port?.change(); void frame();
         Object.assign(shared.first, look);
       };
-      if (!turned || reels[lang]) return apply();
+      if (reels[lang]) return apply();
+      if (!turned) return;
       void tapes[lang]().then(x => { reels[lang] ??= new Reel(x); if (!dead && look.lang === lang) apply(); }, () => {});
     },
     spot(name, where = "mac") {

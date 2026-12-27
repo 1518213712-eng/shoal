@@ -2,12 +2,13 @@ import type { Can, DeskPush, PushMsg } from "../../../product/desk";
 import { STILL_MAX, type ToHelper, type Hello as PhoneHello, type UnlockWhy } from "../../../product/phone";
 import type { DeskSession } from "./desk";
 import { accessSync, constants, statSync } from "node:fs";
-import type { FromPhone as PhoneMsg, ToCapture as HostIn, Control as InputMsg, PointInput, Quality, MobileReview } from "../../../product/phone";
+import type { FromPhone as PhoneMsg, ToCapture as HostIn, FromCapture, Control as InputMsg, PointInput, Quality, MobileReview, Route } from "../../../product/phone";
 import type { RemoteInstall } from "../../../shared/contract";
 import type { Water } from "../../../shared/waters";
 import { spawn } from "node:child_process";
 import { hire, plainEnv } from "../own";
 import { timingSafeEqual } from "node:crypto";
+import { monitorEventLoopDelay, type IntervalHistogram } from "node:perf_hooks";
 import { hostname, networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -77,7 +78,8 @@ const openUrl = (file: string, args: string[]) => new Promise<void>((resolve) =>
   child.once("close", () => resolve());
 });
 
-const ice = ["stun:stun.cloudflare.com:3478", "stun:stun.miwifi.com:3478"].map((urls) => ({ urls }));
+// 前两家在这边实测都是个位数到十几毫秒。最后一家的服务器在国内，前两家连不上的网络里靠它；stun.miwifi.com 五次只回一次，不用了。
+const ice = ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302", "stun:stun.chat.bilibili.com:3478"].map((urls) => ({ urls }));
 /** 选择真正连到局域网的接口。macOS 的 utun、bridge、vmnet 和容器网卡不适合给手机扫码。 */
 export function selectLanAddresses(all: ReturnType<typeof networkInterfaces>): string[] {
   const entries = Object.entries(all ?? {}).flatMap(([name, list]) => (list ?? []).map((item) => ({ name, item })));
@@ -108,7 +110,16 @@ type Heard = Record<string, unknown>;
 const HOLD = 12 * 3600_000;
 /** 画面断了以后隔多久再试；用完了就一直隔 LONG。 */
 const WAITS = [1000, 2000, 5000, 10000], LONG = 15000;
+/** 隔多少毫秒量一次后台自己卡没卡住。量出来的数里含着它。 */
+const LOOP = 20;
 const MOVES = new Set(["move", "to", "point", "drag", "scroll"]);
+/** 按下去画面多半要变的那几样。滚动只认开头，后面跟着的不算。 */
+const acts = (e: InputMsg) => ["click", "down", "up", "key", "text"].includes(e.k) || (e.k === "raw" && e.down) || (e.k === "scroll" && (!("phase" in e) || e.phase === "begin"));
+const spread = (list: number[]): [number, number] | undefined => {
+  if (!list.length) return;
+  const l = [...list].sort((a, b) => a - b);
+  return [Math.round(l[l.length >> 1]!), Math.round(l[Math.floor(l.length * .9)]!)];
+};
 
 export class Remote {
   private desk?: DeskSession;
@@ -176,6 +187,14 @@ export class Remote {
   private ahead?: PointInput;
   private cursorKey = "";
   private relay = false;
+  /** 画面眼下走哪条路、为什么。 */
+  private route?: Route;
+  /** 上次看见的网络，变了就催采集窗口再试直连。 */
+  private net?: string;
+  /** 点下去到助手做完：等着回话的那一下，和这一分钟量到的。 */
+  private asked?: { seq: number; at: number };
+  private injects: number[] = [];
+  private loop?: IntervalHistogram;
   private pending = 0;
   private acked = 0;
   private offset = 0;
@@ -212,13 +231,17 @@ export class Remote {
     });
     if (deps.dir) this.near = new Near(deps.dir, deps, () => !!this.fx?.hasNative,
       (address, port) => this.gateway("lan", address, port), () => {
+        const net = this.near?.address && this.near.address + this.near.hash;
+        if (net && this.net && net !== this.net) this.toHost({ t: "retry" });
+        this.net = net ?? this.net;
+        this.tellRoute();
         if (this.localPeer && !this.near?.state?.open) return this.rest();
         if (this.gateVia === "lan" && this.s.phone?.device && !this.localPeer &&
             (!this.near?.here || this.pairingNetwork !== this.near.hash)) return this.rest();
         if (this.s.stage === "asking" && this.s.via === "lan" && this.pairingNetwork && this.pairingNetwork !== this.near?.hash)
           return this.rest();
         this.emit();
-      });
+      }, () => this.watched);
   }
   /** 固定地址、记住的手机这几样，照存着的摆到状态里。正在建、没建成的那一格留着。 */
   private sync() {
@@ -325,7 +348,8 @@ export class Remote {
   get standing() { return this.connected || !!this.guest || this.waits() || !!this.near?.state?.open; }
 
   state() {
-    return structuredClone(this.near?.state ? { ...this.s, near: this.near.state } : this.s);
+    return structuredClone({ ...this.s, ...(this.near?.state && { near: this.near.state }),
+      ...(this.route && this.s.phone?.link === this.route.link && { route: this.route }) });
   }
   onChange(fn: (s: RemoteState) => void) {
     this.change.add(fn);
@@ -492,6 +516,7 @@ export class Remote {
    */
   private leave(say = false) {
     const conn = this.conn, guest = this.guest;
+    this.endInputs();
     this.conn = undefined;
     if (say) conn?.send({ t: "no", why: "closed" });
     conn?.end();
@@ -767,6 +792,7 @@ export class Remote {
   }
   private disconnect(peer: Peer) {
     if (peer !== this.conn) return;
+    this.endInputs();
     this.conn = undefined;
     this.rest();
   }
@@ -790,6 +816,11 @@ export class Remote {
     if (this.s.phone) delete this.s.phone.idle;
     this.pending = this.acked = this.offset = 0;
     this.relay = false;
+    this.route = undefined;
+    this.asked = undefined;
+    this.loop?.disable();
+    this.loop = undefined;
+    this.conn?.parcels?.clear();
     clearInterval(this.poll);
     clearInterval(this.where);
     this.spot = undefined;
@@ -883,7 +914,7 @@ export class Remote {
         return msg.picks ? this.answer?.(id, msg.ok, msg.picks) : this.answer?.(id, msg.ok);
       }
       case "input":
-        return this.input(msg.e);
+        return this.action(msg.e, msg.id, msg.epoch);
       case "eyes": {
         const start = this.initial || !this.eyes || this.s.phone?.idle;
         this.cancelInitial();
@@ -928,20 +959,47 @@ export class Remote {
       case "rest":
         return this.idle(msg.tell);
       case "relay":
-        if (!this.eyes || this.relay && this.s.phone?.link === "relay") return;
+        if (!this.eyes) return;
+        if (this.relay && this.s.phone?.link === "relay") return this.toHost({ t: "again" });
         this.relay = true;
         return this.toHost(msg);
       case "ack":
         if (msg.n <= this.acked || msg.n > this.acked + this.pending) return;
         this.pending -= msg.n - this.acked;
         this.acked = msg.n;
-        return this.toHost({ t: "ack", n: msg.n - this.offset, ...(this.fit && this.conn?.lag !== undefined && { lag: Math.round(this.conn.lag) }) });
+        return this.toHost({ t: "ack", n: msg.n - this.offset, ...(this.conn?.parcels && { parts: true as const }), ...this.pipe(true) });
+      case "able":
+        this.conn?.split();
+        return this.tellRoute();
+      case "got":
+        return this.conn?.parcels?.got(msg.n, msg.at);
+      case "retry":
+        if (this.eyes) this.toHost(msg);
+        return;
       case "rtc":
         if (this.eyes) this.toHost(msg);
         return;
     }
   }
 
+  /** 算清晰度要用的：一来一回最少多久。 */
+  private pipe(done = false) {
+    const p = this.conn?.parcels, lag = Math.min(p?.base ?? Infinity, this.conn?.lag ?? Infinity), held = done && p ? p.waited : 0;
+    if (done && p) p.waited = 0;
+    return { ...(this.fit && lag < Infinity && { lag: Math.round(lag + held) }) };
+  }
+  /** 第 n 张没送完就不要了：名额还回去，告诉采集窗口手机没见到它。 */
+  private dropped(n: number | undefined) {
+    if (n === undefined || n <= this.acked || n > this.acked + this.pending) return;
+    this.pending -= n - this.acked;
+    this.acked = n;
+    this.toHost({ t: "ack", n: n - this.offset, cut: true, ...this.pipe() });
+  }
+  private tellRoute() {
+    if (!this.route || !this.connected || !this.conn?.parcels) return;
+    const near = this.route.link === "relay" && this.route.same && this.s.phone?.kind === "app" && !this.localPeer && this.near?.state && !this.near.state.here;
+    this.conn.send({ t: "route", route: this.route, ...(near && { near: true as const }) });
+  }
   private toHost(msg: HostIn) {
     if (this.capture?.readyState === WebSocket.OPEN) this.capture.send(JSON.stringify(msg));
   }
@@ -1057,8 +1115,12 @@ export class Remote {
     this.relay = false;
     delete this.s.phone!.link;
     this.seq = this.barrier = 0;
+    this.asked = undefined;
+    this.route = undefined;
+    this.conn?.parcels?.clear();
     this.ahead = undefined;
     this.cursorKey = "";
+    if (this.conn && this.delivered.has(this.conn)) this.release();
     this.epoch++;
     const extra = this.conn?.point ? { epoch: this.epoch } : {};
     this.kept = [];
@@ -1090,7 +1152,7 @@ export class Remote {
           data.at(-1) === 217
         ) {
           this.pending++;
-          active.jpeg(data);
+          this.dropped(active.jpeg(data, this.acked + this.pending));
         }
         return;
       }
@@ -1117,13 +1179,22 @@ export class Remote {
         }
         return;
       }
+      if (msg.t === "stats") return this.minute(msg);
       if (!active || !this.eyes) return;
       switch (msg.t) {
+        case "cut":
+          return this.dropped(active.parcels?.cut());
+        case "route": {
+          const r = this.route = msg.route, mine = msg.mine || "none", theirs = msg.theirs || "none";
+          this.deps.log(`remote: route ${r.link === "direct" ? `direct ${r.pair ?? "?"}` : `relay ${r.why}${r.same ? " same-nat" : ""}`}, mac ${mine}, phone ${theirs}, retries ${msg.tries}`);
+          this.emit();
+          return this.tellRoute();
+        }
         case "failed":
           if (msg.epoch !== undefined && msg.epoch !== this.epoch) return;
           return this.lose();
         case "input":
-          if (this.s.phone?.link === "direct") this.input(msg.e);
+          if (this.s.phone?.link === "direct") this.action(msg.e, msg.id, msg.epoch);
           return;
         case "rtc":
           return active.send(msg);
@@ -1138,8 +1209,13 @@ export class Remote {
           }
           this.s.phone!.link = msg.link;
           this.relay = msg.link === "relay";
-          if (!this.relay) this.pending = this.acked = this.offset = 0;
-          active.send(msg);
+          if (!this.relay) {
+            active.parcels?.clear();
+            // 小块带帧号，跨直连沿用累计值，迟到的 got 和 ack 就碰不到新图。
+            this.acked = this.offset = active.parcels ? this.acked + this.pending : 0;
+            this.pending = 0;
+          }
+          active.send({ ...msg, order: this.epoch });
           this.calmDown();
           this.tellMac();
           this.emit();
@@ -1147,9 +1223,81 @@ export class Remote {
     });
   }
 
+  /** 每分钟一行：慢在哪一段。只有时间和张数。 */
+  private minute(msg: Extract<FromCapture, { t: "stats" }>) {
+    const p = this.conn?.parcels, ms: Record<string, [number, number] | undefined> = { ...msg.ms, inject: spread(this.injects) };
+    if (p?.queued.length) ms.queue = spread(p.queued);
+    if (msg.link === "relay") { const lag = this.pipe().lag; if (lag !== undefined) ms.rtt = [Math.round(lag), Math.round(lag)]; }
+    if (this.loop) ms.hub = [this.loop.percentile(50), this.loop.percentile(99)].map(n => Math.max(0, Math.round(n / 1e6) - LOOP)) as [number, number];
+    this.deps.log(`remote: minute ${msg.link} frames ${msg.frames}${Object.entries(ms).map(([k, v]) => v ? ` ${k} ${v[0]}/${v[1]}ms` : "").join("")}${p ? ` flight ${p.most >> 10}K cuts ${p.cuts}` : ""}`);
+    this.injects = [];
+    if (p) { p.queued = []; p.most = p.cuts = 0; }
+    this.loop?.reset();
+  }
   private release() {
+    this.endInputs();
+    this.lift();
+  }
+  private lift() {
     this.pressed.clear();
+    this.ahead = undefined;
     this.write({ k: "release" });
+  }
+
+  private readonly delivered = new WeakMap<Peer, {
+    epoch?: number; done: number; waiting: Map<number, InputMsg>; timer?: NodeJS.Timeout;
+  }>();
+
+  private endInputs() {
+    if (!this.conn) return;
+    const q = this.delivered.get(this.conn);
+    if (!q) return;
+    clearTimeout(q.timer);
+    this.delivered.delete(this.conn);
+  }
+
+  private action(e: InputMsg, id?: number, epoch?: number) {
+    if (id === undefined) return this.input(e);
+    const peer = this.conn;
+    if (!peer || (epoch !== undefined && (epoch !== this.epoch || !this.s.phone?.link))) return;
+    let q = this.delivered.get(peer);
+    if (!q || q.epoch !== epoch) {
+      if (q?.epoch !== undefined) return;
+      this.endInputs();
+      q = { epoch, done: 0, waiting: new Map() };
+      this.delivered.set(peer, q);
+    }
+    if (id > q.done && !q.waiting.has(id)) {
+      q.waiting.set(id, e);
+    }
+    this.drain(peer);
+  }
+
+  private drain(peer: Peer, expired = false) {
+    const q = this.delivered.get(peer);
+    if (!q || peer !== this.conn) return;
+    while (q.waiting.size) {
+      if (!q.waiting.has(q.done + 1)) {
+        if (!expired && q.waiting.size < 256) break;
+        this.lift();
+        q.done = Math.min(...q.waiting.keys()) - 1;
+      }
+      const e = q.waiting.get(++q.done)!;
+      q.waiting.delete(q.done);
+      this.input(e);
+    }
+    if (q.epoch !== undefined && q.done) peer.send({ t: "applied", epoch: q.epoch, id: q.done });
+    if (!q.waiting.size) {
+      clearTimeout(q.timer);
+      q.timer = undefined;
+    } else if (!q.timer) {
+      // 后来的操作不能反复延长缺号的期限。缺的可能是松手，跳过前先全部松开。
+      q.timer = setTimeout(() => {
+        if (this.conn !== peer || this.delivered.get(peer) !== q || (q.epoch !== undefined && q.epoch !== this.epoch)) return;
+        q.timer = undefined;
+        this.drain(peer, true);
+      }, 300);
+    }
   }
 
   private input(e: InputMsg) {
@@ -1170,7 +1318,10 @@ export class Remote {
     }
     // 留出抬键的余量，避免拖动把松手事件挤掉。
     const limit = e.k === "up" ? 400 : e.k === "move" || e.k === "to" || e.k === "drag" || e.k === "point" || e.k === "scroll" ? 390 : 398;
-    if (this.times.length >= limit) return;
+    if (this.times.length >= limit) {
+      if (e.k === "up") this.lift();
+      return;
+    }
     if ("seq" in e) {
       if (!this.conn?.point || e.epoch !== this.epoch || e.seq <= this.seq || !this.s.phone?.link) return;
       if ("after" in e) {
@@ -1184,6 +1335,14 @@ export class Remote {
     this.times.push(now);
     this.touch(true);
     this.write(e);
+    if (acts(e)) {
+      // 紧跟着问一句鼠标在哪：答话里带着做到第几下了，顺便量出从收到到做完花了多久
+      if ("seq" in e) { this.asked ??= { seq: e.seq, at: performance.now() }; this.write({ k: "where" }); }
+      if (this.relay) {
+        this.conn?.parcels?.hold();
+        this.toHost({ t: "hot", parts: !!this.conn?.parcels });
+      }
+    }
     if (this.ahead && "after" in this.ahead && this.ahead.after <= this.barrier) {
       const next = this.ahead;
       this.ahead = undefined;
@@ -1310,7 +1469,13 @@ export class Remote {
       const v = parse(line);
       if (this.heard(child, v) || !object(v)) return;
       if (v.k === "screenLost" && v.epoch === this.epoch) return this.lose();
-      if (v.k === "at") return this.cursor(v.x, v.y, v);
+      if (v.k === "at") {
+        if (this.asked && v.epoch === this.epoch && Number(v.seq) >= this.asked.seq) {
+          this.injects.push(performance.now() - this.asked.at);
+          this.asked = undefined;
+        }
+        return this.cursor(v.x, v.y, v);
+      }
       if (v.k !== "status" || typeof v.input !== "boolean" || typeof v.screen !== "boolean") return;
       this.rawCapable = v.keys === true;
       if (!this.rawCapable) this.keysEnabled = false;
@@ -1318,6 +1483,7 @@ export class Remote {
       this.conn?.send({ t: "perms", ...this.s.perms });
       this.emit();
     });
+    if (!this.loop) (this.loop = monitorEventLoopDelay({ resolution: LOOP })).enable();
     this.write({ k: "status" });
     this.poll = setInterval(() => this.write({ k: "status" }), 3000);
     this.where = setInterval(() => { if (this.eyes) this.write({ k: "where" }); }, this.conn?.point ? 33 : 125);

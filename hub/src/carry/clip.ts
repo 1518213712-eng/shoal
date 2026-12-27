@@ -42,7 +42,7 @@ function run(bin: string, args: string[], input: string, options: { signal?: Abo
 
 // stdin/stdout 只走本机管道。不要把正文、文件路径放进进程参数或错误。
 export const invoke = (board: Board, request: Request, signal?: AbortSignal, fd?: number) =>
-  run(board.bin, where(board), JSON.stringify(request), { signal, fd, timeout: 60_000 });
+  run(board.bin, where(board), JSON.stringify(request), { signal, fd, timeout: request.op === "get" || request.op === "status" ? 3800 : 60_000 });
 
 /** 图片的小图，JPEG 的 base64。坏图、解不开的都没有。 */
 export const thumbnail = async (bin: string, fd: number) => {
@@ -57,7 +57,17 @@ export const cloned = async (bin: string, fd: number, dest: string) => {
 };
 
 /** 一直盯着剪贴板的编号。助手自己退了就隔一会儿再起。 */
-export function watch(board: Board, told: (count: number, boot?: string) => void) {
+export type Watcher = (() => void) & { ask?: (request: Request) => Promise<Reply> };
+export function watch(board: Board, told: (count: number, boot?: string) => void): Watcher {
+  const stop: Watcher = () => {
+    over = true;
+    clearTimeout(timer);
+    finish?.();
+    child?.stdin.end();
+    child?.kill();
+  };
+  // Link 已串行化请求。旧版助手没有 queries，照旧起一次性进程。
+  let finish: ((answer?: Reply) => void) | undefined;
   let child: ReturnType<typeof hire> | undefined, timer: NodeJS.Timeout | undefined, over = false, falls = 0;
   const start = () => {
     const c = child = hire(board.bin, [...where(board), "--watch", ..."privateName" in board && board.every ? [String(board.every)] : []],
@@ -70,7 +80,18 @@ export function watch(board: Board, told: (count: number, boot?: string) => void
       rest = lines.pop()!.slice(-1024);
       for (const line of lines) {
         try {
-          const { count, boot } = JSON.parse(line) as { count?: unknown; boot?: unknown };
+          if (over || c !== child) return;
+          const { count, boot, reply, queries } = JSON.parse(line) as { count?: unknown; boot?: unknown; reply?: Reply; queries?: boolean };
+          if (reply) { finish?.(reply); continue; }
+          if (queries) stop.ask = request => new Promise<Reply>((resolve, reject) => {
+            const deadline = setTimeout(() => { finish?.(); c.kill("SIGKILL"); delete stop.ask; }, 3800);
+            finish = answer => {
+              clearTimeout(deadline);
+              finish = undefined;
+              if (answer) resolve(answer); else reject(new Error("clip"));
+            };
+            c.stdin.write(JSON.stringify(request) + "\n");
+          });
           if (!Number.isSafeInteger(count) || over) continue;
           falls = 0;
           told(count as number, typeof boot === "string" ? boot : undefined);
@@ -81,12 +102,14 @@ export function watch(board: Board, told: (count: number, boot?: string) => void
     const gone = () => {
       if (done) return;
       done = true;
+      delete stop.ask;
+      finish?.();
       if (!over) timer = setTimeout(start, Math.min(60_000, 1000 * 2 ** falls++)).unref();
     };
     c.once("error", gone).once("close", gone);
   };
   start();
-  return () => { over = true; clearTimeout(timer); child?.stdin.end(); child?.kill(); };
+  return stop;
 }
 
 /** probe 是替用户读过一次以后知道的：系统没拦是 ok，拦了是 no。 */

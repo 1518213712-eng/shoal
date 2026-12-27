@@ -428,3 +428,195 @@ it("公共技能提示先于原生技能，重复名公共版本优先且不授�
   expect(skillInjectionPrompt(shared)).not.toContain("mcpServers");
 });
 
+
+it("5 双点名称可重读", () => {
+  const name = "draft..v2";
+  skill(".claude/skills", name);
+  sk.add({ path: path.join(home, ".claude/skills", name) });
+  sk = new Skills(home, data);
+  expect(sk.list().selected[0]).toMatchObject({ name, available: true });
+  expect(sk.read({ name }).text).toContain(name);
+  expect(sk.selected().map(x => x.name)).toEqual([name]);
+  expect(sk.set({ name, who: "shoal:claude", on: false }).ok).toBe(true);
+});
+
+it("5 跳过并保留坏记录", () => {
+  skill(".claude/skills", "good");
+  sk.set({ name: "good", who: "shoal:claude", on: true });
+  const file = path.join(data, "skills-selected.json");
+  const valid = JSON.parse(fs.readFileSync(file, "utf8"))[0];
+  const bad = [null, { ...valid, name: "../other" }, { ...valid, hash: 42 }, { ...valid, scope: "project" }, { ...valid, sourceVersion: 12 }];
+  fs.writeFileSync(file, JSON.stringify([...bad, valid]));
+  expect(sk.list()).toMatchObject({ skipped: bad.length, selected: [{ name: "good", available: true }] });
+  expect(sk.selected()).toHaveLength(1);
+  sk.set({ name: "good", who: "shoal:claude", on: false });
+  expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(expect.arrayContaining(bad));
+  expect(sk.list().selected).toEqual([]);
+});
+
+it("7 同名来源需确认", () => {
+  const name = "same";
+  for (const who of ["claude", "codex", "grok"]) skill("." + who + "/skills", name, "version: " + who + "\n");
+  const add = { path: path.join(home, ".codex/skills", name) };
+  sk.set({ name, who: "shoal:claude", on: true });
+  const result = sk.add(add);
+  expect(sk.list().selected).toMatchObject([{ who: "claude", available: true }]);
+  expect(result.conflict).toMatchObject({ old: "claude", next: "codex" });
+  expect(sk.add({ ...add, scope: "project", project: "p" })).toEqual({ name });
+  sk.set({ name, who: "shoal:grok", on: true });
+  const changed = sk.add({ ...add, replace: result.conflict });
+  expect(changed.conflict).toMatchObject({ old: "grok" });
+  expect(sk.add({ ...add, replace: changed.conflict })).toEqual({ name });
+  expect(sk.list().selected.find(x => x.scope === "global")).toMatchObject({ who: "codex", available: true });
+});
+
+it("8 嵌套绝对链接指向副本", () => {
+  const src = path.join(home, ".claude/skills/nested");
+  skill(".claude/skills", "nested");
+  w(".claude/skills/nested/assets/a.txt", "a");
+  mkhome(".claude/skills/nested/scripts");
+  fs.symlinkSync(path.join(src, "assets/a.txt"), path.join(src, "scripts/ref"));
+  fs.symlinkSync(home, path.join(src, "scripts/out"));
+  sk.add({ path: src });
+  const copy = path.dirname(sk.list().selected[0]!.file!);
+  expect(fs.readlinkSync(path.join(copy, "scripts/ref"))).toBe("../assets/a.txt");
+  expect(fs.realpathSync(path.join(copy, "scripts/ref"))).toBe(path.join(copy, "assets/a.txt"));
+  expect(fs.readdirSync(path.join(copy, "scripts"))).toEqual(["ref"]);
+  expect(sk.selected()).toHaveLength(1);
+});
+
+/** 公共区里现在有哪几份副本，暂存的也算。 */
+const copies = (root = data) => {
+  const out: string[] = [], top = path.join(root, "skills-public");
+  for (const dir of fs.existsSync(top) ? fs.readdirSync(top) : []) {
+    if (dir.startsWith(".")) out.push(dir);
+    else for (const x of fs.readdirSync(path.join(top, dir)))
+      if (dir === "project") for (const y of fs.readdirSync(path.join(top, dir, x))) out.push(`${dir}/${x}/${y}`);
+      else out.push(`${dir}/${x}`);
+  }
+  return out.sort();
+};
+const table = (root = data) => path.join(root, "skills-selected.json");
+/** 记录表最后一步改名失败，像是盘满了。 */
+const full = () => {
+  const rename = fs.renameSync;
+  return vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+    if (to === table()) throw new Error("ENOSPC");
+    rename(from, to);
+  });
+};
+
+it("记录表写不进去：停用、换来源、刷新、头一次加入都退回原样", () => {
+  skill(".claude/skills", "layout", "first"); skill(".codex/skills", "layout", "second"); skill(".claude/skills", "fresh");
+  const on = (name: string, who: string, more = {}) => sk.set({ name, who: "shoal:" + who, on: true, ...more });
+  on("layout", "claude");
+  fs.writeFileSync(table(), JSON.stringify([...JSON.parse(fs.readFileSync(table(), "utf8")), { name: 123 }]));
+  const before = fs.readFileSync(table(), "utf8"), had = copies();
+  const same = () => {
+    expect(fs.readFileSync(table(), "utf8")).toBe(before);
+    expect(copies()).toEqual(had);
+    expect(fs.readdirSync(data).sort()).toEqual(["skills-public", "skills-selected.json"]);
+    expect(sk.list().selected).toMatchObject([{ name: "layout", who: "claude" }]);
+  };
+  const busy = full();
+  expect(() => sk.set({ name: "layout", who: "shoal:claude", on: false })).toThrow("ENOSPC");
+  same(); expect(sk.selected().map(x => x.name)).toEqual(["layout"]);
+  expect(() => on("layout", "codex")).toThrow("ENOSPC");
+  same(); expect(sk.selected().map(x => x.name)).toEqual(["layout"]);
+  expect(() => on("fresh", "claude")).toThrow("ENOSPC");
+  same();
+  skill(".claude/skills", "layout", "third");
+  expect(() => on("layout", "claude", { refresh: true })).toThrow("ENOSPC");
+  same();
+  busy.mockRestore();
+  expect(on("layout", "claude", { refresh: true })).toEqual({ ok: true });
+  expect(sk.selected().map(x => x.name)).toEqual(["layout"]);
+  expect(copies()).toHaveLength(1);
+  sk.set({ name: "layout", who: "shoal:claude", on: false });
+  expect(copies()).toEqual([]);
+});
+
+it("停用、换来源崩在任何一步，重启后副本都和记录表对得上，不留暂存", () => {
+  skill(".claude/skills", "layout", "first"); skill(".codex/skills", "layout", "second"); skill(".codex/skills", "twin");
+  skill(".claude/skills", "twin");
+  let shots = 0;
+  const each = (work: () => void) => {
+    const rename = fs.renameSync, rm = fs.rmSync, dirs: string[] = [];
+    const shot = () => { const to = path.join(tmp, "crash" + shots++); fs.cpSync(data, to, { recursive: true, verbatimSymlinks: true }); dirs.push(to); };
+    const a = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => { shot(); rename(from, to); shot(); });
+    const b = vi.spyOn(fs, "rmSync").mockImplementation((p, o) => { if (String(p).startsWith(data)) shot(); rm(p, o); });
+    try { work(); } finally { a.mockRestore(); b.mockRestore(); }
+    expect(dirs.length).toBeGreaterThan(3);
+    for (const dir of dirs) {
+      const again = new Skills(home, dir), { selected } = again.list();
+      expect(selected.map(x => [x.name, x.status])).toEqual(selected.map(x => [x.name, "active"]));
+      expect(copies(dir)).toEqual(selected.map(x => path.relative(path.join(dir, "skills-public"), path.dirname(x.file!))).sort());
+    }
+    return dirs;
+  };
+  const set = (name: string, who: string, on = true, more = {}) => each(() => { expect(sk.set({ name, who: "shoal:" + who, on, ...more }).ok).toBe(true); });
+  set("layout", "claude");
+  set("layout", "codex");
+  // 内容一样、只换来源：新旧副本是同一个位置
+  set("twin", "claude", true, { scope: "project", project: "p" });
+  set("twin", "codex", true, { scope: "project", project: "p" });
+  const dirs = set("layout", "codex", false);
+  expect(new Set(dirs.map(d => new Skills(home, d).list().selected.length))).toEqual(new Set([1, 2]));
+  expect(copies()).toHaveLength(1);
+});
+
+it.each(["EIO", "截断", "缺项", "坏路径"])("恢复记录%s 时保留唯一副本，记录恢复后归位", fault => {
+  skill(".claude/skills", "a");
+  sk.set({ name: "a", who: "shoal:claude", on: true });
+  const [copy] = copies(), root = path.join(data, "skills-public"), work = path.join(root, ".swap-x");
+  const undo = path.join(work, "undo.json"), good = JSON.stringify([copy]);
+  fs.mkdirSync(work);
+  fs.renameSync(path.join(root, copy!), path.join(work, "0"));
+  fs.writeFileSync(undo, fault === "EIO" ? good : fault === "截断" ? "[" : fault === "缺项" ? "[]" : '[".."]');
+  const read = fs.readFileSync;
+  const spy = vi.spyOn(fs, "readFileSync").mockImplementation((p, options) => {
+    if (p === undo && fault === "EIO") throw Object.assign(new Error("EIO"), { code: "EIO" });
+    return read(p, options);
+  });
+  try { new Skills(home, data); } finally { spy.mockRestore(); }
+  expect(fs.existsSync(path.join(work, "0/SKILL.md"))).toBe(true);
+  fs.writeFileSync(undo, good);
+  expect(new Skills(home, data).selected().map(x => x.name)).toEqual(["a"]);
+  expect(copies()).toEqual([copy]);
+});
+
+it("记录损坏时，原处每份内容都对得上才清理暂存", () => {
+  for (const name of ["a", "b"]) {
+    skill(".claude/skills", name);
+    sk.set({ name, who: "shoal:claude", on: true });
+  }
+  const root = path.join(data, "skills-public"), work = path.join(root, ".swap-x");
+  const originals = copies().map(rel => path.join(root, rel));
+  fs.mkdirSync(work);
+  fs.writeFileSync(path.join(work, "undo.json"), "[");
+  originals.forEach((file, i) => fs.cpSync(file, path.join(work, String(i)), { recursive: true }));
+  const second = path.join(originals[1]!, "SKILL.md");
+  fs.writeFileSync(second, "");
+  new Skills(home, data);
+  expect(fs.existsSync(path.join(work, "1/SKILL.md"))).toBe(true);
+  fs.copyFileSync(path.join(work, "1/SKILL.md"), second);
+  new Skills(home, data);
+  expect(fs.existsSync(work)).toBe(false);
+});
+
+it("暂存还在、记录表读不出来时先不动；修好再开就收拾", () => {
+  skill(".claude/skills", "a");
+  sk.set({ name: "a", who: "shoal:claude", on: true });
+  const good = fs.readFileSync(table(), "utf8"), [copy] = copies(), root = path.join(data, "skills-public");
+  const work = path.join(root, ".swap-x");
+  fs.mkdirSync(work);
+  fs.renameSync(path.join(root, copy!), path.join(work, "0"));
+  fs.writeFileSync(path.join(work, "undo.json"), JSON.stringify([copy, ".", "../skills-selected.json", "global/.."]));
+  fs.writeFileSync(table(), "[");
+  new Skills(home, data);
+  expect(fs.existsSync(path.join(work, "0/SKILL.md"))).toBe(true);
+  fs.writeFileSync(table(), good);
+  expect(new Skills(home, data).selected().map(x => x.name)).toEqual(["a"]);
+  expect(copies()).toEqual([copy]);
+  expect(fs.readFileSync(table(), "utf8")).toBe(good);
+});

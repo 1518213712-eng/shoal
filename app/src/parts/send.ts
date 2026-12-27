@@ -11,7 +11,8 @@ import {
   written,
   inBox,
   carry,
-  forgetDraft,
+  beginSend,
+  draftFiles,
 } from "./draft";
 import { S, project } from "../state";
 import { $ } from "../bits";
@@ -119,7 +120,8 @@ function launch(field: HTMLTextAreaElement, boss: string) {
 }
 export function submit() {
   const t = $<HTMLTextAreaElement>("#text"),
-    v = t.value.trim(),
+    original = t.value,
+    v = original.trim(),
     a = boxAsk();
   if (sending.has(draftId)) return;
   if (!v && !S.files.length) return;
@@ -143,6 +145,7 @@ export function submit() {
     f = S.files,
     boss = who(),
     aside = !!waiting();
+  const finish = beginSend();
   launch(t, boss);
   editor.expandedDraft = false;
   S.files = [];
@@ -152,13 +155,14 @@ export function submit() {
   drawBox();
   void send(v, f, aside).then((ok) => {
     sending.delete(owner);
-    if (!ok) restoreDraft(owner, v, f, route);
+    finish(ok);
+    if (!ok) restoreDraft(owner, original, f, route);
     else {
-      for (const x of f) forgetLocalImage(x);
+      const keep = draftFiles();
+      for (const x of f) if (!keep.has(x)) forgetLocalImage(x);
       // 第一句发出去就进了新对话，紧接着敲的字也带进去
       const now = project().id + "/" + (S.talk ?? "");
       if (draftId === owner && now !== owner && written(inBox())) carry(now);
-      else forgetDraft(owner);
     }
     go();
   });

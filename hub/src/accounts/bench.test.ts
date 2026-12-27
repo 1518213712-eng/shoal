@@ -104,7 +104,7 @@ done`;
   expect(a.members().some((m) => m.id === agId)).toBe(false);
 });
 
-it("Stitch：无命令行也能接入，MCP initialize 验密钥，不能起命令行，401/500 标 off 不删渠道", async () => {
+it("Stitch：无命令行也能接入，MCP initialize 验密钥，不能起命令行，区分密钥拒绝和临时故障", async () => {
   const stitchKey = "stitch-secret-key-4242";
   a = new Accounts({ dir, env, log, now: () => now, changed() {} });
   const v = a.vendors().find((x) => x.id === "stitch");
@@ -166,13 +166,16 @@ it("Stitch：无命令行也能接入，MCP initialize 验密钥，不能起命�
   expect(() => a.addAgent({ name: "s-ag", of: id, model: "x", effort: "medium", job: "draw" })).toThrow("Google Stitch 是出图工具，不能直接接活");
   await expect(a.launch(id)).rejects.toThrow("Google Stitch 是出图工具，不能直接接活");
 
-  // 每轮检查：401 标 off 但不删渠道；503 暂时连不上标 off 不删渠道；恢复 200 回 ready
+  route = () => [503, {}];
+  await a.check(true, id);
+  expect(a.members().find(x => x.id === id)).toMatchObject({ state: "ready", refreshError: { at: now } });
+  // 明确拒绝密钥后，临时断网不能抹掉上一次确认的状态。
   route = () => [401, {}];
   await a.check(true);
   expect(a.members().find((x) => x.id === id)).toMatchObject({ state: "off", why: "密钥验证未通过，请更换后重试" });
   route = () => [503, {}];
   await a.check(true);
-  expect(a.members().find((x) => x.id === id)).toMatchObject({ state: "off", why: "无法连接接口，请检查接口地址和网络" });
+  expect(a.members().find((x) => x.id === id)).toMatchObject({ state: "off", why: "密钥验证未通过，请更换后重试", refreshError: { why: "无法连接接口，请检查接口地址和网络" } });
   route = () => [200, { jsonrpc: "2.0", id: 1, result: {} }];
   await a.check(true);
   expect(a.members().find((x) => x.id === id)).toMatchObject({ state: "ready", models: [] });

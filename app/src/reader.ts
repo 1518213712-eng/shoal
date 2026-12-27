@@ -53,11 +53,32 @@ function article(text: string) {
   }
   return Array.from(template.content.childNodes, n => render(n, 0)).join("");
 }
+function prettyJson(text: string) {
+  // 只用解析器验语法。按原文分词，避免数字舍入、键重排和同名键丢失。
+  JSON.parse(text);
+  let depth = 0, previous = "", out = "";
+  const newline = () => "\n" + "  ".repeat(depth);
+  for (const [token] of text.matchAll(/"(?:[^"\\]|\\.)*"|[{}\[\],:]|[^\s{}\[\],:"]+/g)) {
+    const closing = token === "}" || token === "]";
+    if (closing) depth--;
+    if (previous === "{" || previous === "[") {
+      if (!closing) out += newline();
+    } else if (closing || previous === ",") out += newline();
+    else if (previous === ":") out += " ";
+    out += token;
+    if (token === "{" || token === "[") {
+      // 深层嵌套的缩进会把小文件放大到数百 MB，改看原文。
+      if (++depth > 64) return text;
+    }
+    previous = token;
+  }
+  return out;
+}
 function format(file: string, text: string) {
   switch (documentKind(file)) {
     case "html": return article(text);
     case "md": if (text.length <= 96000 && text.split("\n").every(l=>l.length < 4096)) return md(text,true); break;
-    case "json": return `<pre>${esc(JSON.stringify(JSON.parse(text), null, 2))}</pre>`;
+    case "json": return `<pre>${esc(prettyJson(text))}</pre>`;
     case "tsv": return grid(text,"\t");
     case "csv": return grid(text,",");
     case "text": {
@@ -144,21 +165,22 @@ export function reader(project: string, target: string, line?: number, root?: st
         case "layout": reading=!reading; y=0; paint(); bar.querySelector<HTMLButtonElement>('[data-read="layout"]')?.focus(); break;
         case "copy": if (doc && "text" in doc) void copy(el as HTMLButtonElement,doc.text); break;
         case "path": void copy(el as HTMLButtonElement, doc && "path" in doc ? doc.path : path); break;
-        case "show": if (doc && "path" in doc) void shell?.file?.(doc.path,"show"); break;
+        case "show":
         case "browser": {
-          const resolved = doc && "path" in doc ? doc.path : undefined;
-          const open = async (file: string) => {
-            try {
-              const result = await shell?.openBrowser?.(file, root);
-              if (result === "gone") say(new Error(t("未找到该文件，可能已移动或删除")));
-              else if (result === "bad") say(new Error(t("请在桌面应用里打开")));
-            } catch (error) { say(error); }
+          const show = el.dataset.read === "show";
+          const openFile = async () => {
+            // file.look 也能返回项目外文件的元信息，不能据此绕过预览拒绝。
+            if (show && (!doc || ("problem" in doc && doc.problem === "outside")))
+              throw new Error(t("仅可预览当前项目内的普通文档。"));
+            const file = doc && "path" in doc ? doc.path
+              : (await call("file.look", { project, paths: [path] })).list[0]?.path;
+            if (current !== seq || !dialog.open) return;
+            if (!file) throw new Error(t("未找到该文件，可能已移动或删除"));
+            const result = show ? await shell?.file?.(file, "show") : await shell?.openBrowser?.(file, root);
+            if (result === "gone") throw new Error(t("未找到该文件，可能已移动或删除"));
+            if (result === "bad") throw new Error(t("请在桌面应用里打开"));
           };
-          if (resolved) void open(resolved);
-          else void call("file.look", { project, paths: [path] }).then(r => {
-            const full = r.list[0]?.path;
-            if (full) void open(full); else say(new Error(t("未找到该文件，可能已移动或删除")));
-          }).catch(say);
+          void openFile().catch(say);
           break;
         }
       }

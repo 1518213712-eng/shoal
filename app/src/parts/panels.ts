@@ -56,24 +56,30 @@ const cached = (l: Talk[]) => {
     }
   return all ? Math.round((read / all) * 100) : 0;
 };
+// 关闭动画期间旧表单还在，重新打开同一个按钮也已经是另一轮操作。
+let panelTurn = 0;
+function panelGuard() {
+  const turn = panelTurn, { project, talk, sub, page } = S;
+  return () => turn === panelTurn && popOpen() && S.project === project && S.talk === talk && S.sub === sub && S.page === page;
+}
 export let plan: Plan;
 export function resetPlanDraft() {
   plan = startPlan();
 }
 export async function savePlan(reset: boolean) {
-  const editing = plan;
-  if (await applyPlan(editing, reset)) {
-    if (editing === plan && popOpen($("#who"))) closePop(true);
+  const editing = plan, current = panelGuard();
+  if (await applyPlan(editing, reset) && current() && editing === plan && popOpen($("#who"))) {
+    closePop(true);
     go();
   }
 }
 export let where: Calls["talk.where"][1] | undefined,
   lookup = 0;
 async function locate(from: HTMLElement, id: string) {
-  const n = ++lookup;
+  const n = ++lookup, current = panelGuard();
   where = undefined;
   const result = await call("talk.where", { talk: id }).catch(() => ({}));
-  if (n !== lookup || !popOpen(from) || talk()?.id !== id) return;
+  if (n !== lookup || !current() || !popOpen(from) || talk()?.id !== id) return;
   where = result;
   repanel();
   if (document.activeElement === from) $("#pop button")?.focus({ preventScroll: true });
@@ -251,6 +257,7 @@ export const firstLead = () => LEADS.find((id) => !down(id)) ?? "claude";
 const blank = () => ({ path: "", name: "", reads: [] as string[], boss: "" });
 export let np = blank();
 export const took = (x: { path: string; name: string; reads: string[] }) => {
+  if (!popOpen() || !$("#np")) return;
   const old = PROJECTS.find((p) => p.raw?.path === x.path);
   if (old) {
     closePop();
@@ -273,10 +280,12 @@ const menuHtml = (list: Opt[]) =>
     )
     .join("");
 export const openPop = (from: HTMLElement, list: Opt[]) => {
+  panelTurn++;
   opts = list;
   openWith(from, "", menuHtml(list));
 };
 export const openPanel = (from: HTMLElement, key: string) => {
+  panelTurn++;
   if (key === "handoff") void locate(from, talk()!.id);
   if (key === "who" && S.who === "split") plan = startPlan();
   if (key === "newp" && !np.boss) np.boss = firstLead();
@@ -294,12 +303,14 @@ document.addEventListener("submit", (e) => {
   if (!path) return;
   const name = ($<HTMLInputElement>("#npn")?.value ?? path.split("/").filter(Boolean).at(-1) ?? "").trim();
   if (!name) return $("#npn").focus();
+  const current = panelGuard(), form = e.target;
   void call("project.add", { path, name, boss: np.boss || firstLead(), ...(np.reads.length ? { memo: np.reads } : {}) })
     .then(async (r) => {
-      np = blank();
-      closePop();
       for (let i = 0; i < 40 && !A.projects.some((p) => p.id === r.id); i++) await new Promise((x) => setTimeout(x, 25));
       refresh();
+      if (!current() || $("#np") !== form) return;
+      np = blank();
+      closePop();
       selectProject(r.id);
       $("#text").focus();
     })

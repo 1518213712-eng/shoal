@@ -24,7 +24,7 @@ import {
 import { getMember, usable, supportsWorkerEffort, workerEffort, workerFast, modelOf } from "./models";
 import { lanesOf } from "./lanes";
 import { getProject } from "./projects";
-import { begin, resumed } from "./control";
+import { begin, resumed, holdForDisk } from "./control";
 import { refresh, settle, addNote } from "./settle";
 import { openSession, pump, finishJob } from "./jobs";
 import { pushAsks, close } from "./approval";
@@ -287,7 +287,7 @@ export function keep(ctx: PoolState, p: Plan) {
     ...(p.asked ? { asked: true } : {}),
   };
   // 派活的配置是恢复所需的最小记录，向界面报告前必须落盘。
-  ctx.store.saveTalk(p.s, true, true);
+  return ctx.store.commit(p.s, p.job.ses);
 }
 
 /** 官方给的额度条见底了。只看它，不看 spent() 记的期限：那是别的活撞出来的。 */
@@ -361,7 +361,13 @@ export async function holdJob(
   plan.move = () => wake({ do: "move" });
   const hold = job.hold = quotaDeadline(ctx, job.who, model, job.hold);
   ctx.o.accounts.spent(job.who, hold.retry);
-  keep(ctx, plan);
+  if (!keep(ctx, plan)) {
+    delete plan.move;
+    l.jobs.delete(job.id);
+    delete job.hold;
+    holdForDisk(ctx, s);
+    return { do: "stop" };
+  }
   refresh(ctx, s);
   pump(ctx);
   settle(ctx, s);

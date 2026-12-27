@@ -4,7 +4,7 @@ import { tokens } from "../gen";
 import { el, float, icon, language, layer, t as word, close } from "./base";
 import { prefs, save, settings } from "./settings";
 import { computer } from "./computer";
-import {bind,can,run} from "./api";
+import { bind, can, routeHint, run } from "./api";
 import { macChanged, now, power, powerRow } from "./power";
 import { forget, keep, kept, type Kept } from "./kept";
 import {onPushOpen,type PushRoute} from "../push";
@@ -214,7 +214,7 @@ function hasActiveFrame(): boolean {
 
 /** 该显示中转那一路吗。刚切过去、新的一路还没出画面时，留着原来那一路。 */
 function relayShown(link: ClientSnapshot["link"]): boolean {
-  return link === "relay" ? hasRelayFrame || !hasDirectFrame : hasRelayFrame && !(link === "direct" && hasDirectFrame);
+  return link === "relay" ? hasRelayFrame || !hasDirectFrame : link === null && hasRelayFrame;
 }
 
 /** 中转来的图原来有多大。画布可能小一点，见 canvasSize。 */
@@ -335,7 +335,7 @@ function showTapFeedback(x: number, y: number, kind: "left" | "right" | "drag"):
   tapFxEl.dataset.show = kind;
 }
 
-const jpeg = new FrameQueue<Uint8Array>(async (bytes, current) => {
+const jpeg = new FrameQueue<{ bytes: Uint8Array; displayed(): void }>(async ({ bytes, displayed }, current) => {
   const blob = new Blob([bytes as Uint8Array<ArrayBuffer>], { type: "image/jpeg" });
   let img: ImageBitmap | HTMLImageElement | undefined, url: string | undefined;
   try {
@@ -371,13 +371,14 @@ const jpeg = new FrameQueue<Uint8Array>(async (bytes, current) => {
       renderStatus(latestSnap);
       document.dispatchEvent(new Event("preview"));
     } else refine();
+    displayed();
     sayIncoming();
     if (!latestSnap.screenW || !latestSnap.screenH) setScreenSize(fullW, fullH);
   } finally {
     if (img && "close" in img) img.close();
     if (url) URL.revokeObjectURL(url);
   }
-}, (bytes) => patience(bytes.length));
+}, ({ bytes }) => patience(bytes.length));
 
 let pickerSig = "";
 function renderDisplays(snap: ClientSnapshot): void {
@@ -492,8 +493,8 @@ let veilSig = "";
 /** 画面页正中：熄着、锁着、断了。画面还是最后那一帧，不换页。 */
 function renderVeil(snap: ClientSnapshot): void {
   const { dark = false, locked = false, lost = false } = snap.screen ?? {}, cut = lost || stalled;
-  const show = snap.phase === "live" && snap.perms.screen && !status && (dark || locked || cut), acts = show && can("unlock") ? now().filter(x => x.name === "点亮" || x.name === "解锁") : [];
-  const text = dark ? "屏幕熄着" : locked ? "已锁屏" : "画面断了，正在接";
+  const show = snap.phase === "live" && snap.perms.screen && !status && (dark || locked || cut || snap.changingDisplay), acts = show && can("unlock") ? now().filter(x => x.name === "点亮" || x.name === "解锁") : [];
+  const text = dark ? "屏幕熄着" : locked ? "已锁屏" : snap.changingDisplay && !cut ? "正在接上" : "画面断了，正在接";
   const sig = show ? [lang, text, ...acts.map(x => x.name + x.busy)].join() : "";
   if (sig === veilSig) return;
   veilSig = sig;
@@ -594,6 +595,9 @@ function render(snap: ClientSnapshot): void {
     const mac = snap.mac || t.appName, link = [snap.link === "direct" ? t.linkDirect : snap.link === "relay" ? t.linkRelay : "", snap.rttMs === null ? "" : `${snap.rttMs} ms`].filter(Boolean).join(" · ");
     say(byId("mac-name"), mac); say(byId("menu-mac"), mac);
     say(byId("link-meta"), link); say(byId("menu-link"), link);
+    const why = routeHint(snap);
+    byId("menu-why").hidden = !why;
+    if (why) say(byId("menu-why"), why);
     btnMac.setAttribute("aria-label", `${mac}, ${t.menuOpen}`);
     topbar.dataset.link = snap.link ?? "";
     btnQuality.hidden=false;
@@ -663,8 +667,8 @@ const client: ClientLike = demoMode
         else directReady = seen;
         void videoEl.play().catch(() => {});
       },
-      onJpeg(bytes, ack) {
-        jpeg.push(bytes, ack);
+      onJpeg(bytes, ack, displayed) {
+        jpeg.push({ bytes, displayed }, ack);
       },
       onCursor(x, y) {
         stage.syncCursor(x, y);
@@ -725,7 +729,7 @@ let hintSeen = 0;
 try { hintSeen = demoMode || far ? 0 : Number(localStorage.getItem(HINT_KEY)) || 0; } catch { /* 无痕窗口不给存 */ }
 padHintEl.hidden = hintSeen >= 3;
 
-const canControl = (): boolean => (demoMode || !can("point") || !!pointer.epoch) && hasActiveFrame() && holdCanvas.hidden && latestSnap.perms.screen && latestSnap.perms.input;
+const canControl = (): boolean => !latestSnap.changingDisplay && (demoMode || !can("point") || !!pointer.epoch) && hasActiveFrame() && holdCanvas.hidden && latestSnap.perms.screen && latestSnap.perms.input;
 const hardwareInput = hardware(client, () => page === -1 && latestSnap.phase === "live" && canControl() && layer().hidden);
 const stage = new StageController(stageEl, padEl, surfaceEl, {
   onInput(msg) {

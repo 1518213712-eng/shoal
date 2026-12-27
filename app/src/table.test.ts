@@ -5,7 +5,7 @@ vi.mock("./live", () => ({
   call: vi.fn().mockResolvedValue({}),
   A: { lanes: [], settings: {}, members: [
     { id: "api-a", kind: "api", base: "stitch", name: "Google Stitch", models: [], state: "ready", tool: true },
-    { id: "api-b", kind: "api", base: "deepseek", models: [], state: "ready" },
+    { id: "api-b", kind: "api", base: "deepseek", models: [{id:"m"}, {id:"m2"}], state: "ready" },
     { id: "api-c", kind: "api", base: "other", tool: true },
   ] },
   rev: { members: 1 },
@@ -29,10 +29,10 @@ it("画布上的 Stitch 拖入车道后，提交不带模型的成员", async ()
     addEventListener: (k: string, cb: (e: object) => void) => { events[k] = cb; },
     getBoundingClientRect: () => ({ left: 0, top: 0 }),
   };
-  vi.stubGlobal("document", { querySelector: (q: string) => (q === "#tbar-spread" ? null : canvas), documentElement: { style: { setProperty() {} } } });
+  vi.stubGlobal("document", { hidden: false, hasFocus: () => true, addEventListener() {}, querySelector: (q: string) => (q === "#tbar-spread" ? null : canvas), documentElement: { style: { setProperty() {} } } });
   vi.stubGlobal("MutationObserver",class { observe() {} });
   vi.stubGlobal("ResizeObserver",class { observe() {} });
-  vi.stubGlobal("matchMedia", () => ({ matches: false }));
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {} }));
   vi.stubGlobal("addEventListener", vi.fn());
   vi.useFakeTimers();
   try {
@@ -82,6 +82,15 @@ it("画布上的 Stitch 拖入车道后，提交不带模型的成员", async ()
     water.move({ lane: "a", zone: "team", id: "api-b", model: "m" }, { lane: TABLE[1]!, zone: "spare" }, 0);
     expect(TABLE[0]!.team).toEqual([]);
     expect(TABLE[1]!.spare).toEqual([{ who: "api-b", model: "m", effort: "high", fast: false }]);
+    const a = TABLE[0]!, b = TABLE[1]!, drag = { lane:"a", zone:"team" as const, id:"api-b", model:"m" };
+    a.team = [b.spare.pop()!, {who:"api-a",model:""}];
+    const original = structuredClone(a.team);
+    b.team = [{who:"x",model:""}, {who:"y",model:""}, {who:"z",model:""}];
+    water.move(drag, {lane:b,zone:"team"}, 0);
+    expect.soft(a.team).toEqual(original);
+    b.team = [{who:"api-b",model:"m"}];
+    water.move(drag, {lane:b,zone:"team"}, 1);
+    expect(b.team).toEqual([{who:"api-b",model:"m"},{...original[0],model:"m2"}]);
   } finally {
     TABLE.length = 0;
     vi.useRealTimers();

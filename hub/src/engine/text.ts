@@ -140,11 +140,13 @@ const NET = /enotfound|econnrefused|econnreset|etimedout|epipe|network|fetch fai
 export const broke = (last: string) => { const s = last.trim(); return /^⚠/.test(s) && s.length < 300 && !s.includes("\n") && QUOTA.test(s) ? s : undefined; };
 /** 各家的报错 → 为什么断的，和一句给人看的话。 */
 export function reason(name: string, raw: string, code: number | null = 1, diagnostic = false): { why: Why; text: string } {
-  const s = sanitize(stripVTControlCharacters(raw));
+  const s = sanitize(stripVTControlCharacters(raw)).split("\n").filter(line =>
+    !/^\s*\[?\d{4}-\d\d-\d\d[T ].*\b(?:TRACE|DEBUG|INFO|WARN|ERROR)\b|^\s*ERROR\s+[\w-]+::/i.test(line)
+  ).join("\n");
   if (PLAN.test(s)) return { why: "plan", text: t("{name} 当前套餐不支持此项，请前往服务商处续费或升级", { name }) };
   if (AUTH.test(s)) return { why: "login", text: t("{name} 登录已过期，请重新登录后继续", { name }) };
   if (QUOTA.test(s)) return { why: "quota", text: t("{name} 额度已用尽", { name }) };
-  if (/overloaded|\b529\b|\b503\b|service unavailable/i.test(s)) return { why: "net", text: t("{name} 服务繁忙，请稍后重试", { name }) };
+  if (/overloaded|\b(?:529|50[0234])\b|service unavailable|server (?:is )?busy/i.test(s)) return { why: "net", text: t("{name} 服务繁忙，请稍后重试", { name }) };
   if (NET.test(s)) return { why: "net", text: t("无法连接 {name}，请检查网络后重试", { name }) };
   const last = !diagnostic && s.trim().split("\n").map((l) => l.trim()).filter(Boolean).at(-1);
   return { why: "error", text: last ? clip(`${name}: ${last}`, 200) : t("{name} 意外退出（{code}）", { name, code: code ?? "-" }) };

@@ -387,9 +387,18 @@ final class Trace: @unchecked Sendable {
     static let shared = ProcessInfo.processInfo.arguments.contains("-trace") ? Trace() : nil
     private let line = DispatchQueue(label: "trace"), file: FileHandle?
     private init() {
+        // 上轮断线后若没收到心跳通知，未消费的测试信号不能跟着下次启动。
+        if probe { try? FileManager.default.removeItem(at: signal) }
         let at = URL.cachesDirectory.appending(path: "trace.txt")
         FileManager.default.createFile(atPath: at.path, contents: nil)
         file = try? FileHandle(forWritingTo: at)
+    }
+    private let signal = URL.cachesDirectory.appending(path: "test-input")
+    private let probe = ProcessInfo.processInfo.arguments.contains("-lossProbe")
+    func takeInput() -> Bool {
+        guard probe else { return false }
+        guard FileManager.default.fileExists(atPath: signal.path) else { return false }
+        do { try FileManager.default.removeItem(at: signal); return true } catch { return false }
     }
     func note(_ what: String) {
         let at = Date().timeIntervalSince1970 * 1000

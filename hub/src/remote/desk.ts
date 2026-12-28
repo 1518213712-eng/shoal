@@ -380,11 +380,15 @@ export class DeskSession {
       this.o.log(`${name} ${elapsed}ms ${back.ok ? "ok" : "fail"}`);
     } else if (!this.closed) {
       this.readCounts.set(name, (this.readCounts.get(name) ?? 0) + 1);
-      this.summary ??= setTimeout(() => {
-        this.summary = undefined;
-        this.o.log("reads 10m " + [...this.readCounts].map(([op,n]) => op + "=" + n).join(" "));
-        this.readCounts.clear();
-      }, 600_000).unref();
+      if (!this.summary) {
+        this.summary = setTimeout(() => {
+          this.summary = undefined;
+          this.o.log("reads 10m " + [...this.readCounts].map(([op,n]) => op + "=" + n).join(" "));
+          this.readCounts.clear();
+        }, 600_000);
+        // 官网的演示把这段放进浏览器里跑，那里的计时器没有 unref。
+        this.summary.unref?.();
+      }
     }
     return back;
   }

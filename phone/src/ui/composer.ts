@@ -4,12 +4,8 @@ import { model } from "./model";
 import { blocks, effortName, EFFORTS, fileName, fitting, hintText, stoppable } from "./facts";
 import { call, can, desk, run } from "./api";
 import { chooseFile, fileDrop } from "./transfer";
-export type Draft = {
-  text: string;
-  files: string[];
-  sending?: boolean;
-  fast?: boolean;
-};
+import { editDraft, sendDraft, type Draft } from "./send-draft";
+export type { Draft } from "./send-draft";
 export function composer(s: DeskTalk, draft: Draft, sent: (id: string) => void, fresh: () => void) {
   const input = el("textarea"), box = el("div", "compose"), attach = el("div", "attachments");
   input.rows = 1;
@@ -47,8 +43,7 @@ export function composer(s: DeskTalk, draft: Draft, sent: (id: string) => void, 
   const config = button(t("模型"), () => model(s, update), "config");
   const busy = () => s.state === "work" || s.state === "ask";
   const submit = button("", () => run(async () => {
-    const text = input.value.trim(), files = [...draft.files];
-    if (!text && !files.length) {
+    if (!input.value.trim() && !draft.files.length) {
       if (stoppable(s))
         await call("talk.stop", { talk: s.id });
       else {
@@ -60,12 +55,11 @@ export function composer(s: DeskTalk, draft: Draft, sent: (id: string) => void, 
     if (draft.sending || blocks(s).length)
       return;
     const queued = busy();
+    editDraft(draft, input.value);
     draft.sending = true;
     update();
     try {
-      const { talk } = await call("talk.send", { project: s.project, to: s.id ? "same" : "new", talk: s.id || undefined, mode: s.mode ?? "solo", boss: s.who, model: s.model ?? "", effort: s.effort ?? "medium", fast:draft.fast, perm: s.perm === "bypass" ? "ask" : s.perm, text, files });
-      draft.text = "";
-      draft.files = [];
+      const { talk } = await sendDraft(s, draft, desk.sendId === true, args => call("talk.send", args));
       input.value = "";
       if (queued)
         toast(t("已排队"));
@@ -112,14 +106,14 @@ export function composer(s: DeskTalk, draft: Draft, sent: (id: string) => void, 
       usage.title=s.used+" / "+s.cap;
       usage.setAttribute("aria-label",usage.title);
     }
-    attach.replaceChildren(...draft.files.map((path, i) => button(t("移除"), () => { draft.files.splice(i, 1); update(); }, "choice", fileName(path), icon("close"))));
+    attach.replaceChildren(...draft.files.map((path, i) => button(t("移除"), () => { editDraft(draft, draft.text, draft.files.filter((_, j) => i !== j)); update(); }, "choice", fileName(path), icon("close"))));
   }
   attach.dataset.scroll = "";
-  const attachFile = (path: string) => { draft.files.push(path); update(); document.dispatchEvent(new Event("draft")); };
+  const attachFile = (path: string) => { editDraft(draft, draft.text, [...draft.files, path]); update(); document.dispatchEvent(new Event("draft")); };
   fileDrop(by("chat"), attachFile);
   const add = tool("添加", "plus", () => chooseFile(attachFile));
   add.hidden = !can("files");
-  input.oninput = () => { draft.text = input.value; update(); };
+  input.oninput = () => { editDraft(draft, input.value); update(); };
 
   const tools=el("div","editor-tools",config,fast,shield,usage);
   const capsule=el("div","capsule",add,input,tools,submit);

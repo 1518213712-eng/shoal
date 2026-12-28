@@ -22,11 +22,11 @@ export function target(): { kind: "same" | "new" | "solo"; of?: Talk } {
 /** 后台回了话，等那段对话推过来再切过去，免得闪一下空白。 */
 const seen = async (id: string) => { for (let i = 0; i < 60 && !A.talks.some((k) => k.id === id); i++) await new Promise((r) => setTimeout(r, 25)); };
 /** aside：有题在等你答，这句不是回答。 */
-export async function send(text: string, files: string[], aside = false): Promise<boolean> {
+export async function send(text: string, files: string[], aside: boolean, sid: string): Promise<boolean> {
   const from = project().id, at = S.talk, to = target(), boss = S.who === "solo" ? S.solo : S.draft?.boss ?? to.of?.boss ?? chief(), p = pickOf(boss);
   const route = S.who, destination = S.to, draft=S.draft, permission=S.mode, viewed=S.sub;
   try {
-    const r = await call("talk.send", { project: project().id, to: to.kind === "solo" ? "new" : to.kind, ...(to.of ? { talk: to.of.id } : {}), mode: S.who, boss, model: p.model, effort: p.effort, fast: !!p.fast, ultracode: !!p.ultracode, perm: S.mode, text, ...(to.kind === "new" && S.draft?.lanes ? { lanes: rawLanes(S.draft.lanes) } : {}), ...(files.length ? { files } : {}), ...(aside ? { aside } : {}) });
+    const r = await call("talk.send", { sid, project: project().id, to: to.kind === "solo" ? "new" : to.kind, ...(to.of ? { talk: to.of.id } : {}), mode: S.who, boss, model: p.model, effort: p.effort, fast: !!p.fast, ultracode: !!p.ultracode, perm: S.mode, text, ...(to.kind === "new" && S.draft?.lanes ? { lanes: rawLanes(S.draft.lanes) } : {}), ...(files.length ? { files } : {}), ...(aside ? { aside } : {}) });
     await seen(r.talk); refresh();
     if (project().id !== from || S.talk !== at || S.sub !== viewed || S.who !== route || S.to !== destination || S.draft !== draft || permission!==S.mode || (route === "solo" && S.solo !== boss)) return true;
     const now=pickOf(boss);

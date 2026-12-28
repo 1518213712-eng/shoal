@@ -26,6 +26,7 @@ import { getProject } from "./projects";
 import { begin, resumed, holdForDisk } from "./control";
 import { refresh, settle, addNote } from "./settle";
 import { openSession, pump, finishJob } from "./jobs";
+import { prepareHandoff } from "./pause";
 import { pushAsks, close } from "./approval";
 
 export function slotKey(ctx: PoolState, v: Slot) {
@@ -202,7 +203,7 @@ function resolveFailures(ctx: PoolState, plans: Plan[], resume: boolean, target?
     job.state = "work";
     if (resume) {
       delete job.blocked;
-      plan.resume = "continue";
+      if (plan.handoff === undefined) plan.resume = "continue";
       if (!keep(ctx, plan)) return holdForDisk(ctx, s);
     } else if (!target || !swap(ctx, plan, block.why, true, target)) {
       finishJob(ctx, s, job, { ok: false, why: block.why, error: block.error });
@@ -268,6 +269,7 @@ export function swap(ctx: PoolState, plan: Plan, why: Why, confirmed = false, ta
   if (job.worker?.fast === true && !supportedFast) delete job.worker.fast;
   if (job.worker?.model !== undefined) job.worker.model = model;
   if (job.worker && !Object.keys(job.worker).length) delete job.worker;
+  prepareHandoff(ctx, plan);
   openSession(ctx, s, job, m, model, effort, fast);
   delete job.blocked;
   for (const th of [old.id, job.ses, s.talk.id]) addNote(ctx, th, { k: "swap", from, to: m.id, why });
@@ -299,6 +301,8 @@ export function rootOf(ctx: PoolState, q: Plan) {
 /** 没做完的活怎么接着做，随时记着：应用说没就没的时候来不及再记。 */
 export function keep(ctx: PoolState, p: Plan) {
   (p.s.back.held ??= {})[p.job.id] = {
+    handoff: p.handoff,
+    previousHandoff: p.previousHandoff,
     perm: p.perm,
     direct: p.direct,
     skillFiles: p.skillFiles,

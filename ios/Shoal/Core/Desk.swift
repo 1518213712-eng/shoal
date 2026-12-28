@@ -25,6 +25,7 @@ struct Desktop: Codable {
         var state: String?, lead: Bool?, wins: [Win]?
         let models: [Model]
     }
+    var sendId: Bool?
     var font: String?
     var mac: Computer, lang: DeskLanguage, water: String?, night: Bool
     var projects: [Project], talks: [DeskTalk], members: [Member]
@@ -191,7 +192,30 @@ struct Lane: Encodable {
     let id, name, hint: String, team: [Slot], how: How, spare: [Slot]
 }
 struct JobChange: Encodable { let job: String; var model: String??, effort: Effort??, fast: Bool?? }
+struct SendAttempts: Codable, Equatable {
+    private struct Attempt: Codable, Equatable {
+        let project, boss, text: String
+        let files: [String]?
+        let sid: String
+    }
+    private var pending = [String: Attempt]()
+
+    mutating func prepare(_ request: inout TalkSend, supported: Bool) {
+        let key = request.talk ?? ""
+        let old = pending[key]
+        if old?.project != request.project || old?.boss != request.boss ||
+            old?.text != request.text || old?.files != request.files {
+            pending[key] = Attempt(project: request.project, boss: request.boss,
+                                   text: request.text, files: request.files, sid: UUID().uuidString)
+        }
+        request.sid = supported ? pending[key]?.sid : nil
+    }
+
+    mutating func clear(_ talk: String?) { pending[talk ?? ""] = nil }
+}
+
 struct TalkSend: Encodable {
+    var sid: String?
     enum Target: String, Encodable { case same, new }
     let project: String, to: Target
     var talk: String?

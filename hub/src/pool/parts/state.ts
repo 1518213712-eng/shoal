@@ -93,7 +93,21 @@ export interface RoutingNote {
   insteadOf?: string;
   swaps: number;
 }
+// held 在交回时删除。返工还需要当时的授权范围和实际强度，不能从改过的文件或后来复用的会话推断。
+declare module "../store" {
+  interface Held {
+    handoff?: string;
+    previousHandoff?: string;
+  }
+  interface Back {
+    briefs?: Record<string, { writes: string[]; look: boolean; effort: Effort; source?: string }>;
+  }
+}
 export interface Plan {
+  /** 待交接。空串表示已切会话但没有步骤，不能按原地续做处理。 */
+  handoff?: string;
+  /** 已交接的内容只在下一次换人时合并。 */
+  previousHandoff?: string;
   sleeping?: boolean;
   quotaAsk?: { running: boolean; answer(choice: QuotaChoice): void };
   quotaReady?: boolean;

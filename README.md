@@ -93,7 +93,7 @@ iPhone App、桌面小组件，和手机浏览器里的触控板。
 
 [Releases](https://github.com/1518213712-eng/shoal/releases/latest) 里有 Mac 和 iPhone 两份安装包。
 
-**Mac：`Shoal-0.3.3-arm64.dmg`**
+**Mac：`Shoal-0.3.4-arm64.dmg`**
 
 1. 需要 Apple 芯片的 Mac，macOS 13 或更新版本。
 2. 打开它，把「群游」拖进「Applications」。
@@ -101,11 +101,11 @@ iPhone App、桌面小组件，和手机浏览器里的触控板。
 
 介意未公证的安装包，可以自己从源码编译。
 
-**iPhone：`Shoal-0.3.3-unsigned.ipa`**
+**iPhone：`Shoal-0.3.4-unsigned.ipa`**
 
 1. 需要 iOS 26 或更新版本。只用浏览器的话，不用装。
 2. 这个包没有签名，不能直接装，要先用自己的签名工具签名。
-3. 签不上，就换 `Shoal-0.3.3-no-widget-unsigned.ipa`，它只少了桌面小组件。
+3. 签不上，就换 `Shoal-0.3.4-no-widget-unsigned.ipa`，它只少了桌面小组件。
 
 也可以用 Xcode 从 [ios](ios/README.md) 编译。App 没有上架 App Store。
 

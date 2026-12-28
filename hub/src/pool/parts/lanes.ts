@@ -31,6 +31,7 @@ import {
 import { getMember, leadEffort, leadFast, leadUltra, workerEffort, workerFast, modelOf } from "./models";
 import { refresh } from "./settle";
 import { openSession } from "./jobs";
+import { prepareHandoff } from "./pause";
 import { keep } from "./quota";
 
 export function defaultLanes(ctx: PoolState): Lane[] {
@@ -207,8 +208,10 @@ function workerChanges(ctx: PoolState, s: Saved, changes: Calls["talk.plan"][0][
     const effort = workerEffort(ctx, m, model, fixed, k.effort),
       fast = workerFast(ctx, m, model, fastFixed, k.fast);
     // 已经在执行的进程继续使用当前参数，新的设置从下一次续跑或重试开始。
+    const old = job.ses;
     if (!lively(ctx, s).jobs.has(job.id) || job.blocked) openSession(ctx, s, job, m, model, effort, fast);
     if (job.blocked) {
+      if (job.ses !== old) prepareHandoff(ctx, plan, { ...job, ses: old });
       const block = { ...job.blocked, who: job.who, model, session: s.back.ses[job.ses]?.id ?? job.ses, effort };
       if (fast) block.fast = true;
       else delete block.fast;

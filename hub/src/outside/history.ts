@@ -4,6 +4,7 @@ import fs from "node:fs";
 import zlib from "node:zlib";
 import { ms, parse, query, records, text, type Row } from "./records";
 import { call, details, result, type Line } from "./events";
+import { grokDigest, grokLines, grokStart, grokTimes, type GrokCursor } from "./grok";
 import { dbEnd, dbLines, legacyLines } from "./zcode";
 export { ms, parse, query, text, type Row } from "./records";
 export type { Line } from "./events";
@@ -70,7 +71,7 @@ export async function history(who: string, file: string, id: string) {
 }
 
 export interface HistorySettings { model?: string; effort?: import("../../../product/contract").Effort; fast?: boolean }
-export interface Cursor { pair?: { source: string; hash: string }; open?: boolean; compact?: string; usage?: UsageMark; settings?: HistorySettings; kind: "bytes" | "time" | "count"; pos: number; at?: number; loaded?: number }
+export interface Cursor { grok?: GrokCursor; packedSize?: number; pair?: { source: string; hash: string }; open?: boolean; compact?: string; usage?: UsageMark; settings?: HistorySettings; kind: "bytes" | "time" | "count"; pos: number; at?: number; loaded?: number }
 export interface Batch { modified?: number; usage?: RequestUsage[]; settings?: HistorySettings; lines: Line[]; skipped: number; cursor: Cursor }
 
 export function counted(lines: Line[], previous?: Cursor, total = lines.length): Batch {
@@ -133,12 +134,25 @@ export async function readHistory(who: string, file: string, id: string, previou
   const packed = file.endsWith(".zst");
   const fd = await fs.promises.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
   try {
-    const { size, mtimeMs } = await fd.stat();
-    if (packed && baseline && previous?.kind === "count" && previous.at === mtimeMs) return { lines, skipped: 0, cursor: previous };
-    // 老会话首次补算从头取用量，文字仍从原游标开始。
-    const textStart = endOnly || (previous && previous.kind !== "bytes") ? size : previous?.pos ?? 0;
-    const start = packed ? 0 : supported ? Math.min(textStart, mark.pos) : textStart;
+    const { size, mtimeMs, birthtimeMs } = await fd.stat();
+    if (packed && previous?.usage && previous.at === mtimeMs && (previous.kind === "count" || previous.packedSize === size))
+      return { modified: mtimeMs, lines, skipped: 0, cursor: previous };
+    // 旧压缩游标只记了消息条数，但用量已经按解压后的字节记。更老的无用量游标只在迁移时按条数切一次。
+    const countedBefore = who === "codex" && previous?.kind === "count" ? previous : undefined;
+    const byCount = countedBefore && !countedBefore.usage?.pos ? countedBefore : undefined;
+    const textStart = endOnly ? Infinity : countedBefore ? countedBefore.usage?.pos ?? 0 : previous?.pos ?? 0;
+    // 旧计数游标没有保存跨行配对状态。迁移时用前缀还原，不能把迟到的另一份消息当成新回复。
+    let start = packed || countedBefore ? 0 : supported ? Math.min(textStart, mark.pos) : textStart;
+    let grok: GrokCursor | undefined;
+    if (who === "grok") {
+      const source = grokDigest(file), old = previous?.grok;
+      const same = old?.source === source && (previous?.pos ?? 0) <= size;
+      start = endOnly ? 0 : same ? textStart : await grokStart(fd, size, old, previous?.pos ?? 0);
+      grok = { ...(start ? old : undefined), source, time: old?.time ?? 0, pending: same ? old.pending : [] };
+    }
     const cursor: Cursor = { kind: "bytes", pos: size, pair: previous?.pair, open: previous?.open, compact: previous?.compact };
+    if (packed) { cursor.at = mtimeMs; cursor.packedSize = size; }
+    if (grok) cursor.grok = grok;
     if (supported) cursor.usage = mark;
     if (!size || start >= size) return { modified: mtimeMs, lines, skipped: 0, cursor };
     const usage = supported ? new UsageReader(mark) : undefined;
@@ -147,6 +161,8 @@ export async function readHistory(who: string, file: string, id: string, previou
     const input = packed ? stream.pipe(zlib.createZstdDecompress()) : stream;
     stream.once("error", e => input.destroy(e));
 
+    const pending = new Set(grok?.pending);
+    let transcript = false;
     const assigned = new Set<string>();
     const primary = new Set<string>(), fallback = new Set<Line>();
     let settings: HistorySettings | undefined;
@@ -163,7 +179,7 @@ export async function readHistory(who: string, file: string, id: string, previou
     let dropped = 0, nextTrim = 5000, firstMessage = true;
 
     try {
-      for await (const { row: r, offset, next } of records(input, cursor, packed, start)) {
+      for await (const { row: r, offset, next } of records(input, cursor, start)) {
         const fresh = offset >= mark.pos;
         if (supported) mark.pos = Math.max(mark.pos, next);
         if ((who === "claude" || who === "workbuddy") && r.sessionId && r.sessionId !== id) continue;
@@ -180,8 +196,10 @@ export async function readHistory(who: string, file: string, id: string, previou
           const speed = r.message?.usage?.speed ?? r.usage?.speed ?? r.params?.speed ?? r.speed ?? r.service_tier;
           updateSettings(r.message?.model ?? r.params?.model ?? r.model, r.effort ?? output, speed);
         }
-        if (!packed && offset < textStart) continue;
-        const extra = details(who, r);
+        const prefix = !grok && offset < textStart;
+        if (prefix && (!countedBefore || endOnly)) continue;
+        const isGrokRow = grok && !r.params?.update;
+        const extra = isGrokRow ? grokLines(r, offset, pending) : details(who, r);
         const line = extra ? undefined : message(who, r);
         const list = extra ?? (line ? [line] : []);
         if (who === "claude" && !r.isSidechain) {
@@ -203,23 +221,35 @@ export async function readHistory(who: string, file: string, id: string, previou
           } else if (list.length) delete cursor.compact;
         }
         for (const x of list) {
+          if (grok) {
+            if (x.t === "me") {
+              grok.prompt = grokDigest(x.text);
+              grok.turns = (grok.turns ?? 0) + 1;
+              delete grok.answer;
+            } else if (x.t === "say") grok.answer = grokDigest(x.text);
+            if (endOnly) continue;
+            if (isGrokRow) transcript = true;
+            else grok.time = Math.max(grok.time, x.at);
+          }
           // 两种记录可能分两次落盘，只留摘要跨游标配对，不把正文存进游标。
           if (who === "codex" && (x.t === "me" || x.t === "say")) {
             const hash = createHash("sha256").update(x.t + x.text).digest("hex");
             const paired = cursor.pair?.hash === hash && cursor.pair.source !== r.type;
             cursor.pair = paired ? undefined : { hash, source: r.type };
+            if (prefix) continue;
             const duplicate = firstMessage && paired;
             firstMessage = false;
             if (duplicate) continue;
             if (r.type === "event_msg") primary.add(x.t);
             else fallback.add(x);
           }
+          if (prefix) continue;
           if (x.t === "result" && !previous && !assigned.has(x.id)) x.text = x.text.slice(0, 2000);
           if (x.t === "call" && x.assignment) assigned.add(x.id);
           x.text = x.text.slice(0, 40000);
           lines.push(x);
           // 避免长记录里的早期工具输出一直留在内存中。
-          if (!packed && who !== "codex" && lines.length >= nextTrim) {
+          if (who !== "codex" && lines.length >= nextTrim) {
             const batch = recent(lines);
             dropped += batch.skipped;
             if (batch.skipped) lines.splice(0, lines.length - batch.lines.length);
@@ -228,14 +258,22 @@ export async function readHistory(who: string, file: string, id: string, previou
         }
       }
     } finally { stream.destroy(); input.destroy(); }
+    if (grok) {
+      if (endOnly) grok.time = Math.floor(mtimeMs);
+      else {
+        grok.pending = [...pending];
+        if (transcript) grok.time = await grokTimes(file, lines, mtimeMs, birthtimeMs, previous?.pos ? grok.time : undefined);
+        else if (lines.length && !grok.time) grok.time = Math.floor(mtimeMs);
+      }
+    }
     const merged = fallback.size ? lines.filter(x => !fallback.has(x) || !primary.has(x.t)) : lines;
-    const result = counted(merged, packed ? previous : undefined);
+    const result = counted(merged, byCount);
     result.skipped += dropped;
     result.modified = mtimeMs;
-    if (!packed) result.cursor = cursor; else result.cursor.at = mtimeMs;
+    result.cursor = cursor;
     if (settings) { result.settings = settings; result.cursor.settings = settings; }
     if (usage) {
-      if (!packed) mark.pos = Math.max(mark.pos, cursor.pos);
+      mark.pos = Math.max(mark.pos, cursor.pos);
       result.cursor.usage = mark;
       result.usage = usage.finish();
     }

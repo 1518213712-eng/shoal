@@ -77,6 +77,7 @@ import SwiftUI
   var draft = ""
   var paths = [String]()
   var sending = false
+  var attempts = SendAttempts()
   var drafts = [String: String]()
   var attachments = [String: [String]]()
   var withdrawing = Set<String>()
@@ -95,6 +96,7 @@ import SwiftUI
     guard talk?.state != .unknown, let id = talk?.id, item.wait == true, withdrawing.insert(item.id).inserted else { return }
     func restore(_ original: Methods.Draft) {
       withdrawing.remove(item.id)
+      attempts.clear(id)
       if talk?.id == id {
         draft = [draft, original.text].filter { !$0.isEmpty }.joined(separator: "\n")
         paths += original.files ?? []
@@ -173,7 +175,7 @@ import SwiftUI
     drafts[talk?.id ?? ""] = draft
     files[talk?.id ?? ""] = paths
     return Place(page: page, panel: m.panel == .scan || m.panel == .paste ? nil : m.panel?.rawValue, project: project, fresh: fresh,
-      anchor: fresh ? nil : anchor, drafts: drafts.filter { !$0.value.isEmpty }, files: files.filter { !$0.value.isEmpty })
+      anchor: fresh ? nil : anchor, attempts: attempts, draftBoss: fresh ? boss : nil, drafts: drafts.filter { !$0.value.isEmpty }, files: files.filter { !$0.value.isEmpty })
   }
   func restore(_ place: Place) {
     page = place.page
@@ -181,6 +183,8 @@ import SwiftUI
     fresh = place.fresh
     anchor = place.anchor
     back = place.anchor
+    boss = place.draftBoss
+    attempts = place.attempts ?? SendAttempts()
     drafts = place.drafts
     attachments = place.files
     draft = drafts[talk?.id ?? ""] ?? ""
@@ -235,33 +239,49 @@ import SwiftUI
       return
     }
     guard canSend, let project = currentProject, let lead = leader else { return }
-    let request = TalkSend(
+    var request = TalkSend(
       project: project.id, to: talk == nil ? .new : .same, talk: talk?.id,
       mode: divided ? .split : .solo,
       boss: lead.id, model: selectedModel?.id ?? "", effort: intensity, perm: mode, text: text,
       files: paths.isEmpty ? nil : paths, fast: fast)
-    sending = true
-    Task {
-      defer { sending = false }
-      do {
-        var created: String?
-        if m.demo != nil {
-          demo?.items.append(
-            .init(
-              id: UUID().uuidString, at: Date().timeIntervalSince1970 * 1000, t: .me, text: text))
-        } else {
-          let reply = try await m.client.desk.call(Methods.send, request)
-          if talk == nil { created = reply.talk }
-        }
+    let link = m.client.desk
+    func complete(_ created: String?) {
+      attempts.clear(request.talk)
+      if talk?.id == request.talk {
         if draft == text {
           draft = ""
           grains = Atoms.trace(text)
           start = Date()
         }
+        if paths == (request.files ?? []) { paths = [] }
         if let created { select(created) }
-        paths = []
-        light.ripple(Face.of(lead.face).color)
-      } catch { failure = T("没有发出，内容已保留") }
+      } else {
+        let key = request.talk ?? ""
+        if drafts[key] == text { drafts[key] = nil }
+        if attachments[key] == request.files { attachments[key] = nil }
+      }
+      light.ripple(Face.of(lead.face).color)
+    }
+    if m.demo != nil {
+      demo?.items.append(.init(id: UUID().uuidString, at: Date().timeIntervalSince1970 * 1000, t: .me, text: text))
+      complete(nil)
+      return
+    }
+    // 重连时缓存里可能还是上一版电脑的能力，等这次打开桌面的回执。
+    guard link.opened else { failure = T("没有发出，内容已保留"); return }
+    attempts.prepare(&request, supported: link.supportsSendID)
+    link.keep(place)
+    link.flush()
+    sending = true
+    link.request(Methods.send, request) { [self] result in
+      sending = false
+      switch result {
+      case .success(let reply):
+        complete(request.talk == nil ? reply.talk : nil)
+        link.keep(place)
+        link.flush()
+      case .failure: failure = T("没有发出，内容已保留")
+      }
     }
   }
 }

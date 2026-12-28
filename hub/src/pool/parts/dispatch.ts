@@ -24,6 +24,7 @@ import { lanesOf } from "./lanes";
 import { getProject, folder } from "./projects";
 import { refresh, num } from "./settle";
 import { reusable, openSession, draw, pump } from "./jobs";
+import { handoffText } from "./pause";
 import { slotKey, projectAt, rootOf, keep } from "./quota";
 
 export function dispatch(ctx: PoolState, s: Saved, a: Record<string, unknown>, listed?: string[]): string {
@@ -36,15 +37,38 @@ export function dispatch(ctx: PoolState, s: Saved, a: Record<string, unknown>, l
     made: Plan[] = [],
     lead = leadChoice(ctx, s);
   // 派活前再看一次，上一句话之后用户可能关掉了某项技能。
-  const enabled = list.some((x) => x?.skills !== undefined) ? ctx.skills.selected() : [];
+  const enabled = list.some((x) => x?.skills !== undefined || x?.job !== undefined) ? ctx.skills.selected() : [];
   const available = new Map(enabled.filter((x) => !listed || listed.includes(x.file)).map((x) => [x.name, x.file]));
-  for (const x of list.slice(0, 6)) {
+  for (const input of list.slice(0, 6)) {
+    const ref = typeof input.job === "string" ? input.job.trim() || undefined : input.job;
+    const source = typeof ref === "string" && /^j[1-9]\d*$/.test(ref) ? s.talk.jobs[Number(ref.slice(1)) - 1] : undefined;
+    if (ref != null && (!source || source.ext || !isDone(source))) {
+      out.push(source && !source.ext
+        ? `NOT SENT: Wait for ${ref} to finish before dispatching it again.`
+        : "NOT SENT: Use a completed job number from this conversation (e.g. j3).");
+      continue;
+    }
+    const brief = source && s.back.briefs?.[source.id];
+    const original = source && s.talk.ses.find(v => v.id === source.ses);
+    const x = source ? {
+      ...input,
+      lane: str(input.lane)?.trim() || source.lane,
+      title: str(input.title)?.trim() || source.title,
+      folder: str(input.folder)?.trim() ? input.folder : source.dir,
+      who: str(input.who)?.trim() || undefined,
+      effort: str(input.effort)?.trim() || undefined,
+      skills: input.skills ?? source.skills,
+    } : input;
     const title = clip(firstLine(str(x.title) ?? ""), 60),
       task = str(x.task),
       lane = lanes.find((l) => l.id === x.lane || l.name === x.lane);
     const no = (m: string) => out.push(`NOT SENT "${title || "untitled"}": ${m}`);
+    if (!source && (!title || !str(x.lane)?.trim())) {
+      no("Provide lane and title for a new task, or job for rework.");
+      continue;
+    }
     if (!title || !task) {
-      no("title and task are required.");
+      no(source ? "Provide a task describing the changes." : "title and task are required.");
       continue;
     }
     if (!lane) {
@@ -63,7 +87,11 @@ export function dispatch(ctx: PoolState, s: Saved, a: Record<string, unknown>, l
     }
     const skillFiles = skills.map((n) => available.get(n)!);
     // who 可以是「codex」，也可以带模型「codex@gpt-6.3-astra」（同一家在这一类里排了两个模型时）
-    const [wid, wmodel] = str(x.who) ? String(x.who).split("@") : [];
+    const [named, wmodel] = str(x.who) ? String(x.who).split("@") : [];
+    const slots = [...lane.team, ...lane.spare];
+    const previous = source && getMember(ctx, source.who);
+    const wid = named ?? (previous && previous.state !== "missing" &&
+      (previous.agent?.call || slots.some(v => v.who === previous.id)) ? previous.id : undefined);
     const ok = (l: Slot[]) => l.filter((v) => usable(ctx, v.who, v.model)),
       own = wid ? getMember(ctx, wid) : undefined,
       spare = ok(lane.spare);
@@ -86,9 +114,12 @@ export function dispatch(ctx: PoolState, s: Saved, a: Record<string, unknown>, l
         continue;
       }
     }
-    const writes = (!design && Array.isArray(x.writes) ? x.writes : [])
-      .filter((f): f is string => typeof f === "string" && !!f.trim())
-      .map((f) => path.relative(dir, path.resolve(dir, f.trim())));
+    // 已保存的相对路径中，空字符串代表整个工作目录，不能按空输入丢掉。
+    const inheritScope = source && !design && input.writes == null;
+    const writes = inheritScope ? brief?.writes ?? [] :
+      (!design && Array.isArray(x.writes) ? x.writes : [])
+        .filter((f): f is string => typeof f === "string" && !!f.trim())
+        .map((f) => path.relative(dir, path.resolve(dir, f.trim())));
     if (writes.some((f) => f.startsWith(".."))) {
       no("writes must stay inside the folder the job runs in. For another folder, set folder to its absolute path.");
       continue;
@@ -105,7 +136,8 @@ export function dispatch(ctx: PoolState, s: Saved, a: Record<string, unknown>, l
     const prior = lively(ctx, s).priorJobs;
     const existing = prior?.size && s.talk.jobs.find(j =>
       prior.has(j.id) && !j.cut && j.lane === lane.id && j.title === title && j.task === task &&
-      (j.dir ?? p.path) === dir && (!wid || j.who === wid));
+      (j.dir ?? p.path) === dir && s.back.briefs?.[j.id]?.source === source?.id &&
+      (source || !wid || j.who === wid));
     if (existing) {
       out.push(`${num(s, existing)} already dispatched (${existing.state}). Do not repeat it.`);
       continue;
@@ -119,8 +151,12 @@ export function dispatch(ctx: PoolState, s: Saved, a: Record<string, unknown>, l
     const load = (v: Slot) => loads.get(account(v.who)) ?? 0;
     let team: Slot[],
       tied: Slot[] = [];
-    if (str(x.who)) {
-      const inLane = [...lane.team, ...lane.spare].find((v) => v.who === wid && (!wmodel || v.model === wmodel));
+    if (str(x.who) || wid) {
+      const match = slots.filter((v) => v.who === wid && (!wmodel || v.model === wmodel));
+      const oldModel = original && own && source?.who === wid && !wmodel && modelOf(own, original.model) === original.model
+        ? original.model : undefined;
+      const inLane = match.find(v => oldModel && v.model === oldModel) ??
+        match.find(v => oldModel && !v.model) ?? match[0];
       if (!own || (!inLane && !own.agent?.call)) {
         no(`${String(x.who)} is not in this lane.`);
         continue;
@@ -129,12 +165,14 @@ export function dispatch(ctx: PoolState, s: Saved, a: Record<string, unknown>, l
         no(PLAN_ONLY);
         continue;
       }
-      if (design ? !ctx.o.accounts.draw || !stitchReady(own, ctx.o.accounts.left(own.id)) : !usable(ctx, own.id, inLane?.model)) {
+      const slot = inLane ?? { who: own.id };
+      const model = source ? modelOf(own, slot.model ?? oldModel) : slot.model;
+      if (design ? !ctx.o.accounts.draw || !stitchReady(own, ctx.o.accounts.left(own.id)) : !usable(ctx, own.id, model)) {
         no(`${own.name} is not available now.`);
         continue;
       }
-      team = [inLane ?? { who: own.id }];
-    } else if (lane.how === "all") {
+      team = [source && model && (slot.model || model !== modelOf(own)) ? { ...slot, model } : slot];
+    } else if (!source && lane.how === "all") {
       const t1 = ok(lane.team);
       const key = (v: Slot) => `${v.who}/${modelOf(getMember(ctx, v.who)!, v.model)}`,
         had = new Set(t1.map(key));
@@ -172,10 +210,11 @@ export function dispatch(ctx: PoolState, s: Saved, a: Record<string, unknown>, l
         tokens: none(),
       };
       // 同一件事派给几个人，只让第一个动手，其他人出主意：都动手就互相覆盖了
-      const look = i > 0 || (!writes.length && (x.writes !== undefined || lane.id === "review" || lane.id === "search"));
+      const look = inheritScope ? brief?.look ?? true :
+        i > 0 || (!writes.length && (x.writes !== undefined || lane.id === "review" || lane.id === "search"));
       // 强度：自建 agent 用它自己定死的；分工里给这一位写了的照写的；都没有才是总控这次定的
       // 只在首选组的同负载订阅间比较。不切到付费 API、候补或后台新开的会话。
-      const auto = !wid && lane.how === "auto";
+      const auto = !source && !wid && lane.how === "auto";
       const warm = (v: Slot) => {
         const person = getMember(ctx, v.who)!;
         const free = reusable(ctx, s, job, person, modelOf(person, v.model));
@@ -200,7 +239,8 @@ export function dispatch(ctx: PoolState, s: Saved, a: Record<string, unknown>, l
         fixedFast = rawSlot.fast ?? requestedFast;
       const m = getMember(ctx, slot.who)!,
         model = modelOf(m, slot.model);
-      const effort = workerEffort(ctx, m, model, fixedEffort, lead.effort);
+      const inherited = brief?.effort ?? original?.codexEffort ?? original?.effort ?? lead.effort;
+      const effort = workerEffort(ctx, m, model, fixedEffort, inherited);
       const fast = workerFast(ctx, m, model, fixedFast, lead.fast);
       const worker: Job["worker"] = {
         ...(slot.model ? { model } : {}),
@@ -208,7 +248,9 @@ export function dispatch(ctx: PoolState, s: Saved, a: Record<string, unknown>, l
         ...(fixedFast !== undefined ? { fast: fixedFast } : {}),
       };
       if (Object.keys(worker).length) job.worker = worker;
-      openSession(ctx, s, job, m, model, effort, fast);
+      const handoff = source && source.who !== m.id ? handoffText(ctx, s, source) : undefined;
+      openSession(ctx, s, job, m, model, effort, fast, source);
+      (s.back.briefs ??= {})[job.id] = { writes, look, effort, ...(source ? { source: source.id } : {}) };
       if (auto) {
         const route: RoutingNote = {
           who: m.id,
@@ -229,6 +271,7 @@ export function dispatch(ctx: PoolState, s: Saved, a: Record<string, unknown>, l
         spare: [...lane.team, ...lane.spare].filter((v) => !team.some((w) => w.who === v.who && w.model === v.model)),
         look,
         writes,
+        ...(handoff ? { handoff } : {}),
         tried: new Set([slotKey(ctx, slot)]),
         ...(Object.keys(worker).length ? { fixed: true } : {}),
       };
@@ -241,7 +284,8 @@ export function dispatch(ctx: PoolState, s: Saved, a: Record<string, unknown>, l
         keep(ctx, plan);
       }
       made.push(plan);
-      out.push(`${num(s, job)} "${title}" -> ${m.name}${look ? " (opinion only)" : ""}`);
+      const fresh = source && source.ses !== job.ses ? " (new session)" : "";
+      out.push(`${num(s, job)} "${title}" -> ${m.name}${look ? " (opinion only)" : ""}${fresh}`);
     }
   }
   if (made.length) {

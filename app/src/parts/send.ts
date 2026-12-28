@@ -145,7 +145,7 @@ export function submit() {
     f = S.files,
     boss = who(),
     aside = !!waiting();
-  const finish = beginSend();
+  const { retry, finish } = beginSend(JSON.stringify([project().id, target().of?.id, S.who, boss]));
   launch(t, boss);
   editor.expandedDraft = false;
   S.files = [];
@@ -153,10 +153,10 @@ export function submit() {
   grow(t);
   sending.add(owner);
   drawBox();
-  void send(v, f, aside).then((ok) => {
+  void send(v, f, aside, retry.sid).then((ok) => {
     sending.delete(owner);
     finish(ok);
-    if (!ok) restoreDraft(owner, original, f, route);
+    if (!ok) restoreDraft(owner, original, f, route, retry);
     else {
       const keep = draftFiles();
       for (const x of f) if (!keep.has(x)) forgetLocalImage(x);

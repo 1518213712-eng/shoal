@@ -15,6 +15,7 @@ struct Place: Codable, Equatable {
     var page = 0, panel: String?, project: String?, fresh = false
     /** 顶上露着的是哪一条；停在最底下就没有。 */
     var anchor: String?
+    var attempts: SendAttempts?, draftBoss: String?
     var drafts: [String: String] = [:], files: [String: [String]] = [:]
 }
 struct Recent: Codable {
@@ -286,6 +287,7 @@ struct RecentCache {
     }
     /** 这一次连接里问到过整张桌面，之后变了电脑会推来。 */
     private(set) var opened = false
+    var supportsSendID: Bool { opened && recent.desk?.sendId == true }
     private(set) var away: Departure?
     private(set) var can = Set<Capability>()
     private(set) var lastError: Error?

@@ -3,6 +3,59 @@ import CryptoKit
 @testable import Shoal
 
 @MainActor final class DeskTests: XCTestCase {
+    func testSendIDNegotiation() throws {
+        let link = DeskLink(clock: FakeClock())
+        link.send = { _ in true }
+        var attempts = SendAttempts()
+        var request = message()
+        for flag: Bool? in [true, nil, true, false] {
+            link.start([.desk], language: "zh")
+            XCTAssertFalse(link.supportsSendID)
+            var desk: JSON = ["mac": ["name":"test", "os":"mac", "app":"test"], "lang":"zh",
+                              "night":false, "projects":[], "talks":[], "members":[]]
+            desk["sendId"] = flag
+            link.receive(Data(encode(["t":"back", "n":1, "ok":true, "data":desk])))
+            XCTAssertTrue(link.opened)
+            attempts.prepare(&request, supported: link.supportsSendID)
+            let wire = try object(JSONEncoder().encode(request))
+            XCTAssertEqual(wire.keys.contains("sid"), flag == true)
+            link.disconnect()
+        }
+    }
+
+    private func message(_ text: String = "hello", boss: String = "a", talk: String = "t") -> TalkSend {
+        TalkSend(project:"p", to:.same, talk:talk, mode:.solo, boss:boss, model:"m",
+                 effort:.medium, perm:.ask, text:text)
+    }
+
+    func testSendIDRetryAndCompletion() throws {
+        var attempts = SendAttempts()
+        func send(_ input: TalkSend) throws -> String {
+            var request = input
+            attempts.prepare(&request, supported:true)
+            return try XCTUnwrap(request.sid)
+        }
+        let original = try send(message())
+        XCTAssertNotNil(original.range(of:"^[A-Za-z0-9_-]{16,64}$", options:.regularExpression))
+        XCTAssertEqual(try send(message()), original)
+        let data = try JSONEncoder().encode(Place(attempts:attempts))
+        attempts = try XCTUnwrap(JSONDecoder().decode(Place.self, from:data).attempts)
+        XCTAssertEqual(try send(message()), original)
+        XCTAssertNotEqual(try send(message(talk:"other")), original)
+        let edited = try send(message("edited"))
+        XCTAssertNotEqual(edited, original)
+        var file = message("edited")
+        file.files = ["file"]
+        let attached = try send(file)
+        XCTAssertNotEqual(attached, edited)
+        var changed = message("edited", boss:"b")
+        changed.files = file.files
+        let redirected = try send(changed)
+        XCTAssertNotEqual(redirected, attached)
+        attempts.clear(changed.talk)
+        XCTAssertNotEqual(try send(changed), redirected)
+    }
+
     func testPathName() {
         XCTAssertEqual(pathName("/tmp/a/up/0f8fad5b-d9cb-469f-a165-70867728950e-IMG 2041.jpeg"), "IMG 2041.jpeg")
         XCTAssertEqual(pathName("/tmp/a/notes.md"), "notes.md")

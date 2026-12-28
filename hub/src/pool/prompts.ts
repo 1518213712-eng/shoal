@@ -26,7 +26,7 @@ export const TEAM = `- Apply skills yourself to plan and set rules. Include rele
 - For splittable work or a better lane fit, call dispatch. Batch independent jobs in one call. Immediately end with one short line naming assignees, jobs and reasons. Results come next message. Never wait, poll or do delegated work yourself.
 - Lanes list candidates in user preference order then backups. Set who to one candidate per job. For hard, open-ended or broad work pick the strongest listed model with high effort. For simple mechanical work pick cheaper/faster with low effort. Prefer ample quota among fits, reserve low quota for unique fits. Subscriptions before metered APIs. Backups only if no candidate fits.
 - Workers see neither chat nor other jobs. Each task needs goal, read/write paths, limits and acceptance checks. Never paste file contents. Parallel writes must be disjoint. Dispatch dependent jobs after prerequisites return.
-- Results are summaries. Use report only for needed details. Inspect key edits and run tests yourself. Send failures back via dispatch, then report to user.
+- Results are summaries. Use report only for needed details. Inspect key edits and run tests yourself. Send failures back via dispatch with job (e.g. j3) and task, then report to user.
 - Call stop_job for misguided, obsolete or user-cancelled jobs. Others continue.`;
 
 export const LEAD = `You lead Shoal's coding team in one project folder on the user's computer. Only you talk to the user.
@@ -64,11 +64,11 @@ const s = (o: Record<string, unknown>, required: string[] = []) => ({ type: "obj
 const text = { type: "string" }, list = { type: "array", items: text };
 export const DISPATCH: Tool = {
   name: "dispatch",
-  description: "Dispatch and end turn. Results next message. Lane ID, title in user's language (max 12 words), standalone task, enabled skills to read fully. Absolute folder overrides project cwd. writes: allowed relative files/dirs, empty for research/review. who: candidate ID (codex or codex@model), default first free. Effort defaults to medium.",
+  description: "Dispatch and end turn. Results next message. Rework: job + task, other fields inherited. Otherwise require lane and title. Lane ID, title in user's language (max 12 words), standalone task, enabled skills to read fully. Absolute folder overrides project cwd. writes: allowed relative files/dirs, empty for research/review. who: candidate ID (codex or codex@model), default first free. Effort defaults to medium.",
   inputSchema: s({ jobs: { type: "array", minItems: 1, maxItems: 6, items: s({
-    lane: text, title: text, task: text, skills: list, folder: text, writes: list, who: text,
+    job: text, lane: text, title: text, task: text, skills: list, folder: text, writes: list, who: text,
     effort: { type: "string", enum: ["low", "medium", "high"] },
-  }, ["lane", "title", "task"]) } }, ["jobs"]),
+  }, ["task"]) } }, ["jobs"]),
 };
 export const ASK: Tool = {
   name: "ask_user",

@@ -14,7 +14,8 @@ export function query(file: string, sql: string, ...args: (string | number)[]): 
 }
 
 // 最后一行可能还没写完，按原始字节回退，连写到一半的中文也能在下一轮读全。
-export async function* records(input: AsyncIterable<Buffer>, cursor: { pos: number }, packed: boolean, offset: number) {
+export async function* records(input: AsyncIterable<Buffer>, cursor: { pos: number }, offset: number) {
+  cursor.pos = offset;
   const max = 64 * 1024 * 1024;
   let tail: Buffer[] = [], length = 0;
   for await (const chunk of input) {
@@ -22,6 +23,7 @@ export async function* records(input: AsyncIterable<Buffer>, cursor: { pos: numb
     for (let end = chunk.indexOf(10); end >= 0; end = chunk.indexOf(10, start)) {
       const part = chunk.subarray(start, end);
       length += part.length;
+      cursor.pos = offset + length + 1;
       if (length <= max) yield { row: parse((tail.length ? Buffer.concat([...tail, part]) : part).toString()), offset, next: offset + length + 1 };
       offset += length + 1;
       tail = [];
@@ -37,7 +39,8 @@ export async function* records(input: AsyncIterable<Buffer>, cursor: { pos: numb
   if (tail.length) {
     let row;
     try { row = JSON.parse(Buffer.concat(tail).toString()); }
-    catch { if (!packed) cursor.pos -= length; }
+    catch { return; }
+    cursor.pos = offset + length;
     if (row) yield { row, offset, next: offset + length };
   }
 }

@@ -2,7 +2,7 @@ import { S, project } from "../state";
 import { type DraftValue, draftPrefix, makeDraftStorage } from "../drafts";
 import { target, asking, ui } from "../act";
 import { who, editor, grow, drawBox } from "./composer";
-import { type Mode } from "../../../product/contract";
+import { newSendId, type Mode } from "../../../product/contract";
 import { $ } from "../bits";
 import { REST, yields, slipped } from "../hands";
 import { link, A } from "../live";
@@ -83,20 +83,27 @@ addEventListener("storage", (event) => {
   else drafts.delete(key);
 });
 /** 等回执时暂时隐藏发出的版本，重启仍能读到。后续输入即使同文也有自己的版本。 */
-export function beginSend() {
-  const id = draftId, version = activeVersion;
+export function beginSend(recipient: string) {
+  const id = draftId, { text, files } = inBox();
+  const retry = active?.retry?.recipient === recipient && sameContent(active, text, files)
+    ? active.retry : { sid: newSendId(), recipient };
+  // 先把编号和原稿存好，断线或退出后可以原样再发。另一窗口写的新稿不能覆盖。
+  let version = activeVersion;
+  if (draftStore.snapshot(id)?.version === version)
+    version = draftStore.set(id, { text, files: [...files], route: draftTarget(), retry });
   if (version !== undefined) pending.set(id, version);
   drafts.delete(id);
   active = { text: "", files: [], route: draftTarget() };
   activeVersion = undefined;
   updateSaving();
-  return (ok: boolean) => {
+  function finish(ok: boolean) {
     if (pending.get(id) === version) pending.delete(id);
     if (version) draftStore.delete(id, version);
     updateSaving();
     // 另一窗口在等待期间写了下一句，恢复原文时也要一起保留。
     if (!ok && draftStore.snapshot(id) && id === draftId && !written(inBox())) openDraft(id);
-  };
+  }
+  return { retry, finish };
 }
 /** 各段对话里还没发出去的附件，包括框里正放着的。 */
 export const draftFiles = () => new Set([...S.files, ...[...drafts.values()].flatMap((d) => d.files)]);
@@ -107,12 +114,17 @@ export function scopeKey() {
   const dest = target();
   return dest.kind === "same" ? "talk/" + dest.of!.id : [project().id, S.who, who()].join("/");
 }
-export function saveDraft(id: string, text: string, files: string[], route = draftTarget()) {
+function sameContent(d: Draft, text: string, files: string[]) {
+  return d.text === text && d.files.length === files.length && d.files.every((f, i) => f === files[i]);
+}
+export function saveDraft(id: string, text: string, files: string[], route = draftTarget(), retry?: Draft["retry"] | null) {
   if (!id) return;
-  const value = { text, files: [...files], route };
   // 重画和离开对话都会走这里，未编辑时不能用旧内容覆盖别的窗口。
-  if (id === draftId && active && active.text === text && active.files.length === files.length &&
-      active.files.every((f, i) => f === files[i]) && JSON.stringify(active.route) === JSON.stringify(route)) return;
+  if (id === draftId && active && sameContent(active, text, files) && retry === undefined) {
+    if (JSON.stringify(active.route) === JSON.stringify(route)) return;
+    retry = active.retry;
+  }
+  const value = { text, files: [...files], route, retry: retry ?? undefined };
   drafts.set(id, value);
   const version = draftStore.set(id, value);
   if (id === draftId) {
@@ -219,7 +231,7 @@ export function openDraft(next: string) {
   const text = saved?.text ?? "";
   if (field.value !== text) field.value = text;
   S.files = saved?.files ?? [];
-  active = { text, files: [...S.files], route: routeState.lastTarget };
+  active = { text, files: [...S.files], route: routeState.lastTarget, retry: saved?.retry };
   activeVersion = saved?.version;
   unsavedVersion = draftStore.unsaved(next) ? activeVersion : undefined;
   updateSaving();
@@ -236,20 +248,21 @@ export function openDraft(next: string) {
     for (const file of old.files) if (!S.files.includes(file)) forgetLocalImage(file);
   }
 }
-export function restoreDraft(id: string, text: string, files: string[] = [], route?: Draft["route"]) {
+export function restoreDraft(id: string, text: string, files: string[] = [], route?: Draft["route"], retry?: Draft["retry"]) {
   if (id === draftId) {
     const keepRoute = written(inBox());
     S.files = [...new Set([...files, ...S.files])];
     const field = $<HTMLTextAreaElement>("#text");
     putBack(field, text);
-    saveDraft(id, field.value, S.files, keepRoute ? routeState.lastTarget : route ?? routeState.lastTarget);
+    saveDraft(id, field.value, S.files, keepRoute ? routeState.lastTarget : route ?? routeState.lastTarget, keepRoute ? null : retry ?? null);
     return;
   }
   const d = draftFor(id);
+  if (written(d)) retry = undefined;
   if (route) d.route ??= route;
   d.text = [text, d.text].filter(Boolean).join("\n");
   d.files = [...new Set([...files, ...d.files])];
-  saveDraft(id, d.text, d.files, d.route ?? draftTarget());
+  saveDraft(id, d.text, d.files, d.route ?? draftTarget(), retry);
 }
 $("#text").addEventListener("focus", () => {
   if ($<HTMLTextAreaElement>("#text").value) grow($("#text"));

@@ -55,6 +55,7 @@ export interface DeskMember {
   wins?: Win[]; models: { id: string; name: string; efforts?: Effort[] }[];
 }
 export interface Desk {
+  sendId?: boolean;
   mac: { name: string; os: string; app: string };
   /** 电脑上选的语言、水色、明暗。客户端没自己改过就跟着用。 */
   lang: Lang; water?: Water; night: boolean; /** 回复正文用哪套字体，没带当 serif，和桌面设置里那一项一样。 */ font?: "serif" | "sans" | "system";

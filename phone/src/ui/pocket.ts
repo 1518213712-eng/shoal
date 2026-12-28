@@ -229,7 +229,9 @@ export function pocket(client: ClientLike, settings: () => void, change: (page: 
     replace(last.desk);
     layout.labels();
     controls();
-    show(selected);
+    // 新对话还没有对话编号，快照最后一项才是刚才在写的那个项目。
+    const key = last.talks.at(-1)?.[0];
+    show(selected, undefined, !selected && key?.startsWith("new:") ? key.slice(4) : undefined);
     if (last.page) go(last.page);
   }
   let answered = demo ? client.answered : undefined;

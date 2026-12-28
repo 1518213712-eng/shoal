@@ -1,6 +1,7 @@
 import type { DeskCalls, DeskItem, DeskTalk, DeskPush } from "../../../product/desk";
 import { by, button, menu, close, option, holdMenu, toast, el, face, group, icon, row, small, t, tool } from "./base";
-import { composer, type Draft } from "./composer";
+import { composer } from "./composer";
+import { restoreUnsent, type Draft } from "./send-draft";
 import { jobs, watchJobs, file, changes } from "./job";
 import { steps, type Steps } from "./steps";
 import { call, can, offline, present, run, problem } from "./api";
@@ -182,8 +183,7 @@ export function chat(s: DeskTalk, c: Conversation, go: (page: number) => void, s
         if (i.wait)
           n.append(row(small(t("已排队")), button(t("撤回"), () => run(async () => {
             const original = await call("talk.unsay", { talk: s.id, item: i.id });
-            c.draft.text = [c.draft.text, original.text].filter(Boolean).join("\n");
-            c.draft.files.push(...original.files ?? []);
+            restoreUnsent(c.draft, original);
             document.dispatchEvent(new Event("draft"));
           }))));
         break;
@@ -211,6 +211,7 @@ export function chat(s: DeskTalk, c: Conversation, go: (page: number) => void, s
             const sel=getSelection();sel?.removeAllRanges();sel?.addRange(range);
           }),option("引用到输入框","quote",()=>{
             close();
+            delete c.draft.retry;
             c.draft.text += (c.draft.text?"\n":"")+i.text.split("\n").map(l=>"> "+l).join("\n")+"\n";
             dock.restore();dock.box.querySelector("textarea")?.focus();
           }));
@@ -460,11 +461,15 @@ export function chat(s: DeskTalk, c: Conversation, go: (page: number) => void, s
   });
   if (s.id)
     void load();
+  // 页面被系统回收时不会走 dispose，新对话也要随草稿记住选好的收件人。
+  function rememberRecipient() {
+    c.options = s.id ? { perm: s.perm } : { model: s.model, effort: s.effort, perm: s.perm, boss: s.boss, face: s.face, who: s.who, mode: s.mode };
+  }
   document.addEventListener("draft", dock.restore);
   return { push, reload: () => load(), /** 断了又接上。 */ resync(talk: DeskTalk) {
       push({ t: "talk", talk });
       void load(false, false, true);
-    }, /** 记下眼下读到哪。 */ mark() { c.anchor = stick ? undefined : list.anchor(); }, /** 电脑上的项目、AI 有变化。 */ refresh() { dock.update(); subhead(); footer(); }, dispose() {
+    }, /** 记下眼下读到哪。 */ mark() { rememberRecipient(); c.anchor = stick ? undefined : list.anchor(); }, /** 电脑上的项目、AI 有变化。 */ refresh() { dock.update(); subhead(); footer(); }, dispose() {
       disposed = true;
       if (stopJobs) stopJobs();
       seek.stop();
@@ -476,6 +481,6 @@ export function chat(s: DeskTalk, c: Conversation, go: (page: number) => void, s
       document.removeEventListener("draft", dock.restore);
       document.removeEventListener("preview", thumbnail);
       c.anchor = stick ? undefined : list.anchor();
-      c.options = s.id ? { perm: s.perm } : { model: s.model, effort: s.effort, perm: s.perm, boss: s.boss, face: s.face, who: s.who, mode: s.mode };
+      rememberRecipient();
     } };
 }

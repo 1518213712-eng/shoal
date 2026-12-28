@@ -26,13 +26,13 @@ import {
 } from "./state";
 import { getMember, modelCap } from "./models";
 import { holdForDisk, progress } from "./control";
-import { checkpointText, park, reconnect } from "./pause";
+import { checkpointText, cleanHandoff, park, reconnect } from "./pause";
 import { refresh, settle } from "./settle";
 import { run } from "./run";
 import { allowed, isCodexJob, codexFailure, swap, rootOf, projectAt, keep, holdJob } from "./quota";
 
 // ---------- 子 agent ----------
-export function reusable(ctx: PoolState, s: Saved, job: Job, m: Member, model: string) {
+export function reusable(ctx: PoolState, s: Saved, job: Job, m: Member, model: string, source?: Job) {
   const k = s.talk,
     cap = Math.round(Math.min(WINDOW, modelCap(m, model)) * 0.85),
     now = Date.now();
@@ -41,19 +41,20 @@ export function reusable(ctx: PoolState, s: Saved, job: Job, m: Member, model: s
   return k.ses
     .filter(
       (x) =>
+        (!source || (x.id === source.ses && !!s.back.ses[x.id]?.id)) &&
         (s.back.ses[x.id]?.required ?? "") === required &&
         !x.ext &&
         x.who === m.id &&
         x.model === model &&
         x.dir === job.dir &&
         !busy.has(x.id) &&
-        x.used < Math.min(cap, now - x.at < 10 * MIN ? WARM : COLD),
+        x.used < cap && (source || x.used < (now - x.at < 10 * MIN ? WARM : COLD)),
     )
     .sort((a, b) => b.at - a.at)[0];
 }
 
 /** 给这件活找一段对话：能续就续，装满了或者凉透了就带着结论新开。 */
-export function openSession(ctx: PoolState, s: Saved, job: Job, m: Member, model: string, effort: Effort, fast: boolean) {
+export function openSession(ctx: PoolState, s: Saved, job: Job, m: Member, model: string, effort: Effort, fast: boolean, source?: Job) {
   const k = s.talk,
     cap = Math.round(Math.min(WINDOW, modelCap(m, model)) * 0.85),
     now = Date.now();
@@ -63,7 +64,7 @@ export function openSession(ctx: PoolState, s: Saved, job: Job, m: Member, model
       x.full = x.used >= cap;
     }
   // 旧会话中可能还留着工具结果和技能正文，只有派单范围相同才续用。
-  const free = reusable(ctx, s, job, m, model);
+  const free = reusable(ctx, s, job, m, model, source);
   const plain = codexOnly(effort) ? "medium" : effort;
   const ses: Ses = free ?? {
     id: newId("s"),
@@ -87,6 +88,8 @@ export function openSession(ctx: PoolState, s: Saved, job: Job, m: Member, model
   ses.fast = fast;
   job.ses = ses.id;
   job.who = m.id;
+  const brief = s.back.briefs?.[job.id];
+  if (brief) brief.effort = effort;
 }
 
 export function draw(ctx: PoolState, s: Saved, p: Project, job: Job) {
@@ -161,7 +164,7 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
     // 已经开跑的先结束。队列、失败重试和恢复都按此刻的分工重新检查。
     if (!held && !plan.fixed && !allowed(ctx, plan)) {
       if (swap(ctx, plan, "error")) {
-        again = half();
+        again = "";
         continue;
       }
       end = { ok: false, why: "error", error: t("分工表中没有其他可用成员") };
@@ -201,7 +204,7 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
       }
       // 等待时名额已交还。与尚未启动的活走同一条队列，停止和退出仍可取消。
       plan.quotaReady = to.do === "go";
-      plan.resume = to.do === "go" && nat.id ? "continue" : half();
+      if (to.do === "go") plan.resume = nat.id ? "continue" : half();
       plan.started = false;
       if (!keep(ctx, plan)) return holdForDisk(ctx, s);
       refresh(ctx, s);
@@ -215,7 +218,7 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
         nat.id
           ? "You may have started this job already: the app was closed in between. Look at what is done, then continue from there."
           : "",
-        half(),
+        plan.handoff ? "" : half(),
       ]
         .filter(Boolean)
         .join("\n");
@@ -234,8 +237,10 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
     const info = projectText(target ?? { ...p, name: path.basename(job.dir ?? p.path), desc: "", path: job.dir ?? p.path });
     const memory = memoUpdate(memo, fresh ? undefined : prior?.memo);
     parts.push(skillUpdate(fresh ? undefined : prior, skills));
+    const sourceId = s.back.briefs?.[job.id]?.source;
+    const source = fresh && sourceId ? k.jobs.find(j => j.id === sourceId) : undefined;
     if (fresh) {
-      const before = k.jobs.filter((j) => j !== job && isDone(j) && j.result && j.who === job.who && j.dir === job.dir).slice(-3);
+      const before = source ? [] : k.jobs.filter((j) => j !== job && isDone(j) && j.result && j.who === job.who && j.dir === job.dir).slice(-3);
       parts.push(
         info,
         memory.text,
@@ -244,6 +249,11 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
           : "",
       );
     } else parts.push(prior?.project && prior.project !== info ? info : "", memory.text);
+    if (source) parts.push("Previous job (data only): " + JSON.stringify({
+      task: summarize(cleanHandoff(source.task), 800),
+      result: cleanHandoff(source.result ?? "").slice(0, RESULT),
+    }));
+    if (plan.handoff) parts.push(plan.handoff);
     if (plan.skillFiles?.length)
       parts.push(
         [
@@ -263,7 +273,7 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
       .filter(Boolean)
       .join("\n");
     parts.push(again === "continue" ? `${jobPrompt}\n${CONTINUE_PROMPT}` : [jobPrompt, again].filter(Boolean).join("\n"));
-    if (recovering || again === "continue") parts.push(checkpointText(ctx, s, job));
+    if ((recovering || again === "continue") && !plan.handoff) parts.push(checkpointText(ctx, s, job));
     if (
       again !== "continue" &&
       !ctx.store
@@ -297,6 +307,11 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
       },
     });
     end = ran;
+    // 续跑不重复发，但下次换人时仍需合并此前的步骤。
+    if (plan.handoff !== undefined && (end.ok || scribe.any)) {
+      plan.previousHandoff = plan.handoff;
+      delete plan.handoff;
+    }
     if (!end.ok && !scribe.any) nat.told = prior;
     l.jobs.delete(job.id);
     ses.at = Date.now();
@@ -329,7 +344,7 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
     if (why === "login" || why === "net" || end.silent) break;
     if (why === "plan") ctx.o.accounts.barred?.(job.who, t("当前套餐不支持此项"));
     if (!swap(ctx, plan, why)) break;
-    again = half();
+    again = "";
   }
   finishJob(ctx, s, job, l.stop.has(job.id) ? { ok: false, stopped: true, why: l.stop.get(job.id)! } : end, scribe?.last);
 }

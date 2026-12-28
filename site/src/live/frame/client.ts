@@ -27,7 +27,7 @@ export class RemoteClient {
         if (this.snap.phase !== "live") return;
         if (this.snap.screenW !== size.w || this.snap.screenH !== size.h) { this.snap = { ...this.snap, screenW: size.w, screenH: size.h }; this.epoch = 0; this.on.onState(this.snap); }
         if (!this.epoch) pointer.begin(this.snap.display, this.epoch = ++count, true, size);
-        this.on.onJpeg(jpeg, () => {});
+        this.on.onJpeg(jpeg, () => {}, () => {});
       },
     });
   }

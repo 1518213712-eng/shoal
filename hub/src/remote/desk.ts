@@ -10,7 +10,7 @@ import { language } from "../language";
 import { IMAGE_MAX } from "../carry/link";
 import fs from "node:fs";
 import path from "node:path";
-import { CODEX_EFFORTS, LEADS, unread, workerEffort, type AppState, type Calls, type Item, type Lang, type Member, type Push, type Step, type Talk, type ThreadPage } from "../../../product/contract";
+import { validSendId, CODEX_EFFORTS, LEADS, unread, workerEffort, type AppState, type Calls, type Item, type Lang, type Member, type Push, type Step, type Talk, type ThreadPage } from "../../../product/contract";
 import { FRAME_MAX, OPEN, PAGE, type BackMsg, type CallMsg, type Desk, type DeskCalls, type DeskItem, type DeskPush, type DeskTalk, type JobCount, type OpenCall, type PushMsg } from "../../../product/desk";
 import { t } from "../../../product/i18n";
 import { keysOf, nth } from "../../../product/names";
@@ -34,6 +34,7 @@ export interface DeskOptions {
   uploads?: Uploads;
   owner?: string;
   mac: Desk["mac"];
+  sent?(project: string, sid: string): string | undefined;
   now(): number;
   log(line: string): void;
   push(msg: PushMsg): void;
@@ -87,7 +88,7 @@ function sidebar(s: State, o: DeskOptions): Desk {
   const moved = new Map<string, number>();
   for (const k of s.talks) if (!k.gone) moved.set(k.project, Math.max(moved.get(k.project) ?? k.touched, k.touched));
   return {
-    mac: o.mac, lang, font: s.settings.font ?? "serif", night: theme === "dark", water: water ?? "tide",
+    sendId: true, mac: o.mac, lang, font: s.settings.font ?? "serif", night: theme === "dark", water: water ?? "tide",
     projects: s.projects.filter(p => !p.quiet).map(({ id, name, boss, pinned, at }) => ({ id, name, boss, pinned, at: moved.get(id) ?? at })),
     members: s.members.filter(m => !m.tool).map(m => ({
       id: m.id, name: m.name, face: parent(s, m)?.base ?? "", ready: m.state === "ready", state: m.state,
@@ -593,7 +594,8 @@ export class DeskSession {
     const s = this.o.state(), calls = this.o.calls;
     switch (op) {
       case "talk.send": {
-        shape(a, "project to talk mode boss model effort perm text files fast ultracode aside");
+        shape(a, "project to talk mode boss model effort perm text files fast ultracode aside sid");
+        check(a.sid === undefined || validSendId(a.sid));
         const base = this.root(s, a.project), boss = member(s, a.boss);
         check(a.mode === "solo" || a.mode === "split" && lead(s, boss));
         model(boss, a.model);
@@ -605,6 +607,9 @@ export class DeskSession {
         } else check(a.to === "new" && a.talk === undefined && a.perm !== "bypass");
         check(a.files === undefined || Array.isArray(a.files) && a.files.length <= 20);
         check(a.text.trim() || a.files?.length);
+        // 重启后上传凭据已失效，已收的消息只回原对话，不再次打开附件。
+        const received = a.sid && this.o.sent?.(a.project, a.sid);
+        if (received) return { talk: received };
         const files = a.files?.map(f => this.files.attachment(base, f));
         return calls[op](files ? { ...a, files } : a);
       }

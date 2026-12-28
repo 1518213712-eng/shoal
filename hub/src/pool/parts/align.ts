@@ -1,3 +1,4 @@
+import { grokAnchor } from "../../outside/grok";
 import { protocol } from "../../outside/protocol";
 import { type Session } from "../../outside/scan";
 import { importBatch } from "../import";
@@ -113,11 +114,15 @@ export async function align(ctx: PoolState, who: string, at: number, manual: boo
       const cursor = s.back.cursor;
       const rebuild = !!k.adopted && !s.back.rich;
       const changed = rebuild || !cursor || !protocol.has(who) || (row && row.at > (cursor.loaded ?? 0));
-      const legacy = !!k.adopted && !cursor?.usage && !s.back.beforeTurn;
+      // 旧 Codex 压缩记录只存条数时也要补算，池内已记账的回合由 accountUsage 排除。
+      const legacy = (!!k.adopted || (who === "codex" && cursor?.kind === "count")) && !cursor?.usage && !s.back.beforeTurn;
       const baseline = usageBaseline(s, who);
+      const previous = row && who === "grok" && cursor && !cursor.grok?.source && !rebuild
+        ? { ...cursor, grok: grokAnchor(ctx.store.thread(k.id), cursor.grok) }
+        : cursor;
       const batch =
         row && changed
-          ? await read(ctx, row, cwd, rebuild ? undefined : cursor, !cursor && !rebuild, baseline).catch(() => {
+          ? await read(ctx, row, cwd, rebuild ? undefined : previous, !cursor && !rebuild, baseline).catch(() => {
               failed = true;
               return undefined;
             })
@@ -147,6 +152,7 @@ export async function align(ctx: PoolState, who: string, at: number, manual: boo
         notify ||
         (batch &&
           (!!cursor?.usage !== !!batch.cursor.usage ||
+            cursor?.grok?.source !== batch.cursor.grok?.source ||
             cursor?.pos !== batch.cursor.pos ||
             cursor?.at !== batch.cursor.at ||
             cursor?.kind !== batch.cursor.kind))

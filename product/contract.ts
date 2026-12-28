@@ -15,6 +15,9 @@ export interface PublicSkillSelection {
 }
 export type ShoalBook = Core.SkillBook & { skipped?: number; selected: PublicSkillSelection[]; audit?: PublicSkillSelection[]; sources: Record<string, { who: string; root: string }[]> };
 
+export const validSendId = (sid: unknown): sid is string => typeof sid === "string" && /^[A-Za-z0-9_-]{16,64}$/.test(sid);
+export const newSendId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
+
 export const CODEX_EFFORTS = [...Core.EFFORTS, "ultra", "persistent"] as const;
 export type Effort = (typeof CODEX_EFFORTS)[number];
 export type WorkerEffort = Core.Effort;
@@ -97,7 +100,7 @@ export interface Calls extends TrayLocal, Omit<Base, "member.check" | "talk.stop
   "talk.stop": [{ talk: string; waitOnly?: boolean }, object];
   "settings.set": [Partial<Settings>, Base["settings.set"][1]];
   /** aside：有题在等你答，可这句是题弹出来之前就在写的，不是回答。题留着，不收掉。 */
-  "talk.send": [Omit<Selection<Base["talk.send"][0]>, "lanes"> & { lanes?: WorkerLane[] | null; aside?: boolean }, Base["talk.send"][1]];
+  "talk.send": [Omit<Selection<Base["talk.send"][0]>, "lanes"> & { lanes?: WorkerLane[] | null; aside?: boolean; sid?: string }, Base["talk.send"][1]];
   "talk.plan": [Omit<Base["talk.plan"][0], "effort" | "lanes"> & { effort?: Effort; fast?: boolean; ultracode?: boolean; lanes?: WorkerLane[] | null; jobs?: WorkerChange[] }, Base["talk.plan"][1]];
   "lanes.set": [{ lanes: WorkerLane[] }, Base["lanes.set"][1]];
   "talk.unsay": [Base["talk.unsay"][0], { text: string; files?: string[] }];

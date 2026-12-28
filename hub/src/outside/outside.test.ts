@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Desktop, terminal, type RunCommand } from "./desktop";
 import { Protocol } from "./protocol";
 import { history, limit, readHistory } from "./history";
+import { grokAnchor } from "./grok";
 import { Scanner } from "./scan";
 
 let home: string;
@@ -70,7 +71,7 @@ it("四家只列同目录的主对话，读取文字、过滤工具，缓存十�
   db("open.db", `INSERT INTO session_message VALUES ('next','o','user',3,300,'{"text":"next"}')`);
   expect((await readHistory("opencode", path.join(home, "open.db"), "o", firstOpen.cursor)).lines).toMatchObject([{ text: "next" }]);
   const compressed = await readHistory("codex", packed + ".zst", "z");
-  expect(compressed.cursor).toMatchObject({ kind: "count", pos: 1 });
+  expect(compressed.cursor).toMatchObject({ kind: "bytes", pos: zlib.zstdDecompressSync(fs.readFileSync(packed + ".zst")).length });
   const pack = (message: string) => JSON.stringify({ type: "event_msg", payload: { type: "user_message", message } });
   fs.writeFileSync(packed + ".zst", zlib.zstdCompressSync(pack("packed") + "\n" + pack("again")));
   fs.utimesSync(packed + ".zst", new Date(old), new Date(old));
@@ -405,4 +406,208 @@ it("Codex 同一句跨两次落盘只读一次", async () => {
   const first = await readHistory("codex", file, "o");
   fs.appendFileSync(file, '\n{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"one"}]}}\n');
   expect((await readHistory("codex", file, "o", first.cursor)).lines).toEqual([]);
+});
+
+it("Grok 双目录按记录写入时间去重，新格式只扫匹配的主记录，不反推项目", async () => {
+  const scanner = new Scanner({ HOME: home, SHARK_GROK_AGENT_HOST: path.join(home, "custom") }, vi.fn());
+  const id = "00000000-1111-2222-3333-444444444444";
+  const dir = "custom/projects/work-main-app/agent-transcripts/" + id;
+  const user = { role: "user", message: { content: [{ type: "text", text: "<user_query>新问题</user_query>" }] } };
+  const file = write(dir + "/" + id + ".jsonl", user);
+  write(dir + "/subagents/helper/helper.jsonl", user);
+  write(dir + "/other.jsonl", user);
+  write("custom/projects/work-main-app/agent-transcripts/subagents/subagents.jsonl", user);
+  write("custom/projects/work-main-app2/agent-transcripts/no/no.jsonl", user);
+  const project = "/work///main...app/";
+  write("custom/sessions/" + id + "/meta.json", { sessionId: id, workspacePaths: [project] });
+  const scan = () => scanner.scan(project, true, "grok");
+  expect(await scan()).toMatchObject([{ id, title: "新问题", file }]);
+  expect(await scanner.scan("/work/main", true, "grok")).toEqual([]);
+  expect(await scanner.folders("grok", 0)).toEqual([]);
+  const base = ".grok/sessions/p/" + id;
+  write(base + "/summary.json", { info: { cwd: project }, generated_title: "旧标题", last_active_at: Date.now() });
+  write(base + "/prompt_context.json", { is_non_interactive: false });
+  const updates = write(base + "/updates.jsonl", { params: { update: { sessionUpdate: "user_message_chunk", content: { text: "旧问题" } } } });
+  fs.utimesSync(updates, new Date(old + 1000), new Date(old + 1000));
+  expect(await scan()).toMatchObject([{ id, title: "旧标题", file: updates }]);
+  fs.utimesSync(file, new Date(old + 2000), new Date(old + 2000));
+  expect(await scan()).toMatchObject([{ id, title: "新问题", file }]);
+  fs.unlinkSync(file);
+  expect(await scan()).toMatchObject([{ id, file: updates }]);
+});
+
+it("Grok 长路径、坏行、无编号调用、跨批次补结果和只定位末尾", async () => {
+  const root = path.join(home, "g");
+  const scanner = new Scanner({ SHARK_GROK_HOME: root }, vi.fn());
+  const project = "/work/" + "a".repeat(70);
+  const prefix = "work-" + "a".repeat(45);
+  const user = (content: unknown) => ({ role: "user", message: { content } });
+  const assistant = (content: unknown) => ({ role: "assistant", message: { content } });
+  const rows = [
+    user("<user_info>ignore"), user("<system-reminder>ignore</system-reminder>"),
+    { role: "user", message: { synthetic_reason: "auto", content: "ignore" } },
+    user([{ type: "text", text: "<user_query>查一下</user_query>" }]),
+    assistant([{ type: "thinking", thinking: "先看" }, { type: "text", text: "开始\n[REDACTED]" },
+      { type: "tool_use", name: "Shell", input: { command: "pwd" } },
+      { type: "tool_use", name: "StrReplace", id: "edit", input: '{"path":"src/a.ts"}' }])
+  ];
+  const base = "g/agent-host/projects/" + prefix;
+  write(base + "-000000g/agent-transcripts/no/no.jsonl", ...rows);
+  write("g/agent-host/sessions/one/meta.json", { workspacePaths: [project], createdAtMs: old - 60000 });
+  const file = write(base + "-0abc123/agent-transcripts/one/one.jsonl", ...rows);
+  fs.writeFileSync(file, "broken\nnull\n" + fs.readFileSync(file, "utf8") + "\n");
+  expect(await scanner.scan(project, true, "grok")).toMatchObject([{ title: "查一下", file }]);
+  const first = await readHistory("grok", file, "one");
+  expect(first.lines).toMatchObject([{ t: "me", text: "查一下" }, { t: "think" }, { t: "say", text: "开始" },
+    { t: "call", verb: "run", text: "pwd" }, { t: "call", verb: "edit", text: "a.ts" }]);
+  expect(first.lines.every((x, i) => x.at > (first.lines[i - 1]?.at ?? 0))).toBe(true);
+  const step = first.lines[3];
+  if (step.t !== "call") throw Error();
+  expect(step.id).toBeTruthy();
+  const checkpoint = await readHistory("grok", file, "one", undefined, true);
+  expect(checkpoint.lines).toEqual([]);
+  fs.appendFileSync(file, JSON.stringify(assistant("继续")) + "\n");
+  const next = await readHistory("grok", file, "one", first.cursor);
+  expect(next.lines).toMatchObject([{ t: "result", id: step.id }, { t: "result", id: "edit" }, { t: "say", text: "继续" }]);
+  expect(next.lines[0].at).toBeGreaterThan(first.lines.at(-1)!.at);
+  const content = ({ at, ...line }: typeof first.lines[number]) => line;
+  expect((await history("grok", file, "one")).slice(0, first.lines.length).map(content)).toEqual(first.lines.map(content));
+  expect((await readHistory("grok", file, "one", checkpoint.cursor)).lines.map(x => x.text)).toEqual(["继续"]);
+  fs.appendFileSync(file, JSON.stringify(user([{ type: "tool_result", tool_use_id: "edit", content: "oops", is_error: true }])) + "\n");
+  const last = await readHistory("grok", file, "one", next.cursor);
+  expect(last.lines).toMatchObject([{ t: "result", id: "edit", text: "oops", ok: false }]);
+  expect((await readHistory("grok", file, "one", last.cursor)).lines).toEqual([]);
+});
+
+it("Grok 同名目录只按真实路径匹配，推荐项目与交互式对话使用相同过滤", async () => {
+  const scanner = new Scanner({ HOME: home }, vi.fn());
+  const parent = path.join(home, "work"), a = path.join(parent, "记账"), b = path.join(parent, "天气");
+  const alias = path.join(home, "alias");
+  fs.mkdirSync(a, { recursive: true });
+  fs.mkdirSync(b);
+  fs.symlinkSync(a, alias);
+  const root = ".grok/agent-host/";
+  function create(id: string, paths?: unknown, extra = {}) {
+    write(root + "projects/work/agent-transcripts/" + id + "/" + id + ".jsonl", { role: "user", message: { content: "第一句" } });
+    if (paths) write(root + "sessions/" + id + "/meta.json", { sessionId: id, workspacePaths: paths, ...extra });
+  }
+  create("one", [alias], { title: "元数据标题" });
+  create("two", [b]);
+  create("three", [parent]);
+  create("missing");
+  create("bad", [null, "relative"]);
+  create("headless", [a, path.join(home, "script")]);
+  write(root + "sessions/headless/grok-headless");
+  create("archived", [a, path.join(home, "archive")], { isArchived: true });
+  for (const dir of ["script", "archive"]) fs.mkdirSync(path.join(home, dir));
+  const scan = (dir: string) => scanner.scan(dir, true, "grok");
+  expect(await scan(parent)).toMatchObject([{ id: "three" }]);
+  expect(await scan(a)).toMatchObject([{ id: "one", title: "元数据标题" }]);
+  expect(await scan(alias)).toMatchObject([{ id: "one" }]);
+  expect(await scan(b)).toMatchObject([{ id: "two", title: "第一句" }]);
+  const owned = new Set(["missing", "bad", "archived", "headless", "two"]);
+  expect((await scanner.scan(a, false, "grok", { owned })).map(x => x.id).sort())
+    .toEqual(["archived", "bad", "headless", "missing", "one"]);
+  expect((await scanner.folders("grok", 0)).map(x => x.cwd).sort()).toEqual([parent, a, b].map(d => fs.realpathSync(d)).sort());
+  expect(await scanner.folders("grok", old + 1000)).toEqual([]);
+});
+
+it("Grok 换文件按摘要定位完整历史或纯增量，旧游标用已导入的提问补齐", async () => {
+  const chunk = (role: string, text: string) => ({ params: { update: { sessionUpdate: role + "_message_chunk", content: { text } } } });
+  const file = write("old/updates.jsonl", chunk("user", "旧问题"), chunk("agent", "旧回复"));
+  const first = await readHistory("grok", file, "id");
+  const checkpoint = await readHistory("grok", file, "id", undefined, true);
+  expect(JSON.stringify(first.cursor)).not.toContain("旧问题");
+  const bare = { kind: "bytes" as const, pos: first.cursor.pos };
+  const legacy = { ...bare, grok: grokAnchor(first.lines, { time: old, pending: [] }) };
+  const turn = (prefix: string) => [
+    { role: "user", message: { content: "<user_query>" + prefix + "问题</user_query>" } },
+    { role: "assistant", message: { content: prefix + "回复" } },
+  ];
+  for (const full of [true, false]) {
+    const next = write("new/id.jsonl", ...full ? turn("旧") : [], ...turn("新"));
+    for (const cursor of [first.cursor, checkpoint.cursor, legacy]) {
+      const batch = await readHistory("grok", next, "id", cursor);
+      expect(batch.lines.map(x => x.text)).toEqual(["新问题", "新回复"]);
+      expect((await readHistory("grok", next, "id", batch.cursor)).lines).toEqual([]);
+    }
+  }
+  fs.appendFileSync(file, "\n" + JSON.stringify(chunk("user", "追加")));
+  expect((await readHistory("grok", file, "id", bare)).lines.map(x => x.text)).toEqual(["追加"]);
+});
+
+it("Grok 初次导入覆盖创建至修改时间，五小时后追加按这次修改时间倒排", async () => {
+  const created = old - 60000;
+  write("host/sessions/id/meta.json", { sessionId: "id", createdAtMs: created });
+  const pair = [{ role: "user", message: { content: "问" } }, { role: "assistant", message: { content: "答" } }];
+  const file = write("host/projects/p/agent-transcripts/id/id.jsonl", ...pair, ...pair);
+  const first = await readHistory("grok", file, "id");
+  expect(first.lines[0].at).toBe(created);
+  expect(first.lines.at(-1)!.at).toBe(Math.floor(fs.statSync(file).mtimeMs));
+  expect(first.lines.every((x, i) => x.at > (first.lines[i - 1]?.at ?? 0))).toBe(true);
+  fs.appendFileSync(file, "\n" + pair.map(x => JSON.stringify(x)).join("\n"));
+  const later = new Date(old + 5 * 3600000);
+  fs.utimesSync(file, later, later);
+  const next = await readHistory("grok", file, "id", first.cursor);
+  const end = Math.floor(fs.statSync(file).mtimeMs);
+  expect(next.lines.map(x => x.at)).toEqual([end - 1, end]);
+  expect(next.lines[0].at).toBeGreaterThan(first.lines.at(-1)!.at);
+});
+
+it("Codex 新旧游标跨多次压缩和解压，只取新消息与用量，原地不重复解压", async () => {
+  const unpack = vi.spyOn(zlib, "createZstdDecompress");
+  try {
+    for (const mode of ["bytes", "count", "bare", "new"]) {
+      const file = path.join(home, mode + ".jsonl");
+      let data = "";
+      const append = (n: number, packed: boolean) => {
+        const usage = (i: number) => ({ timestamp: old + i, payload: { type: "token_count", info: {
+          total_token_usage: { total_tokens: i * 20, input_tokens: i * 15, cached_input_tokens: i * 4, output_tokens: i * 5 }
+        } } });
+        const rows = [{ type: "event_msg", payload: { type: "user_message", message: "问" + n } },
+          { type: "event_msg", payload: { type: "agent_message", message: "答" + n } }, usage(n - 1), usage(n)];
+        data += rows.map(x => JSON.stringify(x)).join("\n") + "\n";
+        const dest = packed ? file + ".zst" : file;
+        fs.rmSync(packed ? file : file + ".zst", { force: true });
+        fs.writeFileSync(dest, packed ? zlib.zstdCompressSync(data) : data);
+        return dest;
+      };
+      const first = await readHistory("codex", append(1, mode !== "bytes"), "x");
+      let cursor = first.cursor;
+      if (mode === "count" || mode === "bare") cursor = { kind: "count", pos: 2, at: cursor.at, usage: mode === "count" ? cursor.usage : undefined };
+      if (mode === "bytes") cursor = { kind: "bytes", pos: Buffer.byteLength(data), usage: cursor.usage };
+      for (let n = 2; n <= 6; n++) {
+        const packed = mode === "bytes" ? n % 2 === 0 : n % 2 === 1;
+        const dest = append(n, packed);
+        const batch = await readHistory("codex", dest, "x", cursor);
+        expect(batch.lines.map(x => x.text)).toEqual(["问" + n, "答" + n]);
+        const request = { at: old + n, in: 11, read: 4, out: 5, write: 0 };
+        // 没有用量游标的老会话要补算第一轮，但文字不重放。
+        expect(batch.usage).toEqual(mode === "bare" && n === 2 ? [{ ...request, at: old + 1 }, request] : [request]);
+        cursor = batch.cursor;
+        expect(cursor).toMatchObject({ kind: "bytes", pos: Buffer.byteLength(data), usage: { pos: Buffer.byteLength(data) } });
+        unpack.mockClear();
+        const same = await readHistory("codex", dest, "x", cursor);
+        expect(same.lines).toEqual([]);
+        expect(same.usage ?? []).toEqual([]);
+        expect(unpack).not.toHaveBeenCalled();
+      }
+    }
+  } finally { unpack.mockRestore(); }
+});
+
+it("Codex 从旧计数游标接到普通文件，跨边界的同一句只保留一次，半行等补齐", async () => {
+  const first = JSON.stringify({ type: "event_msg", payload: { type: "agent_message", message: "前一句" } }) + "\n";
+  const paired = JSON.stringify({ type: "response_item", payload: { type: "message", role: "assistant", content: "前一句" } }) + "\n";
+  const tail = Buffer.from(JSON.stringify({ type: "event_msg", payload: { type: "agent_message", message: "下一句" } }));
+  const file = write("switch.jsonl");
+  fs.writeFileSync(file, Buffer.concat([Buffer.from(first + paired), tail.subarray(0, -5)]));
+  const batch = await readHistory("codex", file, "x", { kind: "count", pos: 1, usage: { pos: Buffer.byteLength(first) } });
+  expect(batch.lines).toEqual([]);
+  expect(batch.cursor.pos).toBe(Buffer.byteLength(first + paired));
+  const data = Buffer.concat([fs.readFileSync(file), tail.subarray(-5)]);
+  fs.writeFileSync(file + ".zst", zlib.zstdCompressSync(data));
+  const next = await readHistory("codex", file + ".zst", "x", batch.cursor);
+  expect(next.lines).toMatchObject([{ text: "下一句" }]);
+  expect(next.cursor.pos).toBe(data.length);
 });

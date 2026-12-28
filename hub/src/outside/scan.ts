@@ -6,6 +6,8 @@ import type { Outside } from "../../../shared/contract";
 import { message, ms, parse, query, text, type Row, type Line } from "./history";
 import { Protocol, protocol } from "./protocol";
 import { validId, type RunCommand } from "./desktop";
+import { grokMeta, grokPrompt } from "./grok";
+import { records } from "./records";
 import { dbSessions, legacySession } from "./zcode";
 
 export interface Session extends Outside { replay?: Line[]; file: string; model?: string; /** 只有 Claude：这一轮还没说完 */ open?: boolean }
@@ -98,7 +100,63 @@ async function claudeFolders(root: string, since: number, add: (cwd: string, at:
     if (cwd && titleOf(custom || ai, prompt("claude", rows))) add(cwd, part.at);
   }
 }
-async function grok(root: string, cwd: string, add: (s: Session) => void, owned: Set<string>) {
+function grokRoots(e: NodeJS.ProcessEnv, home: string) {
+  const root = e.SHARK_GROK_ROOT || path.join(e.SHARK_GROK_HOME || path.join(home, ".grok"), "sessions");
+  return { root, host: e.SHARK_GROK_AGENT_HOST || path.join(path.dirname(root), "agent-host") };
+}
+
+async function firstPrompt(file: string, size: number) {
+  const fd = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const stream = fd.createReadStream({ autoClose: false, end: size - 1 });
+    // 开头可能有很长的环境说明，按完整行找到第一句，避免截断标题。
+    for await (const { row } of records(stream, { pos: 0 }, 0)) {
+      const title = titleOf("", grokPrompt(row));
+      if (title) return title;
+    }
+    return "";
+  } finally { await fd.close(); }
+}
+
+async function* transcripts(host: string, owned: Set<string>, cwd?: string, since = 0) {
+  const target = cwd && await resolveReal(cwd);
+  const projects = path.join(host, "projects");
+  for (const project of await entries(projects)) {
+    if (!project.isDirectory()) continue;
+    const dir = path.join(projects, project.name, "agent-transcripts");
+    if (!(await fs.lstat(dir).catch(() => undefined))?.isDirectory()) continue;
+    for (const entry of await entries(dir)) {
+      const id = entry.name;
+      if (!entry.isDirectory() || id === "subagents" || !validId(id)) continue;
+      const file = path.join(dir, id, id + ".jsonl");
+      try {
+        const stat = await fs.lstat(file);
+        if (!stat.isFile() || !stat.size || stat.mtimeMs < since) continue;
+        const meta = await grokMeta(host, id);
+        const paths: string[] = Array.isArray(meta?.workspacePaths)
+          ? meta.workspacePaths.filter((x: unknown) => typeof x === "string" && path.isAbsolute(x) && !x.includes("\0")) : [];
+        // 目录名可能完全丢失中文，只有已接管的编号允许缺少路径。
+        if (!owned.has(id)) {
+          if (!paths.length || meta?.isArchived) continue;
+          const marker = path.join(host, "sessions", id, "grok-headless");
+          const headless = await fs.lstat(marker).then(() => true, e => e.code !== "ENOENT");
+          if (headless) continue;
+        }
+        if (target && paths.length && !(await Promise.all(paths.map(resolveReal))).includes(target)) continue;
+        const title = text(meta?.title) || await firstPrompt(file, stat.size);
+        if (title || owned.has(id)) yield { row: { who: "grok", id, file, title, at: stat.mtimeMs }, paths };
+      } catch { /* 写入过程中可能被移走 */ }
+    }
+  }
+}
+
+async function grok({ root, host }: ReturnType<typeof grokRoots>, cwd: string, add: (s: Session) => void, owned: Set<string>) {
+  const sessions = new Map<string, { row: Session; written: number }>();
+  function keep(row: Session, written: number) {
+    if (!row.title && !owned.has(row.id)) return;
+    const previous = sessions.get(row.id);
+    if (!previous || written > previous.written) sessions.set(row.id, { row, written });
+  }
   for await (const file of files(root, 2, "summary.json")) {
     const dir = path.dirname(file), id = path.basename(dir);
     if (path.basename(file) !== "summary.json" || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id)) continue;
@@ -111,13 +169,15 @@ async function grok(root: string, cwd: string, add: (s: Session) => void, owned:
       const title = text(r.generated_title) || text(r.session_summary);
       const first = title || await sample(updates).then(x => prompt("grok", x.rows)).catch(() => "");
       const updated = await fs.lstat(updates).catch(() => undefined);
-      add({ who: "grok", id, file: updates, title: titleOf(title.split("\n")[0], first), model: text(r.current_model_id),
-        at: Math.max(updated?.mtimeMs ?? 0, ms(r.last_active_at) || ms(r.updated_at)) || ms(r.created_at) || (await fs.stat(file)).mtimeMs });
+      keep({ who: "grok", id, file: updates, title: titleOf(title.split("\n")[0], first), model: text(r.current_model_id),
+        at: Math.max(updated?.mtimeMs ?? 0, ms(r.last_active_at) || ms(r.updated_at)) || ms(r.created_at) || (await fs.stat(file)).mtimeMs }, updated?.mtimeMs ?? 0);
     } catch { /* 跳过坏记录 */ }
   }
+  for await (const { row } of transcripts(host, owned, cwd)) keep(row, row.at);
+  for (const { row } of sessions.values()) add(row);
 }
 
-async function grokFolders(root: string, since: number, add: (cwd: string, at: number) => void) {
+async function grokFolders({ root, host }: ReturnType<typeof grokRoots>, since: number, add: (cwd: string, at: number) => void) {
   for await (const file of files(root, 2, "summary.json")) {
     const dir = path.dirname(file), id = path.basename(dir);
     if (path.basename(file) !== "summary.json" || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id)) continue;
@@ -135,6 +195,9 @@ async function grokFolders(root: string, since: number, add: (cwd: string, at: n
       const first = title || await sample(updates).then(x => prompt("grok", x.rows)).catch(() => "");
       if (titleOf(title.split("\n")[0], first)) add(cwd, at);
     } catch { /* 跳过坏记录 */ }
+  }
+  for await (const { row, paths } of transcripts(host, new Set(), undefined, since)) {
+    for (const cwd of paths) add(cwd, row.at);
   }
 }
 
@@ -229,7 +292,7 @@ export class Scanner {
     };
     if (who === "claude") await claudeFolders(e.SHARK_CLAUDE_ROOT || path.join(home, ".claude/projects"), since, add);
     else if (who === "codex") codexFolders(e.SHARK_CODEX_HOME || path.join(home, ".codex"), since, add);
-    else if (who === "grok") await grokFolders(e.SHARK_GROK_ROOT || path.join(e.SHARK_GROK_HOME || path.join(home, ".grok"), "sessions"), since, add);
+    else if (who === "grok") await grokFolders(grokRoots(e, home), since, add);
     else if (who === "opencode") {
       const file = e.SHARK_OPENCODE_DB || path.join(home, ".local/share/opencode/opencode.db");
       if (await fs.stat(file).catch(() => undefined)) opencodeFolders(file, since, add);
@@ -277,14 +340,16 @@ export class Scanner {
     }
     const key = JSON.stringify([cwd, who]);
     const cached = this.cache.get(key);
-    if (!fresh && cached && cached.until > Date.now()) return cached.rows;
+    // Grok 已接管的非交互、归档会话不在普通列表缓存里。
+    const needOwned = owned.size && (!who || who === "grok");
+    if (!fresh && !needOwned && cached && cached.until > Date.now()) return cached.rows;
     const e = this.env, home = e.HOME || os.homedir(), rows: Session[] = [];
     // 没有标题、也读不到用户说的第一句的，是开了没说话的空对话（本机实测 Grok 有不少），不列。
     const add = (s: Session) => { if (typeof s.id === "string" && validId(s.id) && Number.isFinite(s.at) && (s.title || owned.has(s.id))) rows.push(s); };
     const scans: Record<string, () => Promise<void>> = {
       claude: () => claude(e.SHARK_CLAUDE_ROOT || path.join(home, ".claude/projects"), cwd, add, owned),
       codex: () => codex(e.SHARK_CODEX_HOME || path.join(home, ".codex"), cwd, add, owned),
-      grok: () => grok(e.SHARK_GROK_ROOT || path.join(e.SHARK_GROK_HOME || path.join(home, ".grok"), "sessions"), cwd, add, owned),
+      grok: () => grok(grokRoots(e, home), cwd, add, owned),
       workbuddy: () => workbuddy(e.SHARK_CODEBUDDY_ROOT || path.join(home, ".codebuddy/projects"), cwd, add),
       zcode: () => zcode(e.SHARK_ZCODE_DB || path.join(home, ".zcode/cli/db/db.sqlite"), e.SHARK_ZCODE_SESSIONS || path.join(home, ".zcode/agent/sessions"), cwd, add),
       opencode: async () => {

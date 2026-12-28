@@ -1,4 +1,7 @@
+import { validSendId } from "../../product/contract";
+
 export interface DraftValue {
+  retry?: { sid: string; recipient: string };
   text: string;
   files: string[];
   route?: unknown;
@@ -34,6 +37,7 @@ const clean = (value: DraftValue): DraftValue => ({
   text: typeof value.text === "string" ? value.text.slice(0, MAX_TEXT) : "",
   files: Array.isArray(value.files) ? [...new Set(value.files.filter((x): x is string => typeof x === "string").map(x => x.slice(0, MAX_FILE)))].slice(0, MAX_FILES) : [],
   route: value.route,
+  ...(value.retry && validSendId(value.retry.sid) && typeof value.retry.recipient === "string" ? { retry: value.retry } : {}),
 });
 
 export function makeDraftStorage(storage: Storage | undefined = storageOf()): DraftStorage {
@@ -131,7 +135,7 @@ export function makeDraftStorage(storage: Storage | undefined = storageOf()): Dr
 
   const get = (key: string) => {
     const value = read(key)?.value;
-    if (value) return { text: value.text, files: [...value.files], route: value.route };
+    if (value) return clean(value);
   };
   const removeTree = (prefix: string) => {
     for (const key of keys()) if (key === prefix || key.startsWith(prefix + "/")) remove(key);

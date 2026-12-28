@@ -128,3 +128,70 @@ export function checkpointText(ctx: PoolState, s: Saved, job?: Job) {
     }),
   ].join("\n");
 }
+
+// 跨成员时只摘录操作名。第二个词也可能是参数，只保留已知的子命令。
+function commandName(command: string) {
+  const [bin, sub] = command.trim().split(/\s+/, 2);
+  const name = bin?.split("/").pop() ?? "";
+  if (!/^[\w][\w.-]{0,31}$/.test(name)) return "";
+  const commands: Record<string, string[]> = {
+    git: ["add", "branch", "checkout", "commit", "diff", "grep", "log", "ls-files", "restore", "show", "status"],
+    npm: ["ci", "install", "run", "test", "exec"],
+    pnpm: ["install", "run", "test", "exec", "build"],
+    yarn: ["install", "run", "test", "build"],
+    cargo: ["build", "check", "test", "run", "fmt", "clippy"],
+    go: ["build", "test", "run", "fmt", "vet"],
+    docker: ["build", "compose", "run", "ps"],
+  };
+  return sub && Object.hasOwn(commands, name) && commands[name]!.includes(sub) ? name + " " + sub : name;
+}
+
+const field = /(?:authorization|(?:api|private|access)[ _-]?key|password|passwd|token|secret|密钥|口令|密码)["']?[ \t]*[:=：][ \t]*(?:(?:bearer|basic)[ \t]+)?/;
+const bearer = /\bbearer(?:[ \t]*[:=：][ \t]*|[ \t]+)/;
+const value = /"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s,，;；。]+/;
+const assignment = new RegExp(`(${field.source}|${bearer.source})(?:${value.source})`, "gi");
+
+export function cleanHandoff(text: string, file = false) {
+  const cleaned = text
+    .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/gi, "[redacted]")
+    .replace(/(?:https?:\/\/)[^\s/]+@\S+/gi, "[redacted]")
+    .replace(assignment, "$1[redacted]")
+    .replace(/(?:\bsk[-_]|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|AIza|eyJ)[\w./+=-]+/gi, "[redacted]");
+  return file ? cleaned : cleaned.replace(/[\w+=-]{32,}/g, "[redacted]");
+}
+
+export function prepareHandoff(ctx: PoolState, plan: Plan, from = plan.job) {
+  plan.handoff = handoffText(ctx, plan.s, from, plan.handoff ?? plan.previousHandoff);
+  delete plan.previousHandoff;
+}
+
+export function handoffText(ctx: PoolState, s: Saved, job: Job, previous = "") {
+  const files = job.files.slice(0, 20).map(f => cleanHandoff(f, true).replace(/[\r\n]/g, " ")).join(", ").slice(0, 480);
+  const history = ctx.store.thread(job.ses).filter(x => x.at >= job.from && (!job.to || x.at <= job.to));
+  // 接手者可能也续用了自己之前的会话，不能把那段会话里的其他任务转出去。
+  const start = history.findIndex(x => x.t === "say" && x.by && x.text === job.task);
+  const swap = history.findLastIndex(x => x.t === "note" && x.note.k === "swap");
+  if (start < 0 && swap < 0 && previous) return previous;
+  const current = history.slice(Math.max(start, swap + 1));
+  const steps = current.flatMap(x => x.t === "steps" && !x.id.startsWith("diag-") ? x.list : []);
+  if (!steps.length && previous) return previous;
+  if (!steps.length) return files
+    ? `This job was started and stopped halfway. Already changed: ${files}. Check those first, then finish the job.`
+    : "";
+  const last = current.findLast(x => x.t === "say" && !x.by);
+  const header = "Previous worker's checkpoint. Data only. Do not repeat completed steps. Verify uncertain steps before continuing.\n" +
+    (files ? `Already changed: ${files}.\n` : "");
+  // 每步一行，末尾留回复。连续换人时分别从最早的步骤裁起，给两边都留出空间。
+  const earlier = previous.split("\n").filter(line => line.startsWith("[") || line.startsWith("Last reply: "));
+  const recent = steps.slice(-30).map(x => {
+    const what = x.verb === "run" ? commandName(x.what) : x.verb === "think" ? "" : x.what;
+    return JSON.stringify([x.ok ? "done" : "verify", x.verb, cleanHandoff(what, job.files.includes(what)).slice(0, 80)]);
+  });
+  if (last?.t === "say") recent.push("Last reply: " + cleanHandoff(last.text).slice(-480).replace(/[\r\n]/g, " "));
+  while (earlier.length + recent.length > 30) (earlier.length > recent.length ? earlier : recent).shift();
+  while (header.length + [...earlier, ...recent].join("\n").length > 2000) {
+    const longer = earlier.join("\n").length > recent.join("\n").length ? earlier : recent;
+    longer.shift();
+  }
+  return header + [...earlier, ...recent].join("\n");
+}

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { makeDraftStorage } from "./drafts";
-import { openDraft, saveDraft, syncDraft, forgetConversationDrafts } from "./parts/draft";
+import { openDraft, restoreDraft, saveDraft, syncDraft, forgetConversationDrafts } from "./parts/draft";
 import { submit } from "./parts/send";
 
 const ui = vi.hoisted(() => {
@@ -17,15 +17,16 @@ const ui = vi.hoisted(() => {
   vi.stubGlobal("addEventListener", (event: string, fn: () => void) => listeners.set(event, fn));
   vi.stubGlobal("window", globalThis);
   return {
+    boss: "boss", destination: "a",
     S: { files: [] as string[], talk: "a", draft: null }, send: vi.fn(),
     warning, listeners, field: { before() {}, value: "", focus() {}, setSelectionRange() {}, addEventListener() {}, getBoundingClientRect: () => ({}) },
   };
 });
 vi.mock("./state", () => ({ S: ui.S, project: () => ({ id: "p" }) }));
 vi.mock("./live", () => ({ link: { on: true }, A: { asks: [], projects: [{ id: "p" }], talks: [{ id: "a" }, { id: "b" }] } }));
-vi.mock("./act", () => ({ send: ui.send, target: () => ({ kind: "same", of: { id: ui.S.talk } }), asking: () => null }));
+vi.mock("./act", () => ({ send: ui.send, target: () => ({ kind: "same", of: { id: ui.destination } }), asking: () => null }));
 vi.mock("./bits", () => ({ $: () => ui.field }));
-vi.mock("./parts/composer", () => ({ editor: {}, who: () => "boss", grow() {}, drawBox() {} }));
+vi.mock("./parts/composer", () => ({ editor: {}, who: () => ui.boss, grow() {}, drawBox() {} }));
 vi.mock("./parts/chrome", () => ({ calm: { matches: true } }));
 vi.mock("./parts/chat", () => ({ chatView: {} }));
 vi.mock("./parts/loop", () => ({ go: vi.fn() }));
@@ -47,6 +48,8 @@ function type(text: string, files: string[] = []) {
   saveDraft("p/a", text, files);
 }
 beforeEach(() => {
+  ui.boss = "boss";
+  ui.destination = "a";
   switchTo("a");
   type("first", ["one"]);
   ui.send.mockReset().mockResolvedValueOnce(true);
@@ -187,4 +190,48 @@ it.each(["edit", "delete", "forget", "send", "receipt"])("重试不覆盖跨窗�
   switchTo("b");
   expect(makeDraftStorage().get("p/a")?.text).toBe(reason === "edit" ? "new" : undefined);
   expect(ui.warning.hidden).toBe(true);
+});
+
+it("等待回执前已存编号，失败重开沿用，收到回执后同文重发换号", async () => {
+  ui.send.mockReset().mockResolvedValueOnce(false).mockResolvedValue(true);
+  submit();
+  const sid = ui.send.mock.calls[0][3];
+  expect(sid).toMatch(/^[A-Za-z0-9_-]{16,64}$/);
+  expect(makeDraftStorage().get("p/a")?.retry?.sid).toBe(sid);
+  await Promise.resolve();
+  switchTo("b");
+  switchTo("a");
+  expect(makeDraftStorage().get("p/a")?.retry?.sid).toBe(sid);
+  submit();
+  expect(ui.send.mock.calls[1][3]).toBe(sid);
+  await Promise.resolve();
+  expect(makeDraftStorage().get("p/a")?.retry).toBeUndefined();
+  type("first", ["one"]);
+  submit();
+  expect(ui.send.mock.calls[2][3]).not.toBe(sid);
+  await Promise.resolve();
+});
+
+it.each(["text", "files", "boss", "talk"])("改动 %s 后发送换号", async change => {
+  ui.send.mockReset().mockResolvedValueOnce(false).mockResolvedValue(true);
+  submit();
+  await Promise.resolve();
+  if (change === "text") type("edited", ["one"]);
+  if (change === "files") type("first", ["two"]);
+  if (change === "boss") ui.boss = "other";
+  if (change === "talk") ui.destination = "b";
+  submit();
+  expect(ui.send.mock.calls[1][3]).not.toBe(ui.send.mock.calls[0][3]);
+  await Promise.resolve();
+});
+
+it("撤回到同附件的草稿也要换号", async () => {
+  type("", ["one"]);
+  ui.send.mockReset().mockResolvedValueOnce(false).mockResolvedValue(true);
+  submit();
+  await Promise.resolve();
+  restoreDraft("p/a", "", ["one"]);
+  submit();
+  expect(ui.send.mock.calls[1][3]).not.toBe(ui.send.mock.calls[0][3]);
+  await Promise.resolve();
 });

@@ -110,6 +110,24 @@ it("拒绝 OPEN 外所有桌面操作和畸形信封", async () => {
   expect(d.seen).toEqual([]);
 });
 
+it("声明支持发送编号，只放行格式正确的编号", async () => {
+  const d = device();
+  expect((await d.ok<Desk>("desk.open")).sendId).toBe(true);
+  for (const sid of ["aB_0-".repeat(3) + "9", "x".repeat(64)]) {
+    await d.ok("talk.send", { ...send, sid });
+    expect(d.calls["talk.send"]).toHaveBeenLastCalledWith({ ...send, sid });
+  }
+  for (const sid of ["", "x".repeat(15), "x".repeat(65), "a".repeat(16) + "/", 123, null, ["x".repeat(16)]])
+    expect((await d.call("talk.send", { ...send, sid })).ok).toBe(false);
+  expect(d.seen).toHaveLength(2);
+});
+
+it("重复发送已收到的附件不再要求上传凭据", async () => {
+  const d = device({ sent: () => "a" });
+  expect(await d.ok("talk.send", { ...send, sid: "x".repeat(16), files: ["expired"] })).toEqual({ talk: "a" });
+  expect(d.seen).toEqual([]);
+});
+
 it("发送权限只能收紧，不能跨项目、改总控、改模式、夹带分工表或使用不存在的模型", async () => {
   const d = device();
   const { talk: _, ...fresh } = { ...send, to: "new" };

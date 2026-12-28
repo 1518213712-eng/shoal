@@ -6,7 +6,7 @@ import path from "node:path";
 import { atId, putRow, removeRow, forgetRows } from "../../../product/positions";
 import { randomBytes } from "node:crypto";
 import {
-  total,
+  total, validSendId,
   type Ask,
   type Slot,
   type Item,
@@ -74,7 +74,10 @@ export interface Held {
   tried: string[];
   asked?: boolean;
 }
+export const SEND_HISTORY = 128;
 export interface Saved {
+  /** 和队列一起提交，只保留本段对话最近的发送编号。 */
+  sendIds?: string[];
   talk: Talk;
   back: Back;
 }
@@ -145,6 +148,7 @@ const weigh = (it: Item): number => {
 
 export class Store {
   base: Base;
+  private readonly received = new Map<string, string>();
   readonly talks = new Map<string, Saved>();
   private readonly threads = new Map<string, Item[]>();
   private readonly touched = new Map<string, number>();
@@ -227,11 +231,40 @@ export class Store {
         this.erase(s.talk);
         continue;
       }
+      if (s.talk.gone === "deleted" || !Array.isArray(s.sendIds)) delete s.sendIds;
+      else {
+        s.sendIds = s.sendIds.slice(-SEND_HISTORY).filter(validSendId);
+        for (const sid of s.sendIds) this.received.set(s.talk.project + "/" + sid, s.talk.id);
+      }
       s.talk.rounds ??= [];
       this.talks.set(s.talk.id, s);
     }
   }
   private logOf = (id: string) => path.join(this.dir, "threads", `${id}.log`);
+  sent(project: string, sid: string) {
+    return this.received.get(project + "/" + sid);
+  }
+  // 从查重到提交都同步完成，提交失败时延后重写也不能带上这个编号。
+  commitSend(s: Saved, sid?: string) {
+    if (sid === undefined) return this.commit(s);
+    const before = s.sendIds;
+    s.sendIds = [...(before ?? []), sid].slice(-SEND_HISTORY);
+    let saved = false;
+    try {
+      saved = this.commit(s);
+      if (saved) {
+        if (before?.length === SEND_HISTORY) this.received.delete(s.talk.project + "/" + before[0]);
+        this.received.set(s.talk.project + "/" + sid, s.talk.id);
+      }
+      return saved;
+    } finally {
+      if (!saved) s.sendIds = before;
+    }
+  }
+  private forgetSends(s: Saved) {
+    for (const sid of s.sendIds ?? []) this.received.delete(s.talk.project + "/" + sid);
+    delete s.sendIds;
+  }
   private turn(id: string) {
     this.turns.set(id, (this.turns.get(id) ?? 0) + 1);
     this.readers.delete(id);
@@ -378,6 +411,7 @@ export class Store {
     this.base.trusts = this.base.trusts.filter((x) => x.project !== id);
     for (const s of [...this.talks.values()])
       if (s.talk.project === id) {
+        this.forgetSends(s);
         this.talks.delete(s.talk.id);
         this.erase(s.talk);
       }
@@ -389,6 +423,7 @@ export class Store {
   dropTalk(id: string) {
     const s = this.talks.get(id);
     if (!s) return;
+    this.forgetSends(s);
     this.talks.delete(id);
     this.erase(s.talk);
     this.push({ t: "talk-gone", id });
@@ -398,6 +433,11 @@ export class Store {
     pulse(talk) + JSON.stringify([back.queue, back.inbox, back.reply, back.open, back.turning, back.manual, back.sent, back.interrupted, back.falls, Object.keys(back.held ?? {})]);
   saveTalk(s: Saved, quiet = false, durable = false) {
     if (this.gone.has(this.file("talks", s.talk.id))) return;
+    if (s.talk.gone === "deleted" && s.sendIds?.length) {
+      // 删除后可立即复用编号，不能让旧对话在重启后抢回去。
+      this.forgetSends(s);
+      durable = true;
+    }
     this.talks.set(s.talk.id, s);
     const file = this.file("talks", s.talk.id);
     const thread = this.file("threads", s.talk.id);

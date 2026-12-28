@@ -206,6 +206,7 @@ export async function serve(o: ServerOpts) {
       if (clip) can.push("tray");
       if (device) can.push("notify");
       return desk = new DeskSession({
+        sent: (project, sid) => pool.store.sent(project, sid),
         state: () => ({ talks: Array.from(pool.store.talks.values(), s => s.talk), members: accounts.members(), projects: pool.store.base.projects, asks: pool.asks.map(translated), settings: pool.store.base.settings }), calls,
         subscribe: fn => { watchers.add(fn); return () => watchers.delete(fn); },
         mac: { name: os.hostname(), os: os.release(), app: version },

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { kindOf } from "../../../../shared/files";
-import { type Calls, type ItemOf, type Lane, type Mode } from "../../../../product/contract";
+import { validSendId, type Calls, type ItemOf, type Lane, type Mode } from "../../../../product/contract";
 import { t } from "../../../../product/i18n";
 import { clip, firstLine } from "../../engine/text";
 import { newId, type Saved } from "../store";
@@ -14,6 +14,11 @@ import { refresh, settle } from "./settle";
 import { close } from "./approval";
 
 export function send(ctx: PoolState, c: Calls["talk.send"][0]): { talk: string } {
+  if (c.sid !== undefined) {
+    if (!validSendId(c.sid)) bad(t("操作失败，请重试"));
+    const talk = ctx.store.sent(c.project, c.sid);
+    if (talk) return { talk };
+  }
   const text = String(c.text ?? "").trim(),
     files = (c.files ?? []).filter((f) => typeof f === "string" && path.isAbsolute(f));
   if (!text && !files.length) bad(t("尚未输入内容"));
@@ -104,7 +109,7 @@ export function send(ctx: PoolState, c: Calls["talk.send"][0]): { talk: string }
   }
   if (!ctx.stage(() => {
     ctx.store.item(s.talk.id, item);
-    if (ctx.store.commit(s)) return true;
+    if (ctx.store.commitSend(s, c.sid)) return true;
     if (c.to !== "same") {
       ctx.store.talks.set(s.talk.id, s);
       ctx.store.dropTalk(s.talk.id);

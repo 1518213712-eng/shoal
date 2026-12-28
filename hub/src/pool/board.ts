@@ -1,3 +1,4 @@
+import { askJobs } from "../../../product/asks";
 import type { Ask, Item, Job, Member, Project, Push, Talk, Verb, Why } from "../../../product/contract";
 import { t } from "../../../product/i18n";
 import { pulse } from "./store";
@@ -41,7 +42,7 @@ function summary(o: Source, k: Talk, project: string, items: Item[]) {
   const face = (m?: Member) => (m?.agent ? o.member(m.agent.of)?.base : m?.base) ?? "";
   const boss = o.member(k.boss);
   const asks = o.asks.filter(a => a.talk === k.id);
-  const waiting = new Set(asks.map(a => a.job));
+  const waiting = new Set(asks.flatMap(askJobs));
   const jobState = (j: Job): PhoneState => waiting.has(j.id) ? "ask" : j.state !== "done" ? "work" : j.cut ? "cut" : "done";
   const busy = (j: Job) => j.state !== "done" || waiting.has(j.id);
   const jobs = [...k.jobs].sort((a, b) => Number(busy(b)) - Number(busy(a)) || b.from - a.from);

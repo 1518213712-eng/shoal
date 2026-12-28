@@ -1,3 +1,4 @@
+import { askJobs } from "../../../product/asks";
 import type { NotifyCalls } from "../../../product/extras";
 import type { Clip, TrayCalls, TrayFrom } from "../../../product/tray";
 import { Carry } from "../carry";
@@ -124,7 +125,7 @@ function jobNow(j: Job, question: string | undefined, o: DeskOptions) {
 function describe(s: State, k: Talk, j: Job, key: string, o: DeskOptions, trail = false): DeskTalk["jobs"][number] {
   const m = s.members.find(m => m.id === j.who);
   const ses = k.ses.find(x => x.id === j.ses);
-  const ask = s.asks.find(a => a.talk === k.id && a.job === j.id);
+  const ask = s.asks.find(a => a.talk === k.id && askJobs(a).includes(j.id));
   const now = jobNow(j, ask?.title, o), open = !j.cut && j.state !== "done";
   return { id: j.id, who: j.who, thread: ses?.id, ...(ses?.model ? { model: ses.model } : {}),
     effort: ses?.codexEffort ?? ses?.effort, from: j.from, to: j.to, now: now ? short(now, 80) : undefined,
@@ -164,7 +165,7 @@ function summary(s: State, k: Talk, o: DeskOptions): DeskTalk {
   const last = o.cached?.(k.id)?.at(-1);
   const boss = s.members.find(m => m.id === k.boss);
   const asks = s.asks.filter(a => a.talk === k.id);
-  const waiting = new Set(asks.map(a => a.job));
+  const waiting = new Set(asks.flatMap(askJobs));
   const busy = (j: Job) => j.state !== "done" || waiting.has(j.id);
   const jobs = [...k.jobs].sort((a, b) => +busy(b) - +busy(a) || b.from - a.from), key = keysOf(k);
   const cut = last?.t === "cut" && !last.done ? last.why : jobs[0]?.cut;
@@ -273,6 +274,10 @@ function catchUp(items: Item[], late: ThreadPush[], first: boolean) {
   }
   return rows;
 }
+const reads = new Set<string>([
+  "desk.thread", "desk.jobs", "desk.files", "desk.file", "desk.put.at", "talk.find", "file.look", "file.get",
+  "power.state", "notify.state", "tray.list", "tray.text", "tray.thumb", "clip.now",
+] satisfies CallMsg["do"][]);
 const rate = Symbol();
 export const methods: ReadonlySet<string> = new Set<string>([...OPEN, "desk.open", "desk.close", "desk.thread", "desk.file", "desk.jobs", "desk.files", "desk.put", "desk.put.at", "desk.put.drop",
   "power.state", "power.do", "power.unlock", "power.awake", "wake",
@@ -292,6 +297,8 @@ export class DeskSession {
   opened = false;
   private last = 0;
   private times: number[] = [];
+  private readCounts = new Map<string, number>();
+  private summary?: NodeJS.Timeout;
   private closed = false;
   private unsubscribe?: () => void;
   /** memos 是已经送到手机上的记忆条目。没送过的不补发：手机不认得，会接在最后面。 */
@@ -368,7 +375,17 @@ export class DeskSession {
       const error = e instanceof Refusal || e instanceof PowerError ? e.message : e === unsupported ? t("这台电脑还不支持") : e === rate ? t("操作太快，请稍后再试") : t("操作失败，请重试");
       back = { t: "back", n, ok: false, error };
     }
-    this.o.log(`${name} ${this.o.now() - start}ms ${back.ok ? "ok" : "fail"}`);
+    const elapsed = this.o.now() - start;
+    if (!back.ok || elapsed > 200 || !reads.has(name)) {
+      this.o.log(`${name} ${elapsed}ms ${back.ok ? "ok" : "fail"}`);
+    } else if (!this.closed) {
+      this.readCounts.set(name, (this.readCounts.get(name) ?? 0) + 1);
+      this.summary ??= setTimeout(() => {
+        this.summary = undefined;
+        this.o.log("reads 10m " + [...this.readCounts].map(([op,n]) => op + "=" + n).join(" "));
+        this.readCounts.clear();
+      }, 600_000).unref();
+    }
     return back;
   }
 
@@ -904,6 +921,7 @@ export class DeskSession {
 
   close(gone = false) {
     this.closed = true;
+    clearTimeout(this.summary);
     this.stop();
     this.files.close(gone);
     return this.carry.close();

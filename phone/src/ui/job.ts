@@ -1,7 +1,7 @@
 import type { DeskItem, DeskJob, DeskTalk, DeskPush } from "../../../product/desk";
 import { dye } from "../fish";
 import { button, close, el, face, icon, menu, option, panel, row, small, t, toast } from "./base";
-import { call, run, can, present } from "./api";
+import { call, run, can, present, offline } from "./api";
 import { diff } from "./file";
 import { reply, type Reply } from "./prose";
 import { clock, tick, timeline } from "../look/marks";
@@ -20,7 +20,7 @@ export function changes(s: DeskTalk, items: DeskItem[], back?: () => void) {
 /** 正开着的过程页：它自己的正文，和这件活做到哪儿了，都从推送里接着更新。 */
 export function jobPush(p: DeskPush) {
   const node = document.querySelector<HTMLElement>("[data-job]");
-  if (node && ("thread" in p && node.dataset.job === p.thread || p.t === "talk" && node.dataset.talk === p.talk.id))
+  if (node && "thread" in p && node.dataset.job === p.thread)
     node.dispatchEvent(new CustomEvent("job-update", { detail: p }));
 }
 /** 正在改派的那几件。过程页会跟着推送重画、也能关了再开，记在外面才拦得住第二次。 */
@@ -58,7 +58,7 @@ export function job(s: DeskTalk, task: DeskJob, target?: string) {
   top();
   const content = el("div", "flow"), older = button(t("读取更早的内容"), () => load(items[0]?.id)), items: DeskItem[] = [];
   const back = () => job(s, task), replies = new Map<string, Reply>(), flows = new Map<string, Steps>(), opened = new Set<string>(), look = present(s.project);
-  let files: string[] = [], timer = 0, asking = 0, version = 0;
+  let files: string[] = [], timer = 0, version = 0;
   /** 改过的不用问就能点，名单和对话页是同一份。 */
   const names = () => { if (can("files")) void call("desk.files", { talk: s.id }).then(got => { files = got.files.map(f => f.path); replies.forEach(r => r.files(files)); }).catch(() => undefined); };
   older.hidden = true;
@@ -122,16 +122,12 @@ export function job(s: DeskTalk, task: DeskJob, target?: string) {
   // 高度变了由 flow 补，浏览器自己再补一次就过头了
   d.style.setProperty("overflow-anchor", "none");
   d.addEventListener("scroll", measure, { passive: true });
-  /** 推送里一段对话只带四件，这件不在里面时去要一次全的。 */
-  function renew(list: DeskJob[]) {
-    const take = (l?: DeskJob[]) => { const next = l?.find(j => j.id === task.id); if (next && d.isConnected) { task = next; top(); settle(); follow(); } return !!next; };
-    clearTimeout(asking);
-    if (take(list) || stand(task) === "back" || stand(task) === "lost") return;
-    asking = window.setTimeout(() => void allJobs(s.id, () => d.isConnected).then(take, () => undefined), 600);
-  }
+  watchPanel(s.id, d, list => {
+    const next = list.find(j => j.id === task.id);
+    if (next && next !== task) { task = next; top(); settle(); follow(); }
+  });
   d.addEventListener("job-update", e => {
     const p = (e as CustomEvent<DeskPush>).detail;
-    if (p.t === "talk") return renew(p.talk.jobs);
     if (!("thread" in p)) return;
     if (p.t === "thread-reset")
       return reload();
@@ -212,26 +208,155 @@ export function job(s: DeskTalk, task: DeskJob, target?: string) {
 }
 
 
-export async function allJobs(id:string, alive:()=>boolean) {
-  const jobs = new Map<string, DeskJob>();
-  let before: string | undefined;
-  while (alive()) {
-    const page = await call("desk.jobs", { talk:id, ...(before ? {before} : {}) });
-    if (!page?.jobs) return;
-    const size = jobs.size;
-    for (const j of page.jobs) jobs.set(j.id,j);
-    if (!page.more || size === jobs.size) break;
-    before = page.jobs.at(-1)?.id;
+type Draw = (rows: DeskJob[], pushed: boolean) => void;
+interface Inventory {
+  rows?: DeskJob[];
+  dirty: boolean;
+  next: number;
+  generation: number;
+  pending?: Promise<DeskJob[] | undefined>;
+  updates?: Map<string, DeskJob>;
+  latest?: DeskTalk;
+  views: Set<Draw>;
+}
+const inventories = new Map<string, Inventory>();
+function inventory(id: string) {
+  let entry = inventories.get(id);
+  if (!entry) {
+    entry = { dirty: true, next: 0, generation: 0, views: new Set() };
+    inventories.set(id, entry);
   }
-  return [...jobs.values()];
+  return entry;
+}
+function mergeJobs(rows: DeskJob[], updates: Map<string, DeskJob>) {
+  const merged = new Map(rows.map(j => [j.id,j]));
+  for (const [id,j] of updates) {
+    const trail = j.trail ?? merged.get(id)?.trail;
+    merged.set(id, trail ? {...j, trail} : j);
+  }
+  return [...merged.values()];
+}
+function missing(rows: DeskJob[], s: DeskTalk) {
+  if (rows.length !== s.jobs.length + (s.more ?? 0)) return true;
+  // 最近四件以外只能靠各状态总数判断；旧电脑没有总数。
+  const counts = countJobs(rows);
+  return s.count ? (Object.keys(counts) as (keyof typeof counts)[]).some(k => counts[k] !== s.count![k])
+    : !!s.more && rows.some(j => !s.jobs.some(x => x.id === j.id) && j.state === "work");
+}
+function refreshJobs(id: string, entry: Inventory) {
+  if (entry.views.size && entry.dirty && !entry.pending && !document.hidden && !offline())
+    void allJobs(id, () => entry.views.size > 0).catch(() => undefined);
+}
+export function updateJobs(s: DeskTalk) {
+  const entry = inventories.get(s.id);
+  if (!entry) return;
+  entry.latest = s;
+  const updates = new Map(s.jobs.map(j => [j.id,j]));
+  for (const [id,j] of updates) entry.updates?.set(id,j);
+  if (entry.rows) {
+    entry.rows = mergeJobs(entry.rows, updates);
+    entry.dirty ||= missing(entry.rows, s);
+    for (const draw of entry.views) draw(entry.rows, true);
+  }
+  refreshJobs(s.id, entry);
+}
+export function reconnectJobs(talks: DeskTalk[]) {
+  for (const [id,entry] of inventories) {
+    entry.generation++;
+    entry.dirty = true;
+    entry.latest = undefined;
+    const s = talks.find(t => t.id === id);
+    if (s) updateJobs(s);
+    else if (!entry.views.size) inventories.delete(id);
+  }
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) for (const [id,entry] of inventories) refreshJobs(id,entry);
+});
+export function watchJobs(id: string, draw: Draw) {
+  for (const [key, old] of inventories)
+    if (!old.views.size && !old.pending && old.next <= Date.now()) inventories.delete(key);
+  const entry = inventory(id);
+  entry.views.add(draw);
+  if (entry.rows) draw(entry.rows, false);
+  refreshJobs(id,entry);
+  return () => {
+    entry.views.delete(draw);
+    // 离开后可能漏掉窗口外的变动，保留上次取数时间，防止来回切换连发。
+    if (!entry.views.size) {
+      entry.dirty = true;
+      if (entry.next <= Date.now() && !entry.pending) inventories.delete(id);
+    }
+  };
+}
+function watchPanel(id: string, view: HTMLElement, draw: Draw) {
+  const stop = watchJobs(id, draw);
+  const observer = new MutationObserver(() => {
+    if (!view.isConnected) { stop(); observer.disconnect(); }
+  });
+  observer.observe(view.parentNode!, {childList:true});
+}
+export async function allJobs(id:string, alive:()=>boolean) {
+  const entry = inventory(id);
+  if (!entry.dirty || document.hidden || !alive()) return entry.rows;
+  if (entry.pending) return entry.pending;
+  let generation = entry.generation;
+  let retry = false;
+  async function fetchPages() {
+    const wait = entry.next - Date.now();
+    if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+    generation = entry.generation;
+    const jobs = new Map<string, DeskJob>();
+    let before: string | undefined;
+    entry.updates = new Map();
+    do {
+      if (document.hidden || offline() || generation !== entry.generation || (!alive() && !entry.views.size)) return;
+      if (!before) entry.next = Date.now() + 10_000;
+      const page = await call("desk.jobs", { talk:id, ...(before ? {before} : {}) });
+      if (!page?.jobs || generation !== entry.generation) return;
+      const size = jobs.size;
+      for (const j of page.jobs) jobs.set(j.id,j);
+      if (!page.more) break;
+      if (size === jobs.size) return;
+      before = page.jobs.at(-1)?.id;
+    } while (before);
+    // 翻页期间先到的推送不能被旧页盖回去。
+    entry.rows = mergeJobs([...jobs.values()], entry.updates);
+    entry.dirty = !!entry.latest && entry.updates.size > 0 && missing(entry.rows, entry.latest);
+    retry = entry.dirty && !!entry.latest?.count;
+    for (const draw of entry.views) draw(entry.rows, false);
+    return entry.rows;
+  }
+  entry.pending = fetchPages().finally(() => {
+    entry.pending = undefined;
+    entry.updates = undefined;
+    if (entry.generation !== generation || retry)
+      refreshJobs(id,entry);
+  });
+  return entry.pending;
+}
+export async function findJob(s: DeskTalk, sub: string, alive: () => boolean) {
+  const matches = (j: DeskJob) => j.id === sub;
+  const known = s.jobs.find(matches) ?? inventories.get(s.id)?.rows?.find(matches);
+  if (known) return known;
+  // 提醒有时比页面回到前台更早到。
+  if (document.hidden) await new Promise<void>(resolve => {
+    const visible = () => {
+      if (document.hidden) return;
+      document.removeEventListener("visibilitychange", visible);
+      resolve();
+    };
+    document.addEventListener("visibilitychange", visible);
+  });
+  if (alive()) return (await allJobs(s.id, alive))?.find(matches);
 }
 export function talkMenu(s:DeskTalk, archive:()=>void) {
   const d = menu(s.title);
   const back = () => talkMenu(s,archive);
   d.append(option("全部的活","bars",() => run(async () => {
     const view = panel(t("全部的活"),back);
-    const tasks = await allJobs(s.id,()=>view.isConnected) ?? s.jobs;
-    if (view.isConnected) view.append(tasks.length ? jobs(s,tasks) : small(t("暂无任务")));
+    watchPanel(s.id, view, tasks => view.replaceChildren(tasks.length
+      ? jobs({...s, jobs:tasks, more:0, count:countJobs(tasks)},tasks) : small(t("暂无任务"))));
   })));
   if (can("files")) d.append(option("改过的文件","file",() => run(async () => {
     const view = panel(t("改过的文件"),back);

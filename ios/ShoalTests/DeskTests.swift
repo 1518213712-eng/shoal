@@ -477,3 +477,141 @@ extension DeskTests {
         XCTAssertEqual(FileReader.kind("photo.png",original:true),.image)
     }
 }
+
+@MainActor final class JobCacheTests: XCTestCase {
+    private final class Counts {
+        var jobs = 0, files = 0
+    }
+
+    private func job(_ id: String, _ state: TalkState) -> DeskTalk.Work {
+        .init(id: id, who: "w", face: "", name: "", title: "", state: state)
+    }
+
+    private func talk(_ id: String, _ size: Int) -> DeskTalk {
+        .init(id: id, project: "", title: "", face: "", boss: "", who: "", perm: .ask,
+              state: .done, since: 0, jobs: (0..<min(4,size)).map { job(id + String($0), .done) },
+              more: max(0,size - 4), count: .init(back: size))
+    }
+
+    private func gateway(_ clock: FakeClock, size: Int) -> (DeskLink, Counts) {
+        let link = DeskLink(clock: clock), counts = Counts()
+        link.arm([.desk, .files])
+        link.send = { [weak link] data in
+            do {
+                let msg = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? JSON)
+                let arg = try XCTUnwrap(msg["arg"] as? JSON)
+                let id = try XCTUnwrap(arg["talk"] as? String)
+                var result: JSON
+                if msg["do"] as? String == Methods.jobs.name {
+                    counts.jobs += 1
+                    let start = (arg["before"] as? String).flatMap { Int($0.dropFirst(id.count)) }.map { $0 + 1 } ?? 0
+                    let end = min(start + 40, size)
+                    let rows = (start..<end).map { self.job(id + String($0), .done) }
+                    result = ["jobs": try JSONSerialization.jsonObject(with: JSONEncoder().encode(rows)), "more": end < size]
+                } else {
+                    XCTAssertEqual(msg["do"] as? String, Methods.changes.name)
+                    counts.files += 1
+                    result = ["files": []]
+                }
+                link?.receive(Data(encode(["t":"back", "n":msg["n"]!, "ok":true, "data":result])))
+                return true
+            } catch { XCTFail("gateway"); return false }
+        }
+        return (link, counts)
+    }
+
+    private func push(_ talk: DeskTalk, _ link: DeskLink) throws {
+        let row = try JSONSerialization.jsonObject(with: JSONEncoder().encode(talk))
+        link.receive(Data(encode(["t":"push", "p":["t":"talk", "talk":row]])))
+    }
+
+    func testHundredPushesInOneMinute() async throws {
+        let clock = FakeClock()
+        let (link, counts) = gateway(clock, size: 218)
+        var row = talk("a", 218)
+        link.watchDetails(row, active: true)
+        let first = try await link.allJobs("a")
+        XCTAssertEqual(first.count, 218)
+        XCTAssertEqual(counts.jobs, 6)
+        for i in 0..<100 {
+            clock.pass(600)
+            let state: TalkState = [.ask, .cut, .done, .work][i % 4]
+            row.jobs[0] = job("a0", state)
+            row.count = .init(back: state == .done ? 218 : 217, work: state == .work ? 1 : 0,
+                              ask: state == .ask ? 1 : 0, lost: state == .cut ? 1 : 0)
+            try push(row, link)
+            XCTAssertEqual(link.cachedJobs(row).first?.state, state)
+            _ = try await link.allJobs("a")
+            await Task.yield()
+        }
+        XCTAssertEqual(counts.jobs, 6)
+        XCTAssertLessThanOrEqual(counts.files, 7)
+        XCTAssertGreaterThan(counts.files, 1)
+    }
+
+    func testReconnectSwitchAndBackground() async throws {
+        let clock = FakeClock()
+        let (link, counts) = gateway(clock, size: 8)
+        let a = talk("a", 8), b = talk("b", 8)
+        link.watchDetails(a, active: true)
+        async let one = link.allJobs("a")
+        async let two = link.allJobs("a")
+        _ = try await (one, two)
+        XCTAssertEqual(counts.jobs, 1)
+        link.disconnect()
+        clock.pass(11_000)
+        link.arm([.desk, .files])
+        link.watchDetails(a, active: true)
+        _ = try await link.allJobs("a")
+        XCTAssertEqual(counts.jobs, 2)
+        link.watchDetails(b, active: true)
+        _ = try await link.allJobs("b")
+        XCTAssertEqual(link.cachedJobs(b).last?.id, "b7")
+        XCTAssertEqual(link.cachedJobs(a).last?.id, "a7")
+        link.watchDetails(b, active: false)
+        clock.pass(20_000)
+        try push(b, link)
+        await Task.yield()
+        XCTAssertEqual(counts.jobs, 3)
+        link.watchDetails(b, active: true)
+        _ = try await link.allJobs("b")
+        XCTAssertEqual(counts.jobs, 4)
+        _ = try await link.allJobs("b", force: true)
+        XCTAssertEqual(counts.jobs, 5)
+    }
+}
+
+extension JobCacheTests {
+    func testMissingStatusSchedulesOneRepairAndPushWinsOverPage() async throws {
+        let clock = FakeClock()
+        let (link, counts) = gateway(clock, size: 8)
+        var row = talk("a", 8)
+        link.watchDetails(row, active: true)
+        row.jobs[0] = job("a0", .ask)
+        row.count = .init(back: 7, ask: 1)
+        try push(row, link)
+        let rows = try await link.allJobs("a")
+        XCTAssertEqual(rows.first?.state, .ask)
+        row.count = .init(back: 6, ask: 2)
+        try push(row, link)
+        clock.pass(9_999)
+        await Task.yield()
+        XCTAssertEqual(counts.jobs, 1)
+        clock.pass(1)
+        for _ in 0..<50 where counts.jobs < 2 { await Task.yield() }
+        XCTAssertEqual(counts.jobs, 2)
+        link.watchDetails(nil, active: false)
+    }
+
+    func testIdleTalkSkipsFiles() async throws {
+        let clock = FakeClock()
+        let (link, counts) = gateway(clock, size: 0)
+        let row = talk("a", 0)
+        link.watchDetails(row, active: true)
+        _ = try await link.allJobs("a")
+        clock.pass(20_000)
+        try push(row, link)
+        await Task.yield()
+        XCTAssertEqual(counts.files, 0)
+    }
+}

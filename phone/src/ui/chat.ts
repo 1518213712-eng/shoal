@@ -1,7 +1,7 @@
 import type { DeskCalls, DeskItem, DeskTalk, DeskPush } from "../../../product/desk";
 import { by, button, menu, close, option, holdMenu, toast, el, face, group, icon, row, small, t, tool } from "./base";
 import { composer, type Draft } from "./composer";
-import { jobs, allJobs, file, changes } from "./job";
+import { jobs, watchJobs, file, changes } from "./job";
 import { steps, type Steps } from "./steps";
 import { call, can, offline, present, run, problem } from "./api";
 import { activeSteps, blocks, clean, countOf, faceOf, moment, nameOf, pausedAt, shown, since, stand, tally, whyText } from "./facts";
@@ -241,17 +241,8 @@ export function chat(s: DeskTalk, c: Conversation, go: (page: number) => void, s
   let files = c.files, refreshTimer = 0, inventory = 0;
   async function details() {
     const version = ++inventory;
-    const [all, edited] = await Promise.all([
-      allJobs(s.id,()=>!disposed && inventory===version).catch(() => undefined),
-      can("files") ? call("desk.files", { talk: s.id }).catch(() => undefined) : undefined,
-    ]);
+    const edited = can("files") ? await call("desk.files", { talk: s.id }).catch(() => undefined) : undefined;
     if (disposed || version !== inventory) return;
-    if (all) {
-      s.jobs = c.jobs = all;
-      subhead();
-      s.more = 0;
-      for (const i of c.items) if (i.t === "team") list.refresh(i.id);
-    }
     if (edited?.files) {
       files = c.files = edited;
       const list = edited.files.map(f=>f.path);
@@ -457,6 +448,16 @@ export function chat(s: DeskTalk, c: Conversation, go: (page: number) => void, s
     else if (offline())
       bottom();
   }
+  const stopJobs = s.id && watchJobs(s.id, (all, pushed) => {
+    s.jobs = c.jobs = all;
+    // 推送已经在 push 里重画过。
+    if (pushed) return;
+    s.more = 0;
+    subhead();
+    for (const i of c.items) if (i.t === "team") list.refresh(i.id);
+    footer();
+    if (stick) bottom();
+  });
   if (s.id)
     void load();
   document.addEventListener("draft", dock.restore);
@@ -465,6 +466,7 @@ export function chat(s: DeskTalk, c: Conversation, go: (page: number) => void, s
       void load(false, false, true);
     }, /** 记下眼下读到哪。 */ mark() { c.anchor = stick ? undefined : list.anchor(); }, /** 电脑上的项目、AI 有变化。 */ refresh() { dock.update(); subhead(); footer(); }, dispose() {
       disposed = true;
+      if (stopJobs) stopJobs();
       seek.stop();
       clearInterval(timer); window.removeEventListener("resize",pulse);
       clearTimeout(refreshTimer);

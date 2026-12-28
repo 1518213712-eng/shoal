@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { total, type Effort, type Member, type Mode } from "../../../../product/contract";
 import { t } from "../../../../product/i18n";
@@ -20,31 +21,46 @@ import { backAt } from "./quotaWait";
 import { allowed, quotaDry, askQuota } from "./quota";
 import { close, askUser } from "./approval";
 
+type Round = {
+  m: Member;
+  lean: boolean;
+  skillFiles?: string[];
+  model: string;
+  effort: Effort;
+  fast?: boolean;
+  ultracode?: boolean;
+  perm: Mode;
+  system: string;
+  prompt: string;
+  nat: Native;
+  tools: RunOpts["tools"];
+  scribe: Scribe;
+  cwd: string;
+  plan?: Plan;
+  used(n: number): void;
+  hold(r: Run): void;
+  /** 第一行要是标题，摘出来交给它，不进正文。 */ title?(v: string): void;
+};
+type Result = RunEnd & { quotaStopped?: boolean; quotaChoice?: QuotaChoice };
+
+/** 旧进程可能晚几秒才释放会话，期间保留原会话和名额，不能触发换会话重试。 */
+export async function run(ctx: PoolState, s: Saved, o: Round): Promise<Result> {
+  for (let retries = 0; ; retries++) {
+    const end = await attempt(ctx, s, o);
+    if (end.ok || end.stopped || ctx.closing || o.m.harness !== "codex" ||
+        !/already has an active writer/i.test(end.error ?? "")) return end;
+    if (retries === 6)
+      return { ok: false, why: "error", rejected: !o.plan, error: t("原会话仍被其他进程占用，请稍后再试") };
+    const stopped = await new Promise<boolean>(resolve => {
+      const timer = setTimeout(() => resolve(false), 5000);
+      o.hold({ done: Promise.resolve(end), say: () => false, stop: () => { clearTimeout(timer); resolve(true); } });
+    });
+    if (stopped || ctx.closing) return { ok: false, stopped: true, why: "you" };
+  }
+}
+
 /** 起一轮，把事件接到线上。总控和子 agent 都走这里。 */
-export async function run(
-  ctx: PoolState,
-  s: Saved,
-  o: {
-    m: Member;
-    lean: boolean;
-    skillFiles?: string[];
-    model: string;
-    effort: Effort;
-    fast?: boolean;
-    ultracode?: boolean;
-    perm: Mode;
-    system: string;
-    prompt: string;
-    nat: Native;
-    tools: RunOpts["tools"];
-    scribe: Scribe;
-    cwd: string;
-    plan?: Plan;
-    used(n: number): void;
-    hold(r: Run): void;
-    /** 第一行要是标题，摘出来交给它，不进正文。 */ title?(v: string): void;
-  },
-): Promise<RunEnd & { quotaStopped?: boolean; quotaChoice?: QuotaChoice }> {
+async function attempt(ctx: PoolState, s: Saved, o: Round): Promise<Result> {
   const { scribe, plan, nat } = o,
     job = plan?.job,
     mine = new Set<string>();
@@ -58,7 +74,7 @@ export async function run(
     stuck = false,
     stopping = false,
     quotaStopped = false,
-    quotaId: string | undefined,
+    dismissQuota: (() => void) | undefined,
     quotaChoice: QuotaChoice | undefined,
     watch: NodeJS.Timeout | undefined,
     dryWatch: NodeJS.Timeout | undefined;
@@ -84,7 +100,7 @@ export async function run(
     }
   };
   const closeQuota = () => {
-    if (quotaId && ctx.waits.has(quotaId)) close(ctx, quotaId);
+    dismissQuota?.();
   };
   // 等第一行：是「Title: …」就摘走，不是就原样放出去。没等到换行就来了别的动静，也先放出去
   let head: string | undefined = o.title ? "" : undefined;
@@ -123,6 +139,10 @@ export async function run(
     if (ctx.closing || stopped || !ctx.store.talks.has(s.talk.id)) {
       launch.close();
       return { ok: false, stopped: true, why: stopped ?? "quit" };
+    }
+    if (plan && !fs.statSync(o.cwd, { throwIfNoEntry: false })?.isDirectory()) {
+      launch.close();
+      return { ok: false, why: "error", rejected: true, error: t("原来的文件夹已不在，任务已交回总控") };
     }
     if (plan && !plan.fixed && !allowed(ctx, plan)) {
       launch.close();
@@ -307,7 +327,7 @@ export async function run(
       if (stopping || ctx.closing) return;
       const dry = quotaDry(ctx, o.m.id),
         quiet = Date.now() - Math.max(at, retryUntil ?? 0);
-      if (dry && plan && !plan.asked && !quotaId) quotaId = askQuota(ctx, plan, o.m, true, stopForQuota);
+      if (dry && plan && !plan.asked && !dismissQuota) dismissQuota = askQuota(ctx, plan, true, stopForQuota);
       if (busy.size || waiting()) return;
       if (dry && quiet >= limit / 8) stopForQuota();
       else if (!dry && quiet >= limit / 4 && looked !== at) {

@@ -289,26 +289,25 @@ describe("一段对话", () => {
 
 describe("派活", () => {
   const open = async (jobs: object[], more: object = {}) => { const p = project(), k = tell(p, "做个页面", more); await wait(5); const said = await turns[0]!.call("dispatch", { jobs }); return { p, k, said }; };
-  it("多个 Codex 同时断开，重启后只恢复用户选中的那件，另一件仍等确认", async () => {
+  it("多个 Codex 同时断开，重启后合并确认并分别续用原会话", async () => {
     const { k } = await open([job("甲", { writes: ["a"] }), job("乙", { writes: ["b"] })]);
     await turns[0]!.say("已派");
     for (const [i, child] of turns.slice(1).entries()) {
       child.o.on.session("child-" + i);
       child.finish({ ok: false, why: "error", signal: "SIGTERM", error: "stopped" });
     }
-    await vi.waitFor(() => expect(pool.asks).toHaveLength(2));
+    await vi.waitFor(() => expect(pool.asks[0]?.jobs).toHaveLength(2));
+    expect(pool.asks).toHaveLength(1);
     pool.shut(false);
     turns = [];
     pool = make();
     pool.carryOn();
-    const [first, second] = pool.asks;
-    pool.answer({ id: first.id, do: "choose", picks: ["继续由 CODEX 执行"] });
-    await vi.waitFor(() => expect(turns).toHaveLength(1));
-    expect(turns[0].o.session).toBe("child-0");
-    expect(pool.asks).toEqual([second]);
-    expect(talkOf(k).jobs[1].blocked?.who).toBe("codex");
-    pool.resume(k);
+    expect(pool.asks).toHaveLength(1);
+    expect(pool.asks[0].jobs).toEqual(talkOf(k).jobs.map(j => j.id));
+    pool.answer({ id: pool.asks[0].id, do: "choose", picks: ["全部由原成员继续"] });
     await vi.waitFor(() => expect(turns).toHaveLength(2));
+    expect(turns[0].o.session).toBe("child-0");
+    expect(talkOf(k).jobs.every(j => !j.blocked)).toBe(true);
     expect(pool.asks).toHaveLength(0);
     expect(turns[1].o.session).toBe("child-1");
   });
@@ -2374,13 +2373,13 @@ describe("子任务同步总控的思考强度和速度", () => {
     pool.answer({ id: pool.asks[0]!.id, do: "choose", picks: ["继续由 CODEX 执行"] }); await wait(8);
     expect(turns[0]!.o).toMatchObject({ session: "native-child", effort: "persistent", fast: true });
   });
-  it("手动停止子任务后显式继续沿用原 session、模型和设置", async () => {
+  it("手动停止对话后显式继续沿用子任务原 session、模型和设置", async () => {
     codex(["low", "medium", "high", "xhigh", "max", "persistent"]);
     pool.setLanes([{ ...lanes[0]!, team: [{ who: "codex", effort: "persistent", fast: true }], spare: [] }, lanes[1]!]);
     const p = project(), k = tell(p, "开始", { ...leadClaude(false) }); await wait(8);
     await turns[0]!.call("dispatch", { jobs: [job("第一件")] }); await turns[0]!.say("已派出"); await wait(8);
-    const child = turns[1]!; child.o.on.session("native-stopped"); const id = talkOf(k).jobs[0]!.id;
-    pool.stopJob(k, id); await wait(8);
+    const child = turns[1]!; child.o.on.session("native-stopped");
+    pool.stop(k); await wait(8);
     expect(talkOf(k).jobs[0]).toMatchObject({ state: "done", cut: "you", worker: { effort: "persistent", fast: true } });
     pool.setLanes([{ ...lanes[0]!, team: [{ who: "gemini" }], spare: [] }, lanes[1]!]);
     pool.resume(k); await wait(10);

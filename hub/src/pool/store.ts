@@ -58,7 +58,8 @@ export interface Back {
   /** 总控这一轮还没说完。 */ turning?: boolean;
   /** 总控问的那条原样留着，重新打开还能答。 */ asked?: Ask;
   /** 正在生成配音。 */ speaking?: boolean;
-  /** 这一回合里应用中途退出了几次。 */ falls?: number;
+  /** 没有进展的连续自动恢复次数。 */ falls?: number;
+  /** 缺省是旧版，空名单表示这次没有可续的子任务。 */ interrupted?: string[];
   /** 没做完的活：活的 id → 怎么接着做。 */ held?: Record<string, Held>;
 }
 /** 没做完的活，重启后要接着做，得记得派给谁、还能换谁。asked：你已经选了等，再断不重复问。 */
@@ -394,7 +395,7 @@ export class Store {
   }
   // 排队、交回、没做完的活丢了要重做，不能跟着用量一起攒
   private pulse = ({ talk, back }: Saved) =>
-    pulse(talk) + JSON.stringify([back.queue, back.inbox, back.reply, back.open, back.turning, back.manual, back.sent, Object.keys(back.held ?? {})]);
+    pulse(talk) + JSON.stringify([back.queue, back.inbox, back.reply, back.open, back.turning, back.manual, back.sent, back.interrupted, back.falls, Object.keys(back.held ?? {})]);
   saveTalk(s: Saved, quiet = false, durable = false) {
     if (this.gone.has(this.file("talks", s.talk.id))) return;
     this.talks.set(s.talk.id, s);

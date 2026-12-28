@@ -1,4 +1,5 @@
 // 界面上按下去以后发生的事，和后台推来的变化怎么变成池子里的动静。
+import { askJobs } from "../../product/asks";
 import { EFFORTS, type Ask, type Item, type Reply, type Step, type Talk as RawTalk } from "../../product/contract";
 import { t } from "../../product/i18n";
 import { A, call, link, listen, shell, threads } from "./live";
@@ -63,7 +64,7 @@ export const asking = (): Ask | undefined => {
   // 正在看旧对话时也能另开一段。上一段的提问不能截走要发给另一个人的草稿。
   if (S.talk && !S.sub && target().kind !== "same") return;
   const l = A.asks.filter((a) => a.project === project().id);
-  return S.talk ? l.find((a) => a.talk === S.talk && (!S.sub || a.job === S.sub)) : l[0];
+  return S.talk ? l.find((a) => a.talk === S.talk && (!S.sub || askJobs(a).includes(S.sub))) : l[0];
 };
 
 // ---------- 后台推来的 → 池子里的动静 ----------

@@ -1,3 +1,4 @@
+import { askJobs } from "../../../../product/asks";
 import { codexOnly, type ItemOf, type Job, type Why } from "../../../../product/contract";
 import { t } from "../../../../product/i18n";
 import { clip, firstLine } from "../../engine/text";
@@ -29,7 +30,7 @@ import { getMember, nameOf, usable, leadEffort, leadFast, leadUltra, modelCap } 
 import { lanesOf } from "./lanes";
 import { mirror, handoff, checkpoint } from "./sync";
 import { me, unanswered, words } from "./messages";
-import { cutItem, over, holdForDisk } from "./control";
+import { cutItem, over, holdForDisk, progress } from "./control";
 import { run } from "./run";
 import { waitLead } from "./quotaWait";
 import { park, reconnect, checkpointText } from "./pause";
@@ -41,7 +42,7 @@ export function refresh(ctx: PoolState, s: Saved) {
   const l = lively(ctx, s),
     k = s.talk,
     busy = !!l.voice || k.jobs.some((j) => !j.ext && !isDone(j));
-  for (const j of k.jobs) if (!j.ext && !isDone(j)) j.state = ctx.asks.some((a) => a.job === j.id) ? "wait" : "work";
+  for (const j of k.jobs) if (!j.ext && !isDone(j)) j.state = ctx.asks.some((a) => askJobs(a).includes(j.id)) ? "wait" : "work";
   k.state = ctx.asks.some((a) => a.talk === k.id) ? "wait" : l.run || l.starting || l.waits.has("") || k.quotaWait || busy ? "work" : "done";
   k.touched = Date.now();
   ctx.store.saveTalk(s);
@@ -368,6 +369,7 @@ async function speak(ctx: PoolState, s: Saved, again: boolean, back: { undo?: ()
     if (!waiting.size) delete b.deliveries;
   }
   if (scribe.last) k.end = clip(firstLine(scribe.last), 300);
+  if (end.ok) progress(ctx, s);
   if (end.ok || end.stopped) l.retries.delete("");
   if (!end.ok) {
     if (!end.stopped && !l.halt) {

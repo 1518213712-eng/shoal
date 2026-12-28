@@ -15,7 +15,7 @@ import { shelf, shelfDrop, shelfPush, shelfSync } from "./shelf";
 import { notifications } from "./notify";
 import { unlock } from "./power";
 import type { Kept } from "./kept";
-import { allJobs, job, jobPush, talkMenu } from "./job";
+import { findJob, updateJobs, reconnectJobs, job, jobPush, talkMenu } from "./job";
 import { effortFor } from "./model";
 export function pocket(client: ClientLike, settings: () => void, change: (page: number) => void, last?: Kept) {
   const demo = client instanceof DemoClient, q = new URLSearchParams(demo ? location.search : ""), memo = new Map<string, Conversation>();
@@ -57,12 +57,12 @@ export function pocket(client: ClientLike, settings: () => void, change: (page: 
       d.append(button(p.name, () => { close(); show("", undefined, p.id); go(0); }, "choice"));
   }
   /** 搜到的话在派出去的活里，就打开那件活，翻到那一条。 */
-  function find(s: DeskTalk, sub: string, item?: string) {
+  function find(s: DeskTalk, sub: string, item?: string, reminder = false) {
     run(async () => {
-      const task = s.jobs.find(j => j.id === sub) ?? (await allJobs(s.id, () => selected === s.id))?.find(j => j.id === sub);
+      const task = await findJob(s, sub, () => selected === s.id);
       if (selected !== s.id) return;
       if (task) job(s, task, item);
-      else toast(t("没有找到对话"));
+      else if (!reminder) toast(t("没有找到对话"));
     });
   }
   function show(id: string, item?: string, project?: string) {
@@ -153,6 +153,7 @@ export function pocket(client: ClientLike, settings: () => void, change: (page: 
     }
     jobPush(p);
     active?.push(p);
+    if (p.t === "talk") updateJobs(p.talk);
   }
   client.push = push;
   const checkJob = new MutationObserver(() => {
@@ -178,6 +179,7 @@ export function pocket(client: ClientLike, settings: () => void, change: (page: 
         if (!spoken && draft) draft.title = t("新对话");
         const same = active && !waiting && !waitingThread ? data.talks.find(s => s.id === selected && !s.gone) : undefined;
         replace(data);
+        reconnectJobs(data.talks);
         document.dispatchEvent(new Event("desk-loaded"));
         const id = waiting || selected;
         waiting = "";
@@ -188,9 +190,8 @@ export function pocket(client: ClientLike, settings: () => void, change: (page: 
           else active.refresh();
         }
         else show(id === "empty" || (!id && draft) ? "" : talks().find(x => x.id === id)?.id ?? talks()[0]?.id ?? "");
-        const opened = talks().find(x => x.id === id), task = opened?.jobs.find(j => j.id === waitingThread);
-        if (opened && task)
-          job(opened, task);
+        const opened = talks().find(x => x.id === id);
+        if (opened && waitingThread) find(opened, waitingThread, undefined, true);
         waitingThread = undefined;
         if (window.shoalFar && can("power"))
           run(async () => window.shoalFar!.nets((await call("power.state", {})).nets));
@@ -260,9 +261,7 @@ export function pocket(client: ClientLike, settings: () => void, change: (page: 
       if (s) {
         close();
         select(id);
-        const task = s.jobs.find(x => x.id === thread);
-        if (task)
-          job(s, task);
+        if (thread) find(s, thread, undefined, true);
       }
     }, go, hide: layout.hide,
     /** 走之前存一份要用的。 */

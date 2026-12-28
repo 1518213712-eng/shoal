@@ -727,3 +727,39 @@ it("手机翻页中切走，旧请求不能覆盖新订阅，更新记忆不读�
   expect(d.pushes).toEqual([{t:"item",thread:"b",item:{...memo,on:true}}]);
   expect(thread).not.toHaveBeenCalled();
 });
+
+it("正常读取十分钟合记，慢读取、失败和操作逐条记，只写方法、耗时和结果", async () => {
+  vi.useFakeTimers();
+  let delay = 0;
+  const d = device({ state: () => { now += delay; return state; } });
+  await d.ok("desk.jobs", {talk:"a"});
+  await d.ok("desk.files", {talk:"a"});
+  delay = 200;
+  await d.ok("desk.jobs", {talk:"a"});
+  expect(d.logs).toEqual([]);
+  delay = 201;
+  await d.ok("desk.jobs", {talk:"a"});
+  delay = 0;
+  await d.call("desk.jobs", {talk:"private"});
+  await d.ok("talk.stop", {talk:"a"});
+  await d.ok("talk.resume", {talk:"a"});
+  vi.advanceTimersByTime(599_999);
+  expect(d.logs).toEqual(["desk.jobs 201ms ok","desk.jobs 0ms fail","talk.stop 0ms ok","talk.resume 0ms ok"]);
+  vi.advanceTimersByTime(1);
+  expect(d.logs.at(-1)).toBe("reads 10m desk.jobs=2 desk.files=1");
+  await d.ok("desk.jobs", {talk:"a"});
+  vi.advanceTimersByTime(600_000);
+  expect(d.logs.at(-1)).toBe("reads 10m desk.jobs=1");
+});
+
+it("合并卡：分页、推送窗口和总数都按全部待确认的活算", async () => {
+  const k = state.talks[0]!;
+  k.jobs.push({...k.jobs[0]!,id:"second",hold:{}});
+  state.asks = [{id:"q",project:"p",talk:"a",job:"j",jobs:["j","second"],who:"claude",at:1,kind:"choice",title:"选择"}];
+  const d = device();
+  const page = await d.ok<DeskCalls["desk.jobs"][1]>("desk.jobs",{talk:"a"});
+  const row = (await d.ok<Desk>("desk.open")).talks.find(t=>t.id==="a")!;
+  expect(page.jobs.map(j=>j.state)).toEqual(["ask","ask"]);
+  expect(row.jobs.map(j=>j.state)).toEqual(["ask","ask"]);
+  expect(row.count?.ask).toBe(2);
+});

@@ -28,6 +28,7 @@ import { describe, archiveProject, setGone } from "./menus";
 import { revealEarlier, forgetLocalImage } from "../files";
 import { syncChrome } from "./chrome";
 import { tooSoon, ticked } from "../ask";
+import { singleJob } from "../../../product/asks";
 import { drawAsk, reply, answering } from "./questions";
 import { requeue } from "./queue";
 import { attach } from "./send";
@@ -198,7 +199,7 @@ export const ACT: Record<string, (id: string, el: HTMLElement) => void> = {
       ask = asks[asks.findIndex((x) => x.id === lastAsk) + 1] ?? asks[0];
     if (ask) {
       lastAsk = ask.id;
-      see(ask.talk, ask.job ?? null);
+      see(ask.talk, singleJob(ask) ?? null);
     }
   },
   old: (id) => toggleSide("old:" + id),

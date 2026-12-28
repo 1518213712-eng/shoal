@@ -108,7 +108,10 @@ struct Detail: View {
   @State var loading = true
   @State var more = false
   @State var files = [Methods.Changes.Entry]()
-  @State var jobs = [Work]()
+  private var jobs: [Work] {
+    guard let talk, p.m.demo?.shot != .nojobs else { return [] }
+    return p.demo == nil ? p.m.client.desk.cachedJobs(talk) : talk.jobs
+  }
   @State private var trouble: String?
   @State private var fetch = Fetch()
   private var talk: DeskTalk? { p.list == nil ? p.talk : p.target }
@@ -142,7 +145,7 @@ struct Detail: View {
           p.rename = nil
         }.disabled(p.newTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       } else if let opened = p.job {
-        let job = opened.fresh(in: talk)
+        let job = jobs.first { $0.id == opened.id } ?? opened.fresh(in: talk)
         Course(jobs: [job], members: p.desk?.members ?? []) { _ in }
         let messages = p.demo == nil ? p.m.client.desk.jobPage?.orderedItems ?? [] : items
         let flow = Flow(messages, talk: talk, members: p.desk?.members ?? [], job: job, lookup: p.lookup)
@@ -204,12 +207,11 @@ struct Detail: View {
         loading = true
         defer { loading = false }
         if p.list == .work {
-          jobs = p.m.demo?.shot == .nojobs ? [] : talk.jobs
-          if p.m.demo == nil, let all = try? await p.m.client.desk.allJobs(talk.id) { jobs = all }
+          if p.m.demo == nil { _ = try? await p.m.client.desk.allJobs(talk.id, force: true) }
         } else if p.list == .files {
           if p.m.demo == nil {
             do {
-              let reply = try await p.m.client.desk.call(Methods.changes, .init(talk: talk.id))
+              let reply = try await p.m.client.desk.changes(talk.id)
               files = reply.files
               more = reply.more == true
             } catch { if !Task.isCancelled { p.failure = T("电脑没有完成操作") } }
@@ -225,7 +227,7 @@ struct Detail: View {
         } else if let thread = job.thread {
           p.m.client.desk.watchJob(thread)
           if talk.id != p.talk?.id, p.m.snap.can.contains(.files) {
-            p.perform(Methods.changes, .init(talk: talk.id)) { result in
+            if let result = try? await p.m.client.desk.changes(talk.id) {
               if p.job?.thread == thread { files = result.files }
             }
           }

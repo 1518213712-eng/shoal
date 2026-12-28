@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { codexOnly, type Effort, type Job, type Member, type Project, type Ses } from "../../../../product/contract";
 import { t } from "../../../../product/i18n";
@@ -24,11 +25,11 @@ import {
   PoolState,
 } from "./state";
 import { getMember, modelCap } from "./models";
-import { holdForDisk } from "./control";
+import { holdForDisk, progress } from "./control";
 import { checkpointText, park, reconnect } from "./pause";
-import { settle } from "./settle";
+import { refresh, settle } from "./settle";
 import { run } from "./run";
-import { allowed, isCodexJob, codexFailure, swap, projectAt, keep, holdJob } from "./quota";
+import { allowed, isCodexJob, codexFailure, swap, rootOf, projectAt, keep, holdJob } from "./quota";
 
 // ---------- 子 agent ----------
 export function reusable(ctx: PoolState, s: Saved, job: Job, m: Member, model: string) {
@@ -112,23 +113,26 @@ export function hasRoom(ctx: PoolState) {
 }
 
 export function pump(ctx: PoolState) {
-  if (ctx.closing || ctx.parked) return;
-  for (const p of ctx.plans.values()) {
-    const on = [...ctx.plans.values()].filter((x) => x.started && !x.sleeping && !x.job.hold);
-    if (on.length + ctx.autoLeads.size >= ALL) return;
-    if (p.started || on.filter((x) => x.s === p.s).length >= PER_TALK) continue;
-    p.started = true;
-    launchPlan(ctx, p);
+  if (ctx.closing || ctx.parked || ctx.pumping) return;
+  ctx.pumping = true;
+  try {
+    for (const p of ctx.plans.values()) {
+      if (p.started || p.job.cut || p.job.blocked || ctx.store.talks.get(p.s.talk.id) !== p.s) continue;
+      // 只登记额度等待时不占名额，醒来后必须重新入队。
+      if (!p.job.hold) {
+        const on = [...ctx.plans.values()].filter(x => x.started && !x.sleeping && !x.job.hold);
+        if (on.length + ctx.autoLeads.size >= ALL || on.filter(x => x.s === p.s).length >= PER_TALK ||
+          on.some(x => x.job.ses === p.job.ses)) continue;
+      }
+      p.started = true;
+      void work(ctx, p, !!p.job.hold).catch((e: Error) => {
+        ctx.o.log("子任务异常中断");
+        if (!isDone(p.job)) finishJob(ctx, p.s, p.job, { ok: false, why: "error", error: e.message });
+      });
+    }
+  } finally {
+    ctx.pumping = false;
   }
-}
-
-export function launchPlan(ctx: PoolState, p: Plan, held = false) {
-  // 恢复等待中的任务通过微任务启动，轮到它时可能已经退出或被取消。
-  if (ctx.closing || ctx.plans.get(p.job.id) !== p || ctx.store.talks.get(p.s.talk.id) !== p.s) return;
-  void work(ctx, p, held).catch((e: Error) => {
-    ctx.o.log("子任务异常中断");
-    if (!isDone(p.job)) finishJob(ctx, p.s, p.job, { ok: false, why: "error", error: e.message });
-  });
 }
 
 async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
@@ -150,6 +154,10 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
   delete plan.resume;
   while (p && !l.stop.has(job.id)) {
     if (ctx.closing) return;
+    if (!fs.statSync(rootOf(ctx, plan), { throwIfNoEntry: false })?.isDirectory()) {
+      end = { ok: false, why: "error", error: t("原来的文件夹已不在，任务已交回总控") };
+      break;
+    }
     // 已经开跑的先结束。队列、失败重试和恢复都按此刻的分工重新检查。
     if (!held && !plan.fixed && !allowed(ctx, plan)) {
       if (swap(ctx, plan, "error")) {
@@ -172,7 +180,10 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
     }
     if (held) {
       held = false;
-      const to = choice && choice.do !== "wait" ? choice : await holdJob(ctx, plan, m, ses.model);
+      const to = choice && choice.do !== "wait" ? choice : await holdJob(ctx, plan, ses.model);
+      if (ctx.closing) return;
+      // 等待结束和重新排队之间不能让其他唤醒者抢先启动这件活。
+      delete job.hold;
       choice = undefined;
       if (to.do === "stop" || l.stop.has(job.id)) {
         end = {
@@ -184,7 +195,7 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
         };
         break;
       }
-      if (to.do === "move" && !swap(ctx, plan, "quota", true)) {
+      if (to.do === "move" && !swap(ctx, plan, "quota", true, to.target)) {
         end = { ok: false, why: "quota", error: t("{name} 额度已用尽", { name: m.name }) };
         break;
       }
@@ -192,7 +203,8 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
       plan.quotaReady = to.do === "go";
       plan.resume = to.do === "go" && nat.id ? "continue" : half();
       plan.started = false;
-      keep(ctx, plan);
+      if (!keep(ctx, plan)) return holdForDisk(ctx, s);
+      refresh(ctx, s);
       pump(ctx);
       return;
     }
@@ -298,16 +310,9 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
     // 额度走下面的显式询问路径，其他失败在这里落盘并等用户明确选择。
     if (why !== "quota" && isCodexJob(ctx, plan)) {
       if (why === "plan") ctx.o.accounts.barred?.(job.who, t("当前套餐不支持此项"));
-      const choice = await codexFailure(ctx, plan, end, scribe?.last);
-      if (choice === "resume") {
-        again = nat.id ? "continue" : half();
-        continue;
-      }
-      if (choice === "move" && swap(ctx, plan, why, true)) {
-        again = half();
-        continue;
-      }
-      break;
+      codexFailure(ctx, plan, end, scribe?.last);
+      pump(ctx);
+      return;
     }
     // 那边的会话找不到了，或者网断了一下：同一位再来一次
     if (!end.signal && !end.silent && why === "error" && !scribe.any && !fresh && !nets) {
@@ -331,11 +336,14 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
 
 export function finishJob(ctx: PoolState, s: Saved, job: Job, end: RunEnd, last?: string) {
   const l = lively(ctx, s);
+  if (end.ok) progress(ctx, s);
+  if (!end.stopped && s.back.interrupted) s.back.interrupted = s.back.interrupted.filter(id => id !== job.id);
   l.retries.delete(job.id);
   ctx.plans.delete(job.id);
   l.jobs.delete(job.id);
   l.stop.delete(job.id);
-  delete s.back.held?.[job.id];
+  // 整段恢复仍需原写入范围、权限和技能，单独停止才丢弃计划。
+  if (!s.back.interrupted?.includes(job.id)) delete s.back.held?.[job.id];
   delete job.blocked;
   delete job.hold;
   job.state = "done";

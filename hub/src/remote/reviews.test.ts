@@ -71,3 +71,14 @@ it("完整版和短版都带谁派的、哪件活，短版的标题截短", () =
   expect(short).toMatchObject({ face: "codex", by, task: "长".repeat(60) + "…", desktopOnly: true });
   expect(short.detail).toBeUndefined();
 });
+
+it("合并卡不标第一份的标题和序号，旧手机能按原选项回答",()=>{
+  const a = {...question,job:"j1",jobs:["j1","j2"],why:"两份任务"};
+  const talk = {jobs:["j1","j2"].map(id=>({id,who:a.who,title:id,ses:id})),ses:[]} as unknown as Talk;
+  const src = origin(a,[],talk);
+  expect(src.task).toBeUndefined();
+  expect(src.who).toBe(a.who);
+  const review = mobileReview(a,src.who,undefined,src);
+  expect(review).toMatchObject({title:a.title,why:a.why,options:a.options});
+  expect(accepts(review,true,[a.options![1]!.title])).toBe(true);
+});

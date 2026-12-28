@@ -2,10 +2,10 @@ import { by, button, el, face, group, icon, row, small, t, tool, fin, holdMenu, 
 import { computer } from "./computer";
 import { search } from "./search";
 import type { DeskJob, DeskTalk as Story } from "../../../product/desk";
-import { can, connection, desk, run } from "./api";
+import { can, connection, desk } from "./api";
 import { dye } from "../fish";
-import { allJobs, job } from "./job";
-import { countJobs, countOf, effortName, holdText, modelOf, quotaOf, since, stand, tally, whyText } from "./facts";
+import { watchJobs, job } from "./job";
+import { countOf, effortName, holdText, modelOf, quotaOf, since, stand, tally, whyText } from "./facts";
 import { kin, clock } from "../look/marks";
 import { label, shelf } from "./shelf";
 import { notifications } from "./notify";
@@ -14,12 +14,7 @@ import { theme } from "../theme";
 
 let project = "", all = false, full = false, expanded = "";
 /** 展开过的那段的全部的活。推送只带四件，新的状态盖在这份上面。 */
-let whole: DeskJob[] = [], counted = "", redraw = () => {};
-/** 要一份全的。一有推送左边栏就整块重画，回来时手里那块多半已经换掉，所以只认还展开着没有。 */
-const fetchAll = (id: string) => run(async () => {
-  const got = await allJobs(id, () => expanded === id);
-  if (got && expanded === id) { whole = got; redraw(); }
-});
+let whole: DeskJob[] = [], redraw = () => {}, stopJobs: (() => void) | undefined;
 export function sidebar(list: Story[], current: string, open: (id: string, item?: string, sub?: string) => void, create: () => void, settings: () => void, actions:(s:Story)=>void) {
   const root = by("sidebar"), area = el("div","talks");
   const old = root.querySelector(".talks")?.scrollTop ?? 0;
@@ -62,12 +57,6 @@ export function sidebar(list: Story[], current: string, open: (id: string, item?
     const children=el("div","children",summary), total=s.jobs.length+(s.more??0), spread=expanded===s.id;
     // 电脑把正忙的排在前面，展开后接着这个先后往下列
     const rows=spread?[...s.jobs,...whole.filter(j=>!s.jobs.some(x=>x.id===j.id))]:s.jobs.slice(0,4);
-    // 没推过来的那几件状态会旧：和总数对不上就重新要一份，同一个总数只要一次
-    const now=JSON.stringify(s.count);
-    if(spread&&whole.length&&s.count&&now!==counted&&now!==JSON.stringify(countJobs(rows))) {
-      counted=now;
-      fetchAll(s.id);
-    }
     for(const j of rows){
       const kind=stand(j), model=modelOf(j.who,j.model), state=kind==="lost"?whyText(j.why)||t("未做完"):kind==="held"?holdText(j.hold!.until):kind==="ask"?t("待确认"):"";
       const line=small([j.name,model!==j.name&&model,effortName(j.effort)].filter(Boolean).join(" · "));
@@ -78,9 +67,10 @@ export function sidebar(list: Story[], current: string, open: (id: string, item?
       children.append(b);
     }
     if(total>4) children.append(button(spread?t("收起"):t("还有 {n} 件",{n:total-4}),()=>{
-      expanded=spread?"":s.id; whole=[]; counted="";
+      stopJobs?.();
+      expanded=spread?"":s.id; whole=[];
       draw();
-      if(!spread&&s.more) fetchAll(s.id);
+      stopJobs = spread ? undefined : watchJobs(s.id, rows => { whole = rows; redraw(); });
     },"fold"));
     area.append(children);
   }

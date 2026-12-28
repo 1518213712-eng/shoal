@@ -1,4 +1,5 @@
 // 项目总览：项目规模、消耗与额度、对话脉络、在别处开的对话。
+import { askJobs } from "../../product/asks";
 import "./home.css";
 import type { RoutingNote } from "../../hub/src/pool/pool";
 import { unread, total, type Effort, type Outside } from "../../product/contract";
@@ -145,7 +146,7 @@ function quiz(list: [Mark, number][]): string[] {
 }
 /** 派出去的一件活：谁（官方图标）、用的哪个模型和推理强度、做什么、交回了没有。它停下来问你的，挂在它自己底下。点了进这件活的对话。 */
 function task(t: Talk, u: Sub, asks: [Mark, number][], same: boolean): string {
-  const ask = A.asks.some((a) => a.job === u.id), busy = u.state !== "done", n = u.who.split("^")[1];
+  const ask = A.asks.some((a) => askJobs(a).includes(u.id)), busy = u.state !== "done", n = u.who.split("^")[1];
   const st = ask ? `<em class="st ask">${tr("待确认")}</em>` : busy ? `<em class="st run"><i class="spin" style="--who:${colorOf(u.who)}"></i>${esc(runs().find((r) => r.sub === u.id)?.now || tr("正在做"))}</em>`
     : u.cut ? `<em class="st halt">${tr("中断")} · ${esc(whyText(u.cut))}</em>` : `<em class="st back">${tr("已交回")}</em>`;
   const tipText = busy || !u.result ? "" : ` title="${esc(u.result)}"`, q = quiz(asks);

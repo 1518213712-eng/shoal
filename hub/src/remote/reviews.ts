@@ -1,13 +1,14 @@
+import { singleJob } from "../../../product/asks";
 import { keysOf, nth } from "../../../product/names";
-import type { Ask } from "../../../shared/contract";
-import type { Member, Talk } from "../../../product/contract";
+import type { Ask, Member, Talk } from "../../../product/contract";
 import type { MobileReview } from "../../../product/phone";
 
 const summary = (s:string, n:number) => s.length<=n ? s : s.slice(0,n).replace(/[\uD800-\uDBFF]$/, "")+"…";
 type Origin = Pick<MobileReview, "face"|"by"|"task">;
 /** 谁来问的、谁派的、哪件活。只认 ask 自己的 job 和 by：同一家接着几件活时，按人名找会把卡挂到别的活上。 */
 export function origin(a:Ask, members:Member[], talk?:Talk):Origin & {who:string} {
-  const job=a.job ? talk?.jobs.find(j=>j.id===a.job) : undefined;
+  const id = singleJob(a);
+  const job = id ? talk?.jobs.find(j => j.id === id) : undefined;
   const card=(id:string)=>{
     const m=members.find(x=>x.id===id), base=m?.agent ? members.find(x=>x.id===m.agent!.of) : m;
     return {name:m?.name ?? id, face:base?.base ?? ""};

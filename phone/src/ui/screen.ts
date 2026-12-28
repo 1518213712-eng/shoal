@@ -715,6 +715,8 @@ document.addEventListener("show-ask",()=>{
   if(ask?.talk) pages?.route(ask.talk);
   if(id) asks.go(id);
 });
+// 合并卡按失败原因分行，折叠换行会把下一组任务名接到上一条原因后面。
+byId("ask-track").style.whiteSpace = "pre-line";
 const asks = new AskDeck(byId("ask-bar"), byId("ask-track"), t, {
   answer: (id, ok, picks) => client.answerAsk(id, ok, picks),
   onExpand: () => stage.interrupt(),

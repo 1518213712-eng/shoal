@@ -1,10 +1,10 @@
 import { type Job } from "../../../../product/contract";
-import { type Plan, isDone, lively, PoolState } from "./state";
+import { MIN, type Plan, isDone, lively, PoolState } from "./state";
 import { modelCap } from "./models";
 import { subscription } from "./sync";
-import { cutItem, begin, over } from "./control";
+import { cutItem, begin, legacyStart, over } from "./control";
 import { settle, addNote } from "./settle";
-import { pump, launchPlan } from "./jobs";
+import { pump } from "./jobs";
 import { restoreCodexFailureAsk } from "./quota";
 import { waitLead } from "./quotaWait";
 import { pauses, park } from "./pause";
@@ -14,7 +14,7 @@ import { close } from "./approval";
 
 /**
  * 上次没做完的。人选了「停止并退出」：标成断了，等人点接着做。
- * 应用自己没了（闪退、断电、更新）：各家的会话都还在，自动接上；一个回合里连着三次还没做完就不再试，免得一开就崩、没完没了。
+ * 应用自己没了（闪退、断电、更新）：各家的会话都还在，自动接上；连续三次自动恢复没有进展就不再试，免得一开就崩、没完没了。
  */
 export function recover(ctx: PoolState) {
   const quit = !!ctx.store.base.quit;
@@ -33,10 +33,29 @@ export function recover(ctx: PoolState) {
       j.to = k.touched;
       delete j.hold;
       delete j.blocked;
-      delete s.back.held?.[j.id];
+      if (!s.back.interrupted?.includes(j.id)) delete s.back.held?.[j.id];
       if (j.cut === "you") (s.back.quiet ??= []).push(j.id);
     }
-    const pending = quit || s.back.manual ? [] : pauses(s).filter(x => !x.api);
+    // 新版的空名单也有意义，不能再按旧版的时间推断清理。
+    const from = s.back.interrupted === undefined ? legacyStart(k) : undefined;
+    const stale = from === undefined ? [] : k.jobs.filter(j => !j.ext && !isDone(j) && j.from < from);
+    if (stale.length) {
+      const ids = new Set(stale.map(j => j.id));
+      for (const j of stale) {
+        j.state = "done";
+        j.cut = "quit";
+        j.to = k.touched;
+        delete j.hold;
+        delete j.blocked;
+        delete s.back.held?.[j.id];
+      }
+      s.back.inbox = s.back.inbox.filter(id => !ids.has(id));
+      if (s.back.quiet) s.back.quiet = s.back.quiet.filter(id => !ids.has(id));
+      const files = [...new Set(stale.flatMap(j => j.files))];
+      s.back.reply = [s.back.reply, `${stale.length} older jobs had already been stopped or reported. Do not redo them. Changed files: ${JSON.stringify(files)}`].filter(Boolean).join("\n");
+      ctx.store.saveTalk(s, true);
+    }
+    const pending = quit || s.back.manual ? [] : pauses(s).filter(x => !x.api && !stale.some(j => j.id === x.job));
     delete k.pause;
     delete s.back.open;
     delete s.back.asked;
@@ -100,9 +119,9 @@ export function recover(ctx: PoolState) {
       const { tried, ...h } = held![job.id]!;
       const plan: Plan = { ...h, s, job, tried: new Set(tried), fixed: true, started: true };
       ctx.plans.set(job.id, plan);
-      restoreCodexFailureAsk(ctx, plan);
       job.state = "wait";
     }
+    if (blocked.length) restoreCodexFailureAsk(ctx, s);
     if (!pending.length && blocked.length && !rest.length && !s.back.queue.length && !s.back.reply && !s.back.inbox.length && !s.back.turning) {
       reopen();
       k.state = "wait";
@@ -116,10 +135,10 @@ export function recover(ctx: PoolState) {
       reopen();
       for (const j of rest) {
         const { tried, ...h } = held![j.id]!,
-          plan: Plan = { ...h, s, job: j, tried: new Set(tried), started: true, fixed: true };
+          plan: Plan = { ...h, s, job: j, tried: new Set(tried), fixed: true };
         ctx.plans.set(j.id, plan);
-        queueMicrotask(() => launchPlan(ctx, plan, true));
       }
+      queueMicrotask(() => pump(ctx));
       continue;
     }
     for (const id of [k.id, ...k.ses.map((x) => x.id)])
@@ -135,7 +154,6 @@ export function recover(ctx: PoolState) {
       cut = (l: Job[]) => {
         for (const j of l) {
           delete j.hold;
-          delete held?.[j.id];
           Object.assign(j, { state: "done", cut: "quit", to: k.touched });
           s.back.inbox.push(j.id);
         }
@@ -149,9 +167,8 @@ export function recover(ctx: PoolState) {
       for (const j of rest)
         if (!isDone(j)) {
           const { tried, ...h } = held![j.id]!,
-            plan: Plan = { ...h, s, job: j, tried: new Set(tried), fixed: true, ...(j.hold ? { started: true } : { again: true }) };
+            plan: Plan = { ...h, s, job: j, tried: new Set(tried), fixed: true, ...(!j.hold ? { again: true } : {}) };
           ctx.plans.set(j.id, plan);
-          if (j.hold) (ctx.parked ??= []).push(() => launchPlan(ctx, plan, true));
         }
       for (const entry of pending) {
         const plan = entry.job ? ctx.plans.get(entry.job) : undefined;
@@ -174,32 +191,47 @@ export function recover(ctx: PoolState) {
       }
       (ctx.parked ??= []).push(() => {
         if (lively(ctx, s).halt || !ctx.store.talks.has(k.id)) return;
+        if (s.back.falls) {
+          lively(ctx, s).stable = setTimeout(() => {
+            if (ctx.closing || !s.back.falls || ctx.store.talks.get(k.id) !== s) return;
+            delete s.back.falls;
+            ctx.store.saveTalk(s, true, true);
+          }, 10 * MIN).unref();
+        }
         addNote(ctx, k.id, { k: "back" });
         begin(ctx, s);
         settle(ctx, s, !!turning && !asked);
       });
       k.state = "work";
-      ctx.store.saveTalk(s, true);
+      ctx.store.saveTalk(s, true, true);
       continue;
     }
+    const interrupted = new Set(s.back.interrupted);
+    for (const j of rest) if (held?.[j.id]) interrupted.add(j.id);
+    s.back.interrupted = [...interrupted];
     cut(rest);
-    if (!blocked.length) delete s.back.held;
     delete s.back.speaking;
     lively(ctx, s).halt = "quit";
     s.back.manual = true;
     k.state = blocked.length ? "wait" : "done";
     cutItem(ctx, s, "quit", "");
-    ctx.store.saveTalk(s, true);
+    ctx.store.saveTalk(s, true, true);
   }
 }
 
 /** 上次剩下的进程清干净了：把没做完的接上。 */
 export function carryOn(ctx: PoolState) {
   const l = ctx.parked;
-  ctx.parked = undefined;
   if (!l || ctx.closing) return;
-  for (const fn of l) fn();
-  pump(ctx);
+  try {
+    for (const fn of l) {
+      try { fn(); }
+      catch { ctx.o.log("对话恢复异常"); }
+    }
+  } finally {
+    ctx.parked = undefined;
+    pump(ctx);
+  }
 }
 
 /** 还有没做完的几段，等人点头的也算：外壳没了，后台靠它决定要不要留下。停着等额度、等你答的不算，存着就行。 */
@@ -236,6 +268,11 @@ export function shut(ctx: PoolState, quit = true) {
   if (ctx.closing) return;
   if (quit) {
     for (const s of ctx.store.talks.values()) {
+      const active = s.talk.jobs.filter(j => !j.ext && !isDone(j) && !j.cut && ctx.plans.has(j.id));
+      if (active.length) {
+        s.back.interrupted = [...new Set([...(s.back.interrupted ?? []), ...active.map(j => j.id)])];
+        ctx.store.saveTalk(s, true);
+      }
       if (!s.talk.quotaWait) continue;
       delete s.talk.quotaWait;
       s.back.manual = true;
@@ -256,6 +293,7 @@ export function shut(ctx: PoolState, quit = true) {
   for (const s of ctx.store.talks.values()) {
     const l = ctx.live.get(s);
     if (!l) continue;
+    clearTimeout(l.stable);
     for (const wait of l.waits.values()) wait.cancel();
     l.cancelQuota?.("shutdown");
     l.run?.stop();

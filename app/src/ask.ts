@@ -1,6 +1,7 @@
 // 要你拿主意的时候。问你的那条鲨鱼会从池子里游到输入框来，停在问题旁边；
 // 答案是一行一行的，指到哪行就亮哪行：方向键挪，回车就是它，也能直接按数字，或者在下面自己写。
-import type { Ask } from "../../shared/contract";
+import { singleJob } from "../../product/asks";
+import type { Ask } from "../../product/contract";
 import { t } from "../../product/i18n";
 import { A } from "./live";
 import { ai, tidy, type Talk } from "./data";
@@ -10,7 +11,11 @@ import { callName } from "./trace";
 import { colorOf } from "./water";
 
 /** 问你的是池子里的哪条：派出去的活用那件活的鲨鱼，不然就是总控。 */
-export const askerOf = (a: Ask, k?: Talk) => k?.subs.find((u) => u.id === a.job)?.who ?? a.who;
+function taskOf(a: Ask, k?: Talk) {
+  const id = singleJob(a);
+  return id ? k?.subs.find(u => u.id === id) : undefined;
+}
+export const askerOf = (a: Ask, k?: Talk) => taskOf(a, k)?.who ?? a.who;
 /** 多选：勾着的几项。换了一个问题就清掉。 */
 export const ticked = { id: "", set: new Set<string>() };
 interface Row { act: string; id?: string; name: string; more: string; best?: boolean; tick?: boolean }
@@ -33,7 +38,7 @@ export function askLine(a: Ask, k?: Talk): string {
 }
 /** held：输入框里正写着别的，没让给这一条。想在这儿写几句，得自己点一下。 */
 export function askHtml(a: Ask, k?: Talk, held = false): string {
-  const id = askerOf(a, k), name = caller(a, id), job = k?.subs.find((u) => u.id === a.job), more = A.asks.filter((x) => x.talk === a.talk).length - 1;
+  const id = askerOf(a, k), name = caller(a, id), job = taskOf(a, k), more = A.asks.filter((x) => x.talk === a.talk).length - 1;
   if (ticked.id !== a.id) { ticked.id = a.id; ticked.set.clear(); }
   const by = `<p class="by">${a.by ? `${logo(a.by, 14)}${esc(t("{name} 派发给", { name: ai(a.by).name }))}` : ""}${logo(id, 14)}<b>${esc(name)}</b>${job ? `<span>${esc(job.title)}</span>` : ""}${more > 0 ? `<em>${t("还有 {n} 项", { n: more })}</em>` : ""}</p>`;
   const full = [a.title.includes("\n") || a.title.length > 160 ? a.title : "", a.detail ?? "", a.extra ?? ""].filter(Boolean).join("\n\n");
@@ -53,7 +58,7 @@ export function askHtml(a: Ask, k?: Talk, held = false): string {
       ])}</div>`;
   }
   const opt = a.options ?? [], own: Row[] = held ? [{ act: "mine", name: opt.length ? t("自己写回答") : t("写回答"), more: t("正在写的草稿会先收好") }] : [];
-  return `<div class="ask" style="--who:${colorOf(id)}"><div class="q">${by}<h3>${esc(a.title)}</h3>${a.why ? `<p>${esc(a.why)}</p>` : ""}</div>${full ? `<pre class="full1" tabindex="0">${esc(full)}</pre>` : ""}${opt.length ? list([...opt.map((o) => ({ act: a.multi ? "tick" : "choose", id: o.title, name: o.title, more: o.why ?? "", ...(o.best ? { best: true } : {}), ...(a.multi ? { tick: ticked.set.has(o.title) } : {}) })), ...(a.multi ? [{ act: "picks", name: ticked.set.size ? t("确认已选 {n} 项", { n: ticked.set.size }) : t("均不选择"), more: "" }] : []), ...own]) : held ? list(own) : `<p class="free">${t("在下方输入回复")}</p>`}</div>`;
+  return `<div class="ask" style="--who:${colorOf(id)}"><div class="q">${by}<h3>${esc(a.title)}</h3>${a.why ? `<p>${esc(a.why).replaceAll("\n", "<br>")}</p>` : ""}</div>${full ? `<pre class="full1" tabindex="0">${esc(full)}</pre>` : ""}${opt.length ? list([...opt.map((o) => ({ act: a.multi ? "tick" : "choose", id: o.title, name: o.title, more: o.why ?? "", ...(o.best ? { best: true } : {}), ...(a.multi ? { tick: ticked.set.has(o.title) } : {}) })), ...(a.multi ? [{ act: "picks", name: ticked.set.size ? t("确认已选 {n} 项", { n: ticked.set.size }) : t("均不选择"), more: "" }] : []), ...own]) : held ? list(own) : `<p class="free">${t("在下方输入回复")}</p>`}</div>`;
 }
 let move = (_: number) => false;
 /** 输入框空着时，方向键和回车归这里管。 */

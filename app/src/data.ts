@@ -1,4 +1,5 @@
 // 界面看的样子。后台存的是时间戳和记录，这里换算成画面要的：谁、什么颜色、在时间轴的哪儿、还剩多少。
+import { askJobs } from "../../product/asks";
 import { keysOf, nth } from "../../product/names";
 import { codexOnly, total, type WorkerSlot, type Effort, type Item, type Job, type WorkerLane as RawLane, type Lead, type Member, type Memo as RawMemo, type Project as RawProject, type Talk as RawTalk, type Why, type Win } from "../../product/contract";
 import { lang, t } from "../../product/i18n";
@@ -279,7 +280,12 @@ function look(k: RawTalk): Talk {
     rounds: r.rounds, end: k.end ?? "", tokens: Object.fromEntries(Object.entries(k.tokens).map(([id, x]) => [id, total(x)])), raw: k, clock: r.back,
   };
   // 正等着你回的，也是一个时刻：后台等你答了才记
-  for (const q of A.asks) if (q.talk === k.id) { const j = jobs.find((x) => x.id === q.job); v.marks.push({ at: r.f(q.at), ms: q.at, kind: "ask", who: j ? keyOf(j) : k.boss, text: q.title, ...(j ? { sub: j.id } : {}) }); }
+  for (const q of A.asks) if (q.talk === k.id) {
+    const ids = new Set(askJobs(q)), targets = jobs.filter(j => ids.has(j.id));
+    const mark = { at: r.f(q.at), ms: q.at, kind: "ask" as const, text: q.title };
+    if (!targets.length) v.marks.push({ ...mark, who: k.boss });
+    for (const j of targets) v.marks.push({ ...mark, who: keyOf(j), sub: j.id });
+  }
   if (k.state !== "done") v.marks.sort((a, b) => a.ms - b.ms);
   cache.set(k, { at: tick, v, seen: rev.members });
   return v;
@@ -376,7 +382,7 @@ function count(talks: Talk[]): Use[] {
     for (const u of k.subs) {
       const x = at(u.job.who, u.model, u.effort), n = total(u.job.tokens);
       x.jobs++; x.tokens += n; if (u.job.who === k.boss) mine -= n;
-      if (A.asks.some((q) => q.job === u.id)) x.wait++; else if (u.job.hold) { x.hold++; if (u.job.hold.until) x.until = Math.min(x.until ?? Infinity, u.job.hold.until); } else if (u.state !== "done") x.busy++;
+      if (A.asks.some((q) => askJobs(q).includes(u.id))) x.wait++; else if (u.job.hold) { x.hold++; if (u.job.hold.until) x.until = Math.min(x.until ?? Infinity, u.job.hold.until); } else if (u.state !== "done") x.busy++;
       if (u.cut) x.cut++;
     }
     // 总控：这段对话里先后当过的每一位各记一段；这会儿在做、在等你的算在眼下这一位头上
@@ -384,7 +390,7 @@ function count(talks: Talk[]): Use[] {
     for (const x of led) x.lead++;
     b.tokens += Math.max(0, mine);
     for (const who of new Set(k.leads.map((l) => l.who))) if (who !== k.boss) at(who, k.leads.findLast((l) => l.who === who)!.model, k.leads.findLast((l) => l.who === who)!.effort).tokens += Math.max(0, (k.tokens[who] ?? 0) - k.subs.filter((u) => u.job.who === who).reduce((n, u) => n + total(u.job.tokens), 0));
-    if (A.asks.some((q) => q.talk === k.id && !q.job)) b.wait++; else if (k.raw.quotaWait) {
+    if (A.asks.some((q) => q.talk === k.id && !askJobs(q).length)) b.wait++; else if (k.raw.quotaWait) {
       b.hold++;
       const at = k.raw.quotaWait.until;
       if (at) b.until = Math.min(b.until ?? Infinity, at);

@@ -6,6 +6,8 @@ import type { TrayLocal, TrayRow } from "./tray";
 import type { Trail } from "./trail";
 export * from "../shared/contract";
 
+export type Ask = Core.Ask & { /** 合并询问仍用 job 指向第一件，兼容旧界面。 */ jobs?: string[]; batch?: "failure" | "quota" };
+
 export type SkillScope = "global" | "project";
 export interface PublicSkillSelection {
   name: string; who: string; root?: string; scope?: SkillScope; project?: string; hash?: string; sourceVersion?: string; version?: string;
@@ -65,7 +67,7 @@ export type Job = Core.Job & { hold?: QuotaWait; blocked?: JobBlock; worker?: Wo
 export interface Settings extends Core.Settings { preferReuse?: boolean }
 /** near：在同一个 Wi‑Fi 里等着记住的 App 和 Mac。here 是眼下这个网络打开了没有，open 是门真的开着；没连着能用的网络时不带。 */
 export type Remote = Omit<RemoteState, "phone" | "devices"> & { /** kind 没有的是网页。 */ devices: (RemoteState["devices"][number] & { kind?: "app" | "mac" })[]; near?: { here: boolean; open: boolean }; /** 有几台正显示着配对码，等电脑上输。 */ codes?: number; phone?: NonNullable<RemoteState["phone"]> & { kind?: "app" | "mac"; /** 这台能「允许并记住」：走固定地址的都能，局域网里只有 App 和 Mac 能。 */ keepable?: true } };
-export type AppState = Omit<Core.AppState, "members" | "talks" | "settings" | "remote"> & { members: Member[]; talks: Talk[]; settings: Settings; remote: Remote };
+export type AppState = Omit<Core.AppState, "members" | "talks" | "settings" | "remote" | "asks"> & { asks: Ask[]; members: Member[]; talks: Talk[]; settings: Settings; remote: Remote };
 type Replace<T> = T extends object ? {
   [K in keyof T]: T[K] extends Core.AppState ? AppState : T[K] extends Core.Talk ? Talk :
     T[K] extends Core.Item ? Item : K extends "members" ? Member[] : T[K]

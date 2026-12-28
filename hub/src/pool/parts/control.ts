@@ -5,7 +5,7 @@ import { newId, type Saved } from "../store";
 import { type Plan, isDone, bad, getSaved, lively, PoolState } from "./state";
 import { lanesOf } from "./lanes";
 import { refresh, settle } from "./settle";
-import { launchPlan, finishJob } from "./jobs";
+import { pump, finishJob } from "./jobs";
 import { slotKey, keep } from "./quota";
 import { close } from "./approval";
 
@@ -66,6 +66,10 @@ export function halt(ctx: PoolState, s: Saved, why: Why, note = true) {
   if (!was) return;
   cancelWait(ctx, s, s.talk.gone === "deleted" ? "deleted" : "stopped");
   s.back.manual = true;
+  const pending = s.talk.jobs.filter(j => !j.ext && !isDone(j) && !j.cut);
+  s.back.interrupted = pending.filter(j => ctx.plans.has(j.id)).map(j => j.id);
+  // 单件结束会立刻补位，整段停止时要先封住所有排队项。
+  for (const j of pending) j.cut = why;
   l.halt = why;
   l.waits.get("")?.cancel();
   l.retries.delete("");
@@ -73,14 +77,16 @@ export function halt(ctx: PoolState, s: Saved, why: Why, note = true) {
   l.voice?.abort();
   for (const a of ctx.asks.filter((x) => x.talk === s.talk.id)) close(ctx, a.id);
   delete s.back.open;
-  for (const j of s.talk.jobs) if (!j.ext && !isDone(j)) stopOne(ctx, s, j, why);
+  for (const j of pending) if (!isDone(j)) stopOne(ctx, s, j, why, true);
   if (note) cutItem(ctx, s, why, "");
   else over(s);
   settle(ctx, s);
 }
 
-export function stopOne(ctx: PoolState, s: Saved, j: Job, why: Why) {
+export function stopOne(ctx: PoolState, s: Saved, j: Job, why: Why, whole = false) {
   const l = lively(ctx, s);
+  if (l.stop.has(j.id)) return;
+  if (!whole) s.back.interrupted = (s.back.interrupted ?? []).filter(id => id !== j.id);
   l.stop.set(j.id, why);
   // 进程真正退出前仍占着文件和调度名额，重启却不能再启动这件活。
   j.cut = why;
@@ -108,8 +114,12 @@ export function cutItem(ctx: PoolState, s: Saved, why: Why, text: string) {
   over(s);
 }
 
-export function begin(ctx: PoolState, s: Saved, at = Date.now()) {
+export function begin(ctx: PoolState, s: Saved, at = Date.now(), continuing: Job[] = []) {
   if (s.back.round) return;
+  // 新发话会交出上次停止记录，只有「接着做」才保留对应的计划。
+  const active = new Set([...continuing, ...s.talk.jobs.filter(j => !j.ext && !isDone(j) && !j.cut)].map(j => j.id));
+  s.back.interrupted = [...active];
+  if (s.back.held) s.back.held = Object.fromEntries(Object.entries(s.back.held).filter(([id]) => active.has(id)));
   // 中断、退出也不能让下次同步把本轮的本地消息读回来。
   ctx.checkpoints.delete(s);
   if (s.back.cursor?.usage) s.back.beforeTurn = s.back.cursor.usage;
@@ -118,6 +128,11 @@ export function begin(ctx: PoolState, s: Saved, at = Date.now()) {
   s.back.round = at;
   s.talk.rounds.push({ from: at });
   if (s.talk.rounds.length > 200) s.talk.rounds.shift();
+}
+
+export function progress(ctx: PoolState, s: Saved) {
+  clearTimeout(lively(ctx, s).stable);
+  delete s.back.falls;
 }
 
 export function over(s: Saved) {
@@ -159,6 +174,12 @@ function originalPlan(ctx: PoolState, s: Saved, job: Job): Plan | undefined {
   };
 }
 
+// 停止后再继续也会开新回合。只有发话标记和回合起点相同，才是新一批任务。
+export function legacyStart(k: Saved["talk"]) {
+  const starts = new Set(k.marks.filter(m => m.kind === "say" && m.who === "me").map(m => m.at));
+  return k.rounds.findLast(r => starts.has(r.from))?.from ?? k.rounds.at(-2)?.from;
+}
+
 export function resumeTalk(ctx: PoolState, id: string) {
   const s = getSaved(ctx, id),
     l = lively(ctx, s),
@@ -174,63 +195,33 @@ export function resumeTalk(ctx: PoolState, id: string) {
     settle(ctx, s, true);
     return;
   }
-  // Codex 子任务的失败或用户停止都必须由这个显式入口恢复。沿用原 job/ses，
-  // 不重新按分工表挑人，也不把它改成 Claude。
-  const blocked = s.talk.jobs.filter((j) => !!j.blocked && !isDone(j));
-  const stopped = s.talk.jobs.filter((j) => !j.ext && isDone(j) && !!j.cut && !!j.ses);
-  if (blocked.length) {
+  const round = b.interrupted === undefined ? legacyStart(s.talk) : undefined;
+  const ids = new Set(b.interrupted ?? [...b.inbox, ...(b.quiet ?? [])]);
+  const stopped = s.talk.jobs.filter(j => !j.ext && isDone(j) && !!j.ses && ids.has(j.id) &&
+    (b.interrupted ? j.cut && j.cut !== "lead" : round !== undefined && j.from >= round && (j.cut === "you" || j.cut === "quit")));
+  const blocked = s.talk.jobs.filter(j => j.blocked && !j.cut && !isDone(j));
+  if (blocked.length || stopped.length) {
     resumed(ctx, s);
-    begin(ctx, s);
-    for (const job of blocked) {
-      // 同一件活可能还在等选择，沿用原来的等待者，避免残留卡片和重复启动。
-      const ask = ctx.asks.find(a => a.job === job.id && a.kind === "choice");
-      const resume = ask?.options?.[0]?.title;
-      if (ask && resume && ctx.waits.has(ask.id)) {
-        close(ctx, ask.id, { id: ask.id, do: "choose", picks: [resume] });
-        continue;
-      }
-      const plan = ctx.plans.get(job.id) ?? originalPlan(ctx, s, job);
+    begin(ctx, s, Date.now(), stopped);
+    // 总控先收到停止记录，子任务再原地续做。名单跨回合保留，供再次闪退时辨认。
+    if (stopped.length) settle(ctx, s, true);
+    for (const job of stopped) {
+      const plan = originalPlan(ctx, s, job);
       if (!plan) continue;
-      delete job.blocked;
+      delete job.cut;
+      delete job.to;
+      delete job.result;
       delete job.hold;
       job.state = "work";
-      plan.fixed = true;
       plan.resume = "continue";
-      plan.started = true;
       ctx.plans.set(job.id, plan);
-      keep(ctx, plan);
-      launchPlan(ctx, plan);
+      l.priorJobs?.add(job.id);
+      if (!keep(ctx, plan)) return holdForDisk(ctx, s);
     }
+    const ask = ctx.asks.find(a => a.talk === id && a.batch === "failure");
+    if (ask) close(ctx, ask.id, { id: ask.id, do: "choose", picks: [ask.options![0]!.title] });
+    pump(ctx);
     refresh(ctx, s);
-    return;
-  }
-  if (stopped.length) {
-    // 先让总控在原会话里看到停止记录，再重开原 job。这样旧会话得到明确的
-    // 「从已完成处继续」提示，停止的任务也不会被误当成新一轮派单。
-    resumed(ctx, s);
-    begin(ctx, s);
-    settle(ctx, s, true);
-    queueMicrotask(() => {
-      if (ctx.closing || l.halt || !ctx.store.talks.has(id)) return;
-      for (const job of stopped) {
-        const plan = ctx.plans.get(job.id) ?? originalPlan(ctx, s, job);
-        if (!plan) continue;
-        delete job.cut;
-        delete job.to;
-        delete job.result;
-        delete job.hold;
-        b.inbox = b.inbox.filter((x) => x !== job.id);
-        if (b.quiet) b.quiet = b.quiet.filter((x) => x !== job.id);
-        job.state = "work";
-        plan.fixed = true;
-        plan.resume = "continue";
-        plan.started = true;
-        ctx.plans.set(job.id, plan);
-        keep(ctx, plan);
-        launchPlan(ctx, plan);
-      }
-      refresh(ctx, s);
-    });
     return;
   }
   // 没断过、也没有攒着的东西：没什么可接的，不白叫它一次

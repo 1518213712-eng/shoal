@@ -91,7 +91,6 @@ import SwiftUI
       if case .failure(let error) = result { self.report(error) }
     }
   }
-  var moreFiles = false
   func withdraw(_ item: DeskItem) {
     guard talk?.state != .unknown, let id = talk?.id, item.wait == true, withdrawing.insert(item.id).inserted else { return }
     func restore(_ original: Methods.Draft) {
@@ -121,10 +120,11 @@ import SwiftUI
   var grains = [CGPoint]()
   var start = Date()
   var failure = ""
-  var extra = [Work]()
-  var extraFor: String?
-  var changes = [Methods.Changes.Entry]()
-  var changesFor: String?
+  var changeList: Methods.Changes? {
+    guard demo == nil, let talk else { return nil }
+    return m.client.desk.cachedChanges(talk.id)
+  }
+  var changes: [Methods.Changes.Entry] { changeList?.files ?? [] }
   var recent: Recent { demo ?? m.client.desk.recent }
   var desk: Desktop? { recent.desk }
   var talk: DeskTalk? { fresh ? nil : desk?.talks.first { $0.id == recent.thread } }
@@ -148,13 +148,8 @@ import SwiftUI
   var mode: Permission { permission ?? talk?.perm ?? .ask }
   var divided: Bool { split ?? (talk?.mode == .split) }
   var jobs: [Work] {
-    let live = talk?.jobs ?? []
-    guard extraFor == talk?.id, !extra.isEmpty else { return live }
-    return live.map { j in
-      var job = j
-      if job.trail == nil { job.trail = extra.first { $0.id == j.id }?.trail }
-      return job
-    } + extra.filter { j in !live.contains { $0.id == j.id } }
+    guard let talk else { return [] }
+    return demo == nil ? m.client.desk.cachedJobs(talk) : talk.jobs
   }
   init(_ m: AppModel) {
     self.m = m
@@ -198,15 +193,11 @@ import SwiftUI
     boss = nil
     split = nil
     fast = nil
-    extra = []
     paths = []
   }
   func select(_ id: String?, result: SearchResults.Hit? = nil) {
     hit = result
     highlight = nil
-    changes = []
-    changesFor = nil
-    moreFiles = false
     attachments[talk?.id ?? ""] = paths
     drafts[talk?.id ?? ""] = draft
     draft = drafts[id ?? ""] ?? ""
@@ -389,25 +380,13 @@ struct Chat: View {
         try? await Task.sleep(for: .milliseconds(460))
         if !Task.isCancelled { keyboard = 0 }
       }
-      .task(id: p.talk?.id) {
-        guard let id = p.talk?.id, m.demo == nil else { return }
-        let link = m.client.desk
-        for await _ in link.updates() {
-          guard !Task.isCancelled, p.talk?.id == id else { return }
-          if let jobs = try? await link.allJobs(id), !Task.isCancelled, p.talk?.id == id {
-            p.extraFor = id
-            p.extra = jobs
-            if let job = p.job, let live = jobs.first(where: { $0.id == job.id }) { p.job = live }
-          }
-          if m.snap.can.contains(.files), let r = try? await link.call(Methods.changes, .init(talk: id)),
-             !Task.isCancelled, p.talk?.id == id {
-            p.changesFor = id
-            p.changes = r.files
-            p.moreFiles = r.more == true
-          }
-          try? await Task.sleep(for: .milliseconds(500))
-        }
+      .onChange(of: p.talk?.id, initial: true) { _, _ in
+        if m.demo == nil { m.client.desk.watchDetails(p.talk, active: m.active) }
       }
+      .onChange(of: m.active) { _, active in
+        if m.demo == nil { m.client.desk.watchDetails(p.talk, active: active) }
+      }
+      .onDisappear { m.client.desk.watchDetails(nil, active: m.active) }
       .task(id: p.highlight) {
         guard p.highlight != nil else { return }
         try? await Task.sleep(for: .seconds(2))
@@ -523,7 +502,7 @@ struct Chat: View {
               if !p.jobs.isEmpty && !p.recent.items.contains(where: { $0.t == .team }) {
                 Batch(p: p, jobs: p.jobs)
               }
-              if p.changesFor == p.talk?.id && !p.changes.isEmpty {
+              if !p.changes.isEmpty {
                 DisclosureGroup(T("改过的文件") + " · " + String(p.changes.count)) {
                   ForEach(p.changes, id: \.path) { f in
                     Button {
@@ -539,7 +518,7 @@ struct Chat: View {
                   }
                 }
               }
-              if p.changesFor == p.talk?.id && p.moreFiles { Text(T("仅显示最近改过的 500 个文件")).font(.footnote) }
+              if p.changeList?.more == true { Text(T("仅显示最近改过的 500 个文件")).font(.footnote) }
               if let talk = p.talk, talk.state == .work {
                 Waiting(talk: talk, jobs: p.jobs)
               }
@@ -674,7 +653,7 @@ struct Message: View, Equatable {
       case .say:
         if requirement { Text(T("任务要求")).font(.headline) }
         Reply(text: item.text ?? "", live: item.live == true,
-              files: p.demo != nil && p.changesFor == talk?.id ? p.changes.map(\.path) : [],
+              files: p.demo != nil && p.talk?.id == talk?.id ? p.changes.map(\.path) : [],
               lookup: lookup,
               project: talk?.project) { p.openFile($0) }
         let author = item.by ?? job?.name ?? talk?.boss ?? ""

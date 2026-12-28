@@ -70,6 +70,7 @@ export const delivery = ({ model, effort, perm, fast, ultracode }: Delivery): De
 export const sameDelivery = (a: Delivery, b: Delivery) =>
   a.model === b.model && a.effort === b.effort && a.perm === b.perm && !!a.fast === !!b.fast && !!a.ultracode === !!b.ultracode;
 export interface Live {
+  stable?: NodeJS.Timeout;
   retries: Map<string, number>;
   waits: Map<string, { cancel(): void; retry(): void }>;
   active?: Delivery;
@@ -94,6 +95,7 @@ export interface RoutingNote {
 }
 export interface Plan {
   sleeping?: boolean;
+  quotaAsk?: { running: boolean; answer(choice: QuotaChoice): void };
   quotaReady?: boolean;
   perm?: Mode;
   resume?: string;
@@ -112,8 +114,8 @@ export interface Plan {
   /** 停着等额度时，从外面叫它换人。 */ move?: () => void;
   /** 用户明确继续或应用恢复时，固定原成员和会话。 */ fixed?: boolean;
 }
-export type QuotaChoice = { do: "wait" | "move" | "stop"; said?: string };
-export type FailureChoice = "resume" | "move" | "stop";
+export type QuotaChoice = { do: "wait" | "move" | "stop"; target?: string; said?: string };
+
 export const isDone = (j: Job) => j.state === "done";
 export function skillUpdate(old: Native["told"], next: ReturnType<typeof skillList>) {
   if ((old?.skills ?? "") !== next.text) return next.text || "<skills>None enabled.</skills>";
@@ -150,6 +152,7 @@ export class PoolState {
   readonly voices = new Map<string, Clip[]>();
   readonly quotaChecks = new Map<string, Promise<void>>();
   readonly autoLeads = new Set<Saved>();
+  pumping = false;
   readonly plans = new Map<string, Plan>();
   readonly o: Required<Omit<PoolOpts, "reload">> & Pick<PoolOpts, "reload">;
   readonly skills: Skills;

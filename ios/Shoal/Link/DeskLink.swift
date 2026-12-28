@@ -127,7 +127,7 @@ struct RecentCache {
     private var timer: Ticket?
     private var pending: [Int:Pending] = [:]
     private var serial = 0
-    var owner = UUID() { didSet { abandoned.removeAll() } }
+    var owner = UUID() { didSet { abandoned.removeAll(); resetDetails() } }
     private var abandoned = Set<String>()
     func discardUpload(_ id: String) {
         abandoned.insert(id)
@@ -148,16 +148,123 @@ struct RecentCache {
 
     // 子任务和主对话共用推送格式，只有主对话进离线缓存。
     private var jobID = 0
-    @ObservationIgnored private var refresh: AsyncStream<Void>.Continuation?
-    private(set) var revision = 0 { didSet { refresh?.yield(()) } }
-    // 一条线只开一个详情刷新循环。请求在路上时来了多次推送，只需再取一次。
-    func updates() -> AsyncStream<Void> {
-        refresh?.finish()
-        let stream = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        refresh = stream.continuation
-        stream.continuation.yield(())
-        return stream.stream
+    private(set) var revision = 0
+    private var details = [String: Details]()
+    private var watching: String?
+    private var foreground = true
+
+    @MainActor @Observable fileprivate final class Details {
+        var rows = [DeskTalk.Work]()
+        var files: Methods.Changes?
+        var latest: DeskTalk?
+        var pending = [String: DeskTalk.Work]()
+        var jobsTask: Task<[DeskTalk.Work], Error>?
+        var filesTask: Task<Methods.Changes, Error>?
+        var wake: Ticket?
+        var jobsDue = 0.0
+        var filesDue = 0.0
+        var reload = true
+        var changed = false
+
+        func cancel() {
+            wake?.cancel()
+            jobsTask?.cancel()
+            filesTask?.cancel()
+            jobsTask = nil
+            filesTask = nil
+            reload = true
+        }
+
+        func merge(_ talk: DeskTalk) {
+            if latest != talk {
+                if latest?.jobs != talk.jobs || latest?.count != talk.count || latest?.more != talk.more ||
+                    latest?.state != talk.state || latest?.now != talk.now || latest?.since != talk.since ||
+                    latest?.end != talk.end { changed = true }
+                latest = talk
+                if jobsTask != nil {
+                    for job in talk.jobs { pending[job.id] = job }
+                }
+                let ids = Set(talk.jobs.map(\.id))
+                let old = rows
+                rows = talk.jobs.map { job in
+                    var value = job
+                    if value.trail == nil { value.trail = old.first { $0.id == job.id }?.trail }
+                    return value
+                }
+                if (talk.more ?? 0) > 0 { rows += old.filter { !ids.contains($0.id) } }
+            }
+        }
+
+        var incomplete: Bool {
+            guard let talk = latest else { return false }
+            if rows.count != talk.jobs.count + (talk.more ?? 0) { return true }
+            guard let expected = talk.count else {
+                return rows.contains { job in job.running && !talk.jobs.contains { $0.id == job.id } }
+            }
+            var count = DeskTalk.Count()
+            for job in rows {
+                if job.state == .cut || job.why != nil { count.lost += 1 }
+                else if job.state == .done { count.back += 1 }
+                else if job.state == .ask { count.ask += 1 }
+                else if job.running { count.work += 1 }
+                else if job.state == .work { count.held += 1 }
+            }
+            return count != expected
+        }
     }
+
+    private func resetDetails() {
+        for entry in details.values { entry.cancel() }
+        details.removeAll()
+        watching = nil
+    }
+
+    private func entry(_ id: String) -> Details {
+        if let existing = details[id] { return existing }
+        let value = Details()
+        details[id] = value
+        return value
+    }
+
+    func cachedJobs(_ talk: DeskTalk) -> [DeskTalk.Work] { details[talk.id]?.rows ?? talk.jobs }
+    func cachedChanges(_ id: String) -> Methods.Changes? { details[id]?.files }
+
+    func watchDetails(_ talk: DeskTalk?, active: Bool) {
+        if !active && foreground { for value in details.values { value.cancel() } }
+        foreground = active
+        let next = active ? talk?.id : nil
+        if watching != next {
+            if let watching { details[watching]?.wake?.cancel() }
+            watching = next
+            if let next { entry(next).reload = true }
+        }
+        guard active, let talk else { return }
+        let value = entry(talk.id)
+        value.merge(talk)
+        if value.reload { value.changed = true }
+        schedule(talk.id)
+    }
+
+    private func schedule(_ id: String) {
+        guard foreground, watching == id, can.contains(.desk), let value = details[id],
+              let talk = value.latest else { return }
+        value.wake?.cancel()
+        var due = Double.infinity
+        if value.jobsTask == nil && (value.reload || value.incomplete) {
+            if clock.now >= value.jobsDue { _ = loadJobs(id, value) }
+            else { due = value.jobsDue }
+        }
+        if can.contains(.files), value.filesTask == nil, value.changed,
+           !talk.jobs.isEmpty || talk.busy || talk.from != nil || talk.end != nil || talk.now != nil ||
+           (recent.thread == id && recent.items.contains { [.say, .steps, .end, .cut].contains($0.t) }) {
+            if clock.now >= value.filesDue { _ = loadFiles(id, value) }
+            else { due = min(due, value.filesDue) }
+        }
+        if due.isFinite {
+            value.wake = clock.after(due - clock.now) { [weak self] in self?.schedule(id) }
+        }
+    }
+
     func watchJob(_ id: String?, older: Bool = false) {
         guard let id else {
             guard jobPage != nil else { return }
@@ -198,6 +305,7 @@ struct RecentCache {
     func rekey(_ origin: String, _ secret: [UInt8]) { self.origin = origin; key = secret; dirty(false) }
     func clear() {
         disconnect()
+        resetDetails()
         flush()
         recent = Recent(); key = []; origin = ""; away = nil; wanted = nil
     }
@@ -226,6 +334,7 @@ struct RecentCache {
     }
     func disconnect() {
         generation += 1
+        for value in details.values { value.cancel() }
         jobPage = nil; opened = false
         let old = pending
         pending = [:]; serial = 0; can = []
@@ -265,6 +374,9 @@ struct RecentCache {
             guard let self, id == openID else { return }
             do {
                 recent.desk = try result.get(); lastError = nil; opened = true; dirty()
+                if let watching, let talk = recent.desk?.talks.first(where: { $0.id == watching }) {
+                    watchDetails(talk, active: foreground)
+                }
                 // 已经翻开的那段接着用，人停在哪儿就还在哪儿
                 if let thread = wanted ?? recent.thread { page(thread, restoring: true) }
                 else if let first = recent.desk?.talks.first(where: { $0.gone == nil })?.id { page(first) }
@@ -304,7 +416,10 @@ struct RecentCache {
                 }
                 // 回执可能是推送之前的快照。按原顺序重放，增量由 from 去重。
                 for push in pagePushes { recent.apply(push) }
-                if !older { revision += 1 }
+                if !older {
+                    revision += 1
+                    schedule(thread)
+                }
                 lastError = nil; dirty(false)
             } catch {
                 lastError = error
@@ -322,6 +437,16 @@ struct RecentCache {
         // 「画面变了」可能早于 ok
         if let p = try? JSONDecoder().decode(Pushed<SidePush>.self,from:data).p { return side(p) }
         guard !can.isEmpty, let p = try? JSONDecoder().decode(Pushed<DeskPush>.self,from:data).p else { return }
+        if p.t == .talk, let talk = p.talk, let value = details[talk.id] {
+            value.merge(talk)
+            schedule(talk.id)
+        } else if p.t == .talkGone, let id = p.id {
+            details.removeValue(forKey: id)?.cancel()
+        } else if let thread = p.thread, thread == recent.thread || thread == jobPage?.thread,
+                  [.item,.step,.reset].contains(p.t), let id = watching, id == recent.thread {
+            details[id]?.changed = true
+            schedule(id)
+        }
         if (p.t == .talk && p.talk?.id == recent.thread) ||
             (p.thread != nil && (p.thread == recent.thread || p.thread == jobPage?.thread) &&
              [.item,.itemGone,.step,.reset].contains(p.t)) { revision += 1 }
@@ -375,7 +500,72 @@ struct RecentCache {
         return available
     }
 
-    func allJobs(_ talk: String) async throws -> [DeskTalk.Work] {
+    func changes(_ id: String) async throws -> Methods.Changes {
+        guard foreground else { throw DeskError.disconnected }
+        let value = entry(id)
+        if let task = value.filesTask { return try await task.value }
+        if clock.now < value.filesDue {
+            guard let files = value.files else { throw DeskError.busy }
+            return files
+        }
+        return try await loadFiles(id, value).value
+    }
+
+    private func loadFiles(_ id: String, _ value: Details) -> Task<Methods.Changes, Error> {
+        value.filesDue = clock.now + 10_000
+        value.changed = false
+        let task = Task {
+            defer {
+                if !Task.isCancelled { value.filesTask = nil; schedule(id) }
+            }
+            let result = try await call(Methods.changes, .init(talk: id))
+            try Task.checkCancellation()
+            value.files = result
+            return result
+        }
+        value.filesTask = task
+        return task
+    }
+
+    func allJobs(_ talk: String, force: Bool = false) async throws -> [DeskTalk.Work] {
+        guard foreground else { throw DeskError.disconnected }
+        let value = entry(talk)
+        if let task = value.jobsTask { return try await task.value }
+        if !force && (clock.now < value.jobsDue || (!value.reload && !value.incomplete)) { return value.rows }
+        return try await loadJobs(talk, value).value
+    }
+
+    private func loadJobs(_ id: String, _ value: Details) -> Task<[DeskTalk.Work], Error> {
+        value.jobsDue = clock.now + 10_000
+        value.reload = false
+        value.pending.removeAll()
+        let task = Task {
+            defer {
+                if !Task.isCancelled { value.jobsTask = nil; schedule(id) }
+            }
+            do {
+                var rows = try await pages(id)
+                try Task.checkCancellation()
+                // 分页期间推送过的活可能已经挤出前四，逐份保留最后一次状态。
+                for i in rows.indices {
+                    if var job = value.pending.removeValue(forKey: rows[i].id) {
+                        job.trail = job.trail ?? rows[i].trail
+                        rows[i] = job
+                    }
+                }
+                value.rows = Array(value.pending.values) + rows
+                value.pending.removeAll()
+                return value.rows
+            } catch {
+                if !Task.isCancelled { value.reload = true }
+                throw error
+            }
+        }
+        value.jobsTask = task
+        return task
+    }
+
+    private func pages(_ talk: String) async throws -> [DeskTalk.Work] {
         var rows = [DeskTalk.Work](), ids = Set<String>(), cursor: String?
         let session = generation
         while session == generation {

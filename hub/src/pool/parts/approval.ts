@@ -1,3 +1,4 @@
+import { askJobs, singleJob } from "../../../../product/asks";
 import path from "node:path";
 import { type Ask, type Job, type Mode, type Reply } from "../../../../product/contract";
 import { t } from "../../../../product/i18n";
@@ -105,10 +106,12 @@ export function answerAsk(ctx: PoolState, r: Reply) {
     text = [...(r.picks ?? []).filter((x) => a.options?.some((y) => y.title === x)), r.text?.trim()].filter(Boolean).join("；");
   if (a.kind === "choice" ? r.do !== "choose" && r.do !== "no" : r.do === "choose") return bad(t("不支持此回复方式"));
   if (r.do === "choose" && !text) return bad(t("请选择至少一项"));
+  const job = singleJob(a);
+  const who = askJobs(a).length > 1 ? s.talk.boss : a.who;
   recordMark(s, {
     at: Date.now(),
     kind: "ask",
-    who: a.who,
+    who,
     text: a.title,
     reply:
       a.kind === "choice"
@@ -118,7 +121,7 @@ export function answerAsk(ctx: PoolState, r: Reply) {
           : r.do === "always"
             ? t("本项目始终允许")
             : t("允许一次"),
-    ...(a.job ? { job: a.job } : {}),
+    ...(job ? { job } : {}),
   });
   const area = (x: Ask) =>
       projectArea(
@@ -133,11 +136,11 @@ export function answerAsk(ctx: PoolState, r: Reply) {
     ctx.o.push({ t: "set", trusts: ctx.store.base.trusts });
   }
   if (a.kind === "choice")
-    ctx.store.item(a.job ? s.talk.jobs.find((j) => j.id === a.job)!.ses : a.talk, {
+    ctx.store.item(job ? s.talk.jobs.find((j) => j.id === job)!.ses : a.talk, {
       id: newId("i"),
       at: Date.now(),
       t: "picked",
-      who: a.who,
+      who,
       ask: a.title,
       text: text || t("未选择，由其自行决定"),
     });

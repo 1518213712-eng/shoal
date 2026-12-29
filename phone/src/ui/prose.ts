@@ -43,7 +43,8 @@ function parse(text: string): Block[] {
   // Safari 16.4 以前不认 prose() 里往回看的正则，那里原样放字，不让整页打不开
   try { return prose(text); } catch { return [{ t: "p", x: [{ s: text }] }]; }
 }
-const copy = (text: string) => run(async () => { close(); await navigator.clipboard.writeText(text); toast(t("已复制")); });
+const put = async (text: string) => { await navigator.clipboard.writeText(text); toast(t("已复制")); };
+const copy = (text: string) => run(async () => { close(); await put(text); });
 
 function piece(x: Span): Node {
   let node: Node = document.createTextNode(x.s);
@@ -118,7 +119,11 @@ function build(b: Piece): HTMLElement {
     case "hr": return el("hr");
     case "table": return table(b);
     case "code": {
-      const body = el("code", "", b.s), top = el("div", "code-top", button(t("复制"), () => copy(body.textContent ?? ""), "tool", icon("copy")));
+      const body = el("code", "", b.s), copier: HTMLButtonElement = button(t("复制"), () => run(async () => {
+        await put(body.textContent ?? "");
+        copier.replaceChildren(icon("check"));
+        setTimeout(() => copier.replaceChildren(icon("copy")), 1200);
+      }), "tool", icon("copy")), top = el("div", "code-top", copier);
       if (b.lang) top.dataset.lang = b.lang;
       return el("div", "code", top, el("pre", "", body));
     }

@@ -6,6 +6,7 @@ import CoreGraphics
 typealias Message = [String: Any]
 pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
 let dry = CommandLine.arguments.contains("--dry-run")
+let keyGuard = KeyGuard()
 var display: CGDirectDisplayID = dry ? 1 : CGMainDisplayID()
 var simulated = CGRect(x:0,y:0,width:1280,height:800)
 var simulatedHz = 60.0
@@ -131,6 +132,7 @@ func mouse(_ button: CGMouseButton, _ down: Bool, _ count: Int = 1, _ mods: CGEv
 func releaseAll() {
     cancelWheel()
     releaseKeys()
+    keyGuard.stop()
     for button in held { mouse(button, false) }
 }
 
@@ -143,6 +145,7 @@ func handle(_ msg: Message) {
     guard let k = msg["k"] as? String else { return }
     switch k {
     case "raw": rawKey(msg)
+    case "guardScene" where dry: keyGuard.simulate(msg)
     case "advance" where dry: checkIdle(advance: msg["seconds"] as? Double ?? 0)
     case "status", "ask":
         if dry { return emit(["k":"status","input":true,"screen":true,"keys":true]) }
@@ -234,13 +237,16 @@ func handle(_ msg: Message) {
                   abs(x) <= 1, abs(y) <= 1 else { return }
             scroll(msg,x,y)
         case "text":
-            if let s = msg["s"] as? String, s.utf16.count <= 2000 { typeText(s) }
+            guard let s = msg["s"] as? String, !s.isEmpty, s.utf16.count <= 2000 else { return }
+            keyGuard.beforeKey()
+            typeText(s)
         case "key":
-            guard let key = msg["key"] as? String else { return }
+            guard let key = msg["key"] as? String, codes[key] != nil || key.unicodeScalars.count == 1 else { return }
+            keyGuard.beforeKey()
             if let code = codes[key] { stroke(code, flags) }
-            else if key.unicodeScalars.count == 1, let index = Array(shifted).firstIndex(of: Character(key)) {
+            else if let index = Array(shifted).firstIndex(of: Character(key)) {
                 stroke(physical[index], flags.union(.maskShift))
-            } else if key.unicodeScalars.count == 1 { stroke(0, flags, Array(key.utf16)) }
+            } else { stroke(0, flags, Array(key.utf16)) }
         default: break
         }
     }

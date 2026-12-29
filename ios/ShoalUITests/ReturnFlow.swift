@@ -153,6 +153,58 @@ final class ReturnFlow: PhoneCase {
         ctl("forget"); see(item("code"), 14); see(app.staticTexts["电脑不认这台设备了，重新配对一次就好"])
     }
 
+    // MARK: 项目总览和分工
+
+    private func project(_ name: String) {
+        tap("sidebar")
+        let row = app.buttons.matching(NSPredicate(format: "identifier == 'project' AND label CONTAINS %@", name)).firstMatch
+        see(row); row.tap()
+    }
+    func testOverviewStaysPut() {
+        pair(); project("天气小站")
+        see(item("overview")); XCTAssertEqual(item("overview").label, "天气小站")
+        let field = item("draft"); field.tap(); field.typeText("half a sentence")
+        away(3); see(item("overview")); XCTAssertEqual(field.value as? String, "half a sentence")
+        // 从系统里划掉再打开，还是这一页。
+        XCUIDevice.shared.press(.home); sleep(2); app.terminate()
+        app.launchArguments = Self.words + ["-clip", "NO"]; app.launch()
+        see(item("overview"), 8); XCTAssertEqual(item("draft").value as? String, "half a sentence")
+        keepShot("总览")
+        // 对话里的字各归各的，顶上的项目名点一下就回来。
+        app.buttons.matching(NSPredicate(format: "identifier == 'overviewTalk' AND label CONTAINS '首页改成'")).firstMatch.tap()
+        see(item("crumb")); XCTAssertNotEqual(item("draft").value as? String, "half a sentence")
+        tap("crumb"); see(item("overview")); XCTAssertEqual(item("draft").value as? String, "half a sentence")
+        project("读书笔记"); see(item("empty")); XCTAssertNotEqual(item("draft").value as? String, "half a sentence")
+    }
+    func testLanesReachTheMac() {
+        pair(); project("天气小站")
+        app.buttons.matching(NSPredicate(format: "identifier == 'overviewTalk' AND label CONTAINS '雨天的图标'")).firstMatch.tap()
+        see(item("crumb")); tap("draft"); tap("lanes")
+        tap("slot.small.0"); tap("推理强度"); tap("中"); tap("lanesApply")
+        // 电脑收下才关面板，按钮上写着调过了。
+        XCTAssertTrue(item("lanesApply").waitForNonExistence(timeout: 8))
+        XCTAssertEqual((ctl("log")["calls"] as? [String])?.filter { $0 == "talk.plan" }.count, 1)
+        let button = app.buttons.matching(NSPredicate(format: "identifier == 'lanes' AND label CONTAINS '已调整'")).firstMatch
+        see(button); button.tap()
+        tap("lanesReset"); tap("lanesApply"); XCTAssertTrue(item("lanesApply").waitForNonExistence(timeout: 8))
+        XCTAssertTrue(button.waitForNonExistence(timeout: 8)); see(item("lanes"))
+    }
+    /** 电脑还是 0.3.4：分工那一格说清楚要更新电脑，发话照常，它不认识的一样都不发。 */
+    func testOldMacSaysUpdate() {
+        ctl("old", ["on": "1"]); addTeardownBlock { self.ctl("old") }
+        pair(); project("天气小站")
+        app.buttons.matching(NSPredicate(format: "identifier == 'overviewTalk' AND label CONTAINS '雨天的图标'")).firstMatch.tap()
+        see(item("crumb")); tap("draft"); tap("lanes")
+        let note = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '换分工和单独要先更新电脑上的群游'")).firstMatch
+        see(note); sleep(1); keepShot("老电脑-分工"); XCTAssertFalse(item("lanesMode").exists)
+        app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.2)).tap(); XCTAssertTrue(note.waitForNonExistence(timeout: 5))
+        tap("draft"); item("draft").typeText("still works"); tap("submit")
+        until("发到了") { ($0["sends"] as? [[String: Any]])?.last?["text"] as? String == "still works" }
+        XCTAssertTrue(item("sending").waitForNonExistence(timeout: 8)); XCTAssertFalse(item("resend").exists)
+        see(app.staticTexts["still works"]); keepShot("老电脑-发出")
+        XCTAssertEqual(ctl("log")["wrong"] as? [String], [])
+    }
+
     // MARK: 点亮、解锁
 
     func testLightAndUnlock() {

@@ -186,4 +186,73 @@ import XCTest
         XCTAssertNil(p.hit); XCTAssertEqual(p.failure, "没翻到那一条，可能太靠前了")
         XCTAssertEqual(Recent(items: [DeskItem(id: "a", at: 1, t: .say)]).find("x"), .absent)
     }
+
+    // MARK: 一直在动的小记号
+
+    private func onScreen(_ v: Beating) throws -> UIWindow {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let w = UIWindow(windowScene: scene)
+        w.rootViewController = UIViewController()
+        v.frame = CGRect(x: 40, y: 200, width: 22, height: 22)
+        w.rootViewController!.view.addSubview(v)
+        w.isHidden = false
+        w.layoutIfNeeded()
+        return w
+    }
+    func testBreathMatchesDesktopAndNeverJumps() async throws {
+        let v = BreathView(), l = v.picture.layer
+        v.show("face-claude", white: false)
+        v.set(true)
+        XCTAssertFalse(v.moving, "不在屏幕上不动")
+        let w = try onScreen(v)
+        XCTAssertTrue(v.moving)
+        let a = try XCTUnwrap(l.animation(forKey: "opacity") as? CAKeyframeAnimation), b = try XCTUnwrap(l.animation(forKey: "transform.scale") as? CAKeyframeAnimation)
+        XCTAssertEqual(a.values as? [Double], [1, 0.55, 1])
+        XCTAssertEqual(b.values as? [Double], [1, 0.92, 1])
+        XCTAssertEqual(a.duration, 1.6)
+        XCTAssertEqual(a.repeatCount, .infinity)
+        XCTAssertFalse(a.isRemovedOnCompletion, "切到后台再回来还在动")
+        try await Task.sleep(for: .milliseconds(700))
+        let dim = try XCTUnwrap(l.presentation()).opacity
+        XCTAssertLessThan(dim, 0.8)
+        v.set(false)
+        XCTAssertNil(l.animation(forKey: "opacity"))
+        let back = try XCTUnwrap(l.animation(forKey: "opacity.rest") as? CABasicAnimation)
+        XCTAssertEqual(try XCTUnwrap(back.fromValue as? Double), Double(dim), accuracy: 0.08, "停在哪儿就从哪儿回来")
+        // 还没回到原样又忙起来：等它走完再起步
+        v.set(true)
+        let again = try XCTUnwrap(l.animation(forKey: "opacity"))
+        XCTAssertGreaterThan(again.beginTime, l.convertTime(CACurrentMediaTime(), from: nil))
+        v.removeFromSuperview()
+        XCTAssertFalse(v.moving)
+        XCTAssertNil(l.animation(forKey: "opacity"))
+        w.isHidden = true
+    }
+    func testMarksKeepDesktopRhythm() throws {
+        XCTAssertFalse(Beating.allowed(true, saving: true), "低电量模式不动")
+        XCTAssertTrue(Beating.allowed(true, saving: false))
+        XCTAssertEqual([nil, 0, 1, 2, 3].map { BreathView.delay($0) }, [0, 0.8, 1.15, 1.5, 0.25])
+        for (kind, every, count) in [(Mote.Kind.work, 1.4, 3), (.spin, 1.2, 2), (.march, 1.2, 6), (.think, 1.2, 3), (.cell, 1.2, 1), (.caret, 1, 1)] {
+            let v = StencilView(kind), w = try onScreen(v)
+            func all() -> [CAKeyframeAnimation] {
+                func walk(_ l: CALayer) -> [CAKeyframeAnimation] { (l.animationKeys() ?? []).compactMap { l.animation(forKey: $0) as? CAKeyframeAnimation } + (l.sublayers ?? []).flatMap(walk) }
+                return walk(v.layer)
+            }
+            XCTAssertEqual(v.parts.count, count)
+            XCTAssertTrue(all().isEmpty, "没在做的不动")
+            v.set(true)
+            XCTAssertFalse(all().isEmpty)
+            XCTAssertTrue(all().allSatisfy { $0.duration == every && $0.keyTimes?.last == 1 && $0.values?.count == ($0.calculationMode == .discrete ? $0.keyTimes!.count - 1 : $0.keyTimes!.count) }, "\(kind)")
+            v.set(false)
+            XCTAssertTrue(all().isEmpty)
+            w.isHidden = true
+        }
+    }
+    func testHomeSharkFilmLoops() throws {
+        XCTAssertEqual(SwimView.count, 152)
+        XCTAssertEqual(SwimView.beats, 8)
+        let first = try XCTUnwrap(SwimView.frame(0, 78, 50, 0x4186f5)), end = try XCTUnwrap(SwimView.frame(SwimView.count, 78, 50, 0x4186f5)), half = try XCTUnwrap(SwimView.frame(SwimView.count / 2, 78, 50, 0x4186f5))
+        XCTAssertEqual(first.dataProvider?.data, end.dataProvider?.data, "游完一圈接回头一张")
+        XCTAssertNotEqual(first.dataProvider?.data, half.dataProvider?.data)
+    }
 }

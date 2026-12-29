@@ -71,22 +71,21 @@ function workerEntry(ctx: PoolState, m: Member, model: string) {
 }
 
 export function supportsWorkerEffort(ctx: PoolState, m: Member, model: string, effort: Effort) {
-  const { base, entry } = workerEntry(ctx, m, model),
-    declared = entry?.efforts;
-  if (codexOnly(effort)) return base.kind === "sub" && base.harness === "codex" && !!declared?.includes(effort);
-  // Claude 订阅有时没有回传能力清单，公开的普通档仍可直接传给它。
-  return !declared?.length || declared.includes(effort) || (base.kind === "sub" && base.harness === "claude");
+  const { base, entry } = workerEntry(ctx, m, model);
+  if (codexOnly(effort))
+    return base.kind === "sub" && base.harness === "codex" && base.models.some(x => x.id === model && x.efforts?.includes(effort));
+  const declared = entry?.efforts;
+  return EFFORTS.includes(effort) && (!declared?.length || declared.includes(effort));
 }
 
 /** 子任务可继承总控，也可在分工表或任务设置中固定自己的档位。 */
 export function workerEffort(ctx: PoolState, m: Member, model: string, fixed: Effort | undefined, inherited: Effort): Effort {
-  if (m.agent?.effort) return m.agent.effort;
-  if (fixed !== undefined) {
-    if (!supportsWorkerEffort(ctx, m, model, fixed)) bad(t("当前模型不支持 {e}，请重新选择推理强度", { e: fixed }));
-    return fixed;
-  }
-  if (codexOnly(inherited)) return supportsWorkerEffort(ctx, m, model, inherited) ? inherited : "medium";
-  return inherited;
+  if (codexOnly(fixed) && supportsWorkerEffort(ctx, m, model, fixed)) return fixed;
+  if (m.agent?.effort && EFFORTS.includes(m.agent.effort)) return m.agent.effort;
+  const want = fixed ?? inherited;
+  if (!codexOnly(want) && supportsWorkerEffort(ctx, m, model, want)) return want;
+  const levels = workerEntry(ctx, m, model).entry?.efforts;
+  return levels?.find(e => e === "medium") ?? levels?.find(e => !codexOnly(e)) ?? "medium";
 }
 
 /** 快速档可以显式关闭。开启时必须由当前模型能力确认，避免把设置静默降级。 */
@@ -96,13 +95,15 @@ export function workerFast(ctx: PoolState, m: Member, model: string, fixed: bool
   return fixed ?? (inherited === true && !!quickTier(base, model));
 }
 
-/** 执行器参数只发送模型实际声明的普通档位。历史记录仍保留用户选择，便于续聊和界面显示。 */
+/** 执行前再次核对档位。历史记录仍保留用户选择，便于续聊和界面显示。 */
 export function engineEffortFor(ctx: PoolState, m: Member, model: string, effort: Effort): Effort | undefined {
   const base = m.agent ? getMember(ctx, m.agent.of) : m,
     entry = base?.models.find((x) => x.id === model),
     declared = entry?.efforts;
-  if (codexOnly(effort))
-    return base?.harness === "codex" && declared?.includes(effort) ? effort : declared?.find((x) => !codexOnly(x));
+  if (codexOnly(effort)) {
+    if (base?.kind === "sub" && base.harness === "codex" && declared?.includes(effort)) return effort;
+    return declared?.find(x => x === "medium") ?? declared?.find(x => !codexOnly(x));
+  }
   // Claude 的账号探测有时不给模型能力清单，但公开的推理档仍可直接传给订阅模型。
   if (base?.harness === "claude" && base.kind === "sub") return effort;
   if (!declared?.length || declared.includes(effort)) return declared?.length ? effort : undefined;

@@ -47,10 +47,11 @@ struct ShelfPage: View {
     private var shelf: Shelf { m.client.shelf }
     private var opened: TrayItem? { m.shelfItem.flatMap { id in shelf.items.first { $0.id == id } } }
     var body: some View {
-        PageBody(title:opened.map { $0.kind == .text ? T("文字") : $0.name } ?? T("中转站"),done:{
-            if m.shelfItem != nil { m.shelfItem = nil } else { m.panel = nil }
-        }) {
-            if let opened { ShelfItem(m:m,item:opened).id(opened.id) } else { list }
+        Layers(stack:[""] + (opened.map { [$0.id] } ?? []),back:{ if m.shelfItem != nil { m.shelfItem = nil } else { m.panel = nil } }) { id in
+            if id.isEmpty { PageBody(title:T("中转站"),done:{ m.panel = nil }) { list } }
+            else if let item = shelf.items.first(where:{ $0.id == id }) {
+                PageBody(title:item.kind == .text ? T("文字") : item.name,back:true,done:{ m.shelfItem = nil }) { ShelfItem(m:m,item:item) }
+            }
         }
         .photosPicker(isPresented:$photos,selection:$chosen,maxSelectionCount:20,matching:.any(of:[.images,.videos]),preferredItemEncoding:.current)
         .fileImporter(isPresented:$files,allowedContentTypes:[.item],allowsMultipleSelection:true) { result in
@@ -64,7 +65,7 @@ struct ShelfPage: View {
                 for photo in picked {
                     guard let file = try? await photo.loadTransferable(type:PhotoFile.self) else { m.say(T("无法读取文件")); continue }
                     // 挑的工夫换了电脑，就不放了
-                    if m.client.desk.owner == owner { shelf.put(file.url,temporary:true) } else { unstage(file.url) }
+                    shelf.put(file.url,temporary:true,owner:owner)
                 }
             }
         }
@@ -143,7 +144,7 @@ private struct PasteStrip: View {
             .disabled(m.demo != nil)
     }
     private func take(_ list: [NSItemProvider]) {
-        let shelf = m.client.shelf
+        let shelf = m.client.shelf, owner = m.client.desk.owner
         for one in list {
             let kind = [UTType.image,.movie,.pdf].first { one.hasItemConformingToTypeIdentifier($0.identifier) }
             if let kind {
@@ -153,12 +154,13 @@ private struct PasteStrip: View {
                         guard let to = try? staging(url.lastPathComponent), (try? FileManager.default.copyItem(at:url,to:to)) != nil else { return nil }
                         return to
                     }
-                    Task { @MainActor in if let copy { shelf.put(copy,temporary:true) } else { m.say(T("无法读取文件")) } }
+                    Task { @MainActor in if let copy { shelf.put(copy,temporary:true,owner:owner) } else { m.say(T("无法读取文件")) } }
                 }
             } else {
                 _ = one.loadObject(ofClass:String.self) { text,_ in
                     guard let text, !text.isEmpty else { return }
                     Task { @MainActor in
+                        guard m.client.desk.owner == owner else { return }
                         do { try await shelf.put(text); m.say(T("已放进中转站")) } catch { m.say(trouble(error)) }
                     }
                 }
@@ -245,17 +247,27 @@ private struct ShelfItem: View {
 
 /** 一个电脑上的文件能怎么办。先取下来，再接着做刚才点的那一样。 */
 struct FileActions: View {
-    enum Want { case look, share, files, photos }
+    enum Want: CaseIterable {
+        case look, share, files, photos
+        var label: String { switch self { case .look: "预览"; case .share: "分享"; case .files: "存到文件"; case .photos: "存到照片" } }
+        var icon: String { switch self { case .look: "grow"; case .share: "share"; case .files: "folder"; case .photos: "photo" } }
+    }
     let m: AppModel, fetch: Fetch, name: String
     var size = 0
+    /** 按钮收进了别处的菜单，这里只剩进度。菜单里点了哪样写进来。 */
+    var picked: Binding<Want?>?
     let take: () async throws -> Parcel
     @State private var want: Want?
     @State private var shown: URL?
     @State private var out: Out?
     @Environment(\.look) private var look
     private struct Out: Identifiable { let url: URL, share: Bool; var id: String { url.path + String(share) } }
-    private var type: UTType? { UTType(filenameExtension:(name as NSString).pathExtension) }
-    private var media: Bool { type?.conforms(to:.image) == true || type?.conforms(to:.movie) == true }
+    private var type: UTType? { Self.type(name) }
+    private static func type(_ name: String) -> UTType? { UTType(filenameExtension:(name as NSString).pathExtension) }
+    static func wants(_ name: String) -> [Want] {
+        let type = type(name), media = type?.conforms(to:.image) == true || type?.conforms(to:.movie) == true
+        return Want.allCases.filter { $0 != .photos || media }
+    }
     var body: some View {
         VStack(alignment:.leading,spacing:13) {
             if fetch.busy {
@@ -263,11 +275,13 @@ struct FileActions: View {
                 Text(T(fetch.stage == .paused ? "等连上接着传" : "正在取")).font(.footnote).foregroundStyle(look.soft)
             }
             if case .failed(let why) = fetch.stage { Text(why).font(.callout).foregroundStyle(look.paint("amber")) }
-            MoreButton("预览","grow") { go(.look) }.accessibilityIdentifier("look")
-            MoreButton("分享","share") { go(.share) }
-            MoreButton("存到文件","folder") { go(.files) }
-            if media { MoreButton("存到照片","photo") { go(.photos) } }
+            if picked == nil {
+                ForEach(Self.wants(name),id:\.self) { one in
+                    MoreButton(one.label,one.icon) { go(one) }.accessibilityIdentifier(one == .look ? "look" : one.label)
+                }
+            }
         }
+        .onChange(of:picked?.wrappedValue,initial:true) { _,one in if let one { picked?.wrappedValue = nil; go(one) } }
         .quickLookPreview($shown)
         .sheet(item:$out) { ExportFile(url:$0.url,share:$0.share) }
         .onChange(of:fetch.stage) { if fetch.file != nil, let want { self.want = nil; act(want) } }
@@ -305,23 +319,4 @@ private struct ExportFile: UIViewControllerRepresentable {
         return UIDocumentPickerViewController(forExporting:[url],asCopy:true)
     }
     func updateUIViewController(_ vc: UIViewController,context: Context) {}
-}
-
-extension Pocket {
-    /** 附件直接传，进度排在输入框上面，人不用离开对话。 */
-    func offer(_ url: URL, temporary: Bool = false) {
-        guard m.demo == nil else { if temporary { unstage(url) }; return }
-        let key = talk?.id ?? ""
-        m.client.shelf.put(url,temporary:temporary) { [weak self] path in
-            guard let self else { return }
-            if (talk?.id ?? "") == key { paths.append(path) } else { attachments[key,default:[]].append(path) }
-        }
-    }
-    func offer(_ photo: PhotosPickerItem) {
-        let owner = m.client.desk.owner
-        Task {
-            guard let file = try? await photo.loadTransferable(type:PhotoFile.self) else { failure = T("无法读取文件"); return }
-            if m.client.desk.owner == owner { offer(file.url,temporary:true) } else { unstage(file.url) }
-        }
-    }
 }

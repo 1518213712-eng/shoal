@@ -9,6 +9,8 @@ import UIKit
 
     var input: (InputMsg) -> Void = { _ in }
     var changed: () -> Void = {}
+    var beforeKey: () -> Void = {}
+    var hasModifiers: Bool { mods.values.contains { $0 != .off } }
     private(set) var mods: [Mod: ModState] = [:]
 
     func state(_ m: Mod) -> ModState { mods[m] ?? .off }
@@ -24,10 +26,11 @@ import UIKit
         if raw == "\n" { return key("Enter") }
         if raw == "\t" { return key("Tab") }
         // 按着修饰键打一个字母，是快捷键不是打字
-        if Mod.allCases.contains(where: { state($0) != .off }), raw.utf16.count == 1 { return key(raw == " " ? "Space" : raw.lowercased()) }
+        if hasModifiers, raw.utf16.count == 1 { return key(raw == " " ? "Space" : raw.lowercased()) }
         for part in Self.split(raw) { input(.text(part)) }
     }
     func key(_ key: String, _ extra: [Mod] = []) {
+        beforeKey()
         var all = extra
         var used = false
         for m in Mod.allCases where state(m) != .off {

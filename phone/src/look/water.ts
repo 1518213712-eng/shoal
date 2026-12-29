@@ -158,17 +158,27 @@ export function mountWater(host: HTMLElement, native = canRefract) {
     draw(s, time, native || solid.matches ? [] : s.panes, rings);
     frames++;
   }
+  /** 每块玻璃现在在哪。画的时候框还在动，就得接着画，停在最后那个真正的位置上才算完。 */
+  let spots = '';
+  function moved() {
+    const now = s.panes.map(p => { const { x, y, width, height } = rect(p); return [x, y, width, height].map(n => Math.round(n * 4)).join(); }).join('|');
+    return spots !== (spots = now);
+  }
   function cancel() { cancelAnimationFrame(raf); clearTimeout(timer); raf = timer = 0; }
   function loop() {
     raf = 0;
-    paint();
-    if (!draw || stopped || document.hidden || reduce.matches || s.powerSave)
+    if (!draw || stopped || document.hidden)
       return;
-    if (last < fast)
+    const drifting = moved();
+    paint();
+    // 减弱动态时水不动，但框挪了玻璃还是要跟到位
+    if (drifting || (last < fast || rings.length) && !still())
       raf = requestAnimationFrame(loop);
-    else if (last < awake)
+    // 有鱼在游才慢慢接着画，没活时画完就停
+    else if (s.fish.length && last < awake && !still())
       timer = window.setTimeout(() => { timer = 0; raf = requestAnimationFrame(loop); }, 56);
   }
+  const still = () => reduce.matches || s.powerSave;
   function wake(ms = 450) {
     awake = performance.now() + pool.idleMs;
     fast = performance.now() + ms;
@@ -178,6 +188,9 @@ export function mountWater(host: HTMLElement, native = canRefract) {
   }
   function sync() {
     const thick = !draw || solid.matches;
+    sizes.disconnect();
+    for (const f of s.panes)
+      if (f instanceof HTMLElement) sizes.observe(f);
     canvas.hidden = !draw;
     canvas.style.display = draw ? 'block' : 'none';
     host.classList.toggle('opaque', thick);
@@ -214,8 +227,10 @@ export function mountWater(host: HTMLElement, native = canRefract) {
   else
     wake(); };
   document.addEventListener('visibilitychange', visibility, { signal });
-  for (const n of ['resize', 'scroll', 'transitionrun', 'animationstart'])
+  for (const n of ['resize', 'scroll', 'transitionrun', 'animationstart', 'transitionend', 'transitioncancel', 'animationend', 'animationcancel'])
     window.addEventListener(n, motion, { capture: true, signal });
+  // 字换了、键盘收了，框自己长高挪位也算
+  const sizes = new ResizeObserver(motion);
   visualViewport?.addEventListener('resize', motion, { signal });
   solid.addEventListener('change', sync, { signal });
   reduce.addEventListener('change', motion, { signal });
@@ -230,6 +245,6 @@ export function mountWater(host: HTMLElement, native = canRefract) {
       rings = rings.slice(-look.ring.most);
       wake(820);
     }, stop() { stopped = true; cancel(); }, start() { stopped = false; wake(); },
-    destroy() { cancel(); events.abort(); for (const f of filters.values())
+    destroy() { cancel(); events.abort(); sizes.disconnect(); for (const f of filters.values())
       f.destroy(); sea.remove(); host.classList.remove('opaque'); } };
 }

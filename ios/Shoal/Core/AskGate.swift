@@ -76,12 +76,19 @@ import Foundation
     }
     func moved() {
         movedAt = clock.now
+        if let press, ticks(press.id, press.button) { return }
         press = nil
+    }
+    /** 多选里勾一项只是记下，还要再点确认才算回答。列表刚停稳、位置轻轻一挪都照样算，不然小屏上滚一下再点会白点。 */
+    private func ticks(_ id: String, _ button: Button) -> Bool {
+        if case .choice = button { return card(id)?.ask.isMulti == true }
+        return false
     }
     func scrolling(_ on: Bool) {
         guard on != moving else { return }
         moving = on
         moved()
+        press = nil
     }
     func measured(_ id: String, clipped: Bool) { change(id) { $0.clipped = clipped } }
     func scrolled(_ id: String, below: Bool) { change(id) { $0.below = below } }
@@ -105,7 +112,7 @@ import Foundation
 
     func down(_ id: String, _ button: Button) {
         press = nil
-        guard front == id, let c = card(id), settled(clock.now) else { return }
+        guard front == id, let c = card(id), ticks(id, button) ? !moving : settled(clock.now) else { return }
         press = Press(id: id, ask: c.ask, button: button, face: face(c), at: clock.now)
     }
     func cancel() { press = nil }
@@ -126,10 +133,9 @@ import Foundation
 
         // 从按下算，长按到保护期结束也不能放行。连续补点时重新计时
         let start = p?.at ?? now, before = tappedAt
-        var toggling = false
-        if case .choice = button, c.ask.isMulti { toggling = true }
+        let toggling = ticks(id, button)
         if !toggling { tappedAt = now }
-        guard settled(now), start - c.shownAt >= Self.fresh, start - c.openedAt >= Self.review, start - before >= Self.twice, start - answeredAt >= Self.between else { return .nothing }
+        guard toggling ? !moving : settled(now), start - c.shownAt >= Self.fresh, start - c.openedAt >= Self.review, start - before >= Self.twice, start - answeredAt >= Self.between else { return .nothing }
 
         switch button {
         case let .choice(bytes):

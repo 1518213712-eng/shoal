@@ -67,6 +67,207 @@ import XCTest
         XCTAssertEqual(out, [.text("a"), .key("Enter"), .key("Backspace"), .key("Backspace")])
         out = []; field.setMarkedText("mei xuan wan", selectedRange: NSRange(location: 1, length: 0)); field.textViewDidChange(field); _ = field.resignFirstResponder(); XCTAssertTrue(out.isEmpty, "没选完的不发")
     }
+    private func commit(_ field: KeyField, _ value: String) {
+        field.text = "\u{200b}" + value
+        field.textViewDidChange(field)
+    }
+    private func replay() -> String {
+        var mac = "原文"
+        for event in out {
+            switch event {
+            case let .text(s): mac += s
+            case .key("Backspace", mods: []):
+                XCTAssertGreaterThan(mac.count, 2)
+                if !mac.isEmpty { mac.removeLast() }
+            default: XCTFail("意外的输入 \(event)")
+            }
+        }
+        return mac
+    }
+    func testRepeatedNotificationAndRealRepetition() {
+        let field = KeyField(model: model(), clock: FakeClock())
+        commit(field, "你好")
+        field.textViewDidChange(field)
+        commit(field, "你好")
+        XCTAssertEqual(out, [.text("你好")])
+        commit(field, "你好你好")
+        XCTAssertEqual(out, [.text("你好"), .text("你好")])
+    }
+    func testCandidateAndDictationRevisions() {
+        let field = KeyField(model: model(), clock: FakeClock())
+        for value in ["h", "he", "hel", "hello", "hello "] { commit(field, value) }
+        XCTAssertEqual(out, [.text("h"), .text("e"), .text("l"), .text("lo"), .text(" ")])
+        XCTAssertEqual(replay(), "原文hello ")
+        for value in ["hello there", "hello their", "hello 🧑🏽‍💻", "hello 👋", "你好，世界", "你好", ""] {
+            commit(field, value)
+            XCTAssertEqual(replay(), "原文" + value)
+        }
+    }
+    func testCorrectionDoesNotUseModifiersButDeleteDoes() {
+        let k = model(), field = KeyField(model: k, clock: FakeClock())
+        commit(field, "abc🧑🏽‍💻")
+        k.tap(.cmd)
+        commit(field, "abc")
+        XCTAssertEqual(out, [.text("abc🧑🏽‍💻"), .key("Backspace")])
+        XCTAssertEqual(k.state(.cmd), .once)
+        field.deleteBackward()
+        XCTAssertEqual(out.last, .key("Backspace", mods: [.cmd]))
+        XCTAssertEqual(k.state(.cmd), .off)
+        XCTAssertEqual(field.text, "\u{200b}")
+        out = []
+        for _ in 0..<12 { field.deleteBackward() }
+        field.text = ""; field.textViewDidChange(field); field.textViewDidChange(field)
+        XCTAssertEqual(out, Array(repeating: .key("Backspace"), count: 13))
+    }
+    func testKeyboardKeepsContextUntilDeleteAndReturn() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let field = KeyField(model: model(), clock: FakeClock()), w = UIWindow(windowScene: scene)
+        w.addSubview(field); w.makeKeyAndVisible()
+        XCTAssertTrue(field.becomeFirstResponder())
+        defer { _ = field.resignFirstResponder() }
+        for c in "hel" { field.insertText(String(c)) }
+        XCTAssertEqual(field.text, "\u{200b}hel")
+        commit(field, "hello")
+        field.insertText(" ")
+        XCTAssertEqual(replay(), "原文hello ")
+        field.deleteBackward()
+        XCTAssertEqual(replay(), "原文hello")
+        field.insertText("\n")
+        XCTAssertEqual(out.last, .key("Enter"))
+        XCTAssertEqual(field.text, "\u{200b}")
+    }
+    func testKeysEndRevisions() {
+        let k = model(), field = KeyField(model: k, clock: FakeClock())
+        commit(field, "a\nb\tc")
+        XCTAssertEqual(out, [.text("a"), .key("Enter"), .text("b"), .key("Tab"), .text("c")])
+        XCTAssertEqual(field.text, "\u{200b}")
+        out = []
+        commit(field, "前"); k.key("ArrowLeft")
+        commit(field, "后"); k.key("v", [.cmd])
+        k.tap(.cmd); k.tap(.cmd)
+        commit(field, "C"); commit(field, "C")
+        XCTAssertEqual(out, [.text("前"), .key("ArrowLeft"), .text("后"), .key("v", mods: [.cmd]),
+                             .key("c", mods: [.cmd]), .key("c", mods: [.cmd])])
+        XCTAssertEqual(field.text, "\u{200b}")
+    }
+    func testMarkedWordSurvivesCursorChange() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let k = model(), field = KeyField(model: k, clock: FakeClock()), w = UIWindow(windowScene: scene)
+        w.addSubview(field); w.makeKeyAndVisible()
+        XCTAssertTrue(field.becomeFirstResponder())
+        defer { _ = field.resignFirstResponder() }
+        field.insertText("前")
+        let draft = String(repeating: "ni", count: 20)
+        field.setMarkedText(draft, selectedRange: NSRange(location: draft.utf16.count, length: 0))
+        field.textViewDidChange(field)
+        k.key("Tab")
+        XCTAssertNotNil(field.markedTextRange)
+        XCTAssertEqual(field.text, "\u{200b}前" + draft)
+        field.setMarkedText("你", selectedRange: NSRange(location: 1, length: 0))
+        field.unmarkText(); field.textViewDidChange(field)
+        XCTAssertEqual(out, [.text("前"), .key("Tab"), .text("你")])
+        XCTAssertEqual(field.text, "\u{200b}")
+    }
+    func testBoundedRevisionAndLongCommit() {
+        let field = KeyField(model: model(), clock: FakeClock())
+        commit(field, String(repeating: "a", count: 199) + "🧑🏽‍💻")
+        commit(field, "b")
+        XCTAssertEqual(out.filter { $0 == .key("Backspace") }.count, 200)
+        XCTAssertEqual(replay(), "原文b")
+        let long = "b" + String(repeating: "🐟", count: 1500)
+        commit(field, long)
+        XCTAssertEqual(field.text, "\u{200b}")
+        XCTAssertEqual(Array(out.suffix(2)), KeyModel.split(String(long.dropFirst())).map(InputMsg.text))
+        commit(field, "新")
+        XCTAssertEqual(replay(), "原文" + long + "新")
+    }
+    func testLongDictation() {
+        let field = KeyField(model: model(), clock: FakeClock())
+        let part = String(repeating: "语", count: 119)
+        let phrase = "新" + part
+        for value in ["旧" + part, phrase, phrase + phrase, String(repeating: phrase, count: 3), String(repeating: phrase, count: 3) + "。"] {
+            commit(field, value)
+            XCTAssertEqual(replay(), "原文" + value)
+            XCTAssertEqual(field.text, "\u{200b}" + value)
+        }
+    }
+    func testVoiceKeyboardReplacement() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let field = KeyField(model: model(), clock: FakeClock()), w = UIWindow(windowScene: scene)
+        w.addSubview(field); w.makeKeyAndVisible()
+        XCTAssertTrue(field.becomeFirstResponder())
+        defer { _ = field.resignFirstResponder() }
+        for n in [5, 120] {
+            let draft = String(repeating: "初", count: n), final = draft + "。"
+            field.insertText(draft)
+            if field.text.hasSuffix(draft) { for _ in draft { field.deleteBackward() } }
+            field.insertText(final)
+            XCTAssertEqual(replay(), "原文" + final)
+            field.endSegment(); out = []
+        }
+    }
+    func testVoiceKeyboardMarkedDraft() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let field = KeyField(model: model(), clock: FakeClock()), w = UIWindow(windowScene: scene)
+        w.addSubview(field); w.makeKeyAndVisible()
+        XCTAssertTrue(field.becomeFirstResponder())
+        defer { _ = field.resignFirstResponder() }
+        for n in [5, 120, 2001] {
+            let draft = String(repeating: "初", count: n), final = draft + "。"
+            field.setMarkedText(draft, selectedRange: NSRange(location: n, length: 0))
+            field.textViewDidChange(field)
+            XCTAssertTrue(out.isEmpty)
+            XCTAssertEqual(field.text, "\u{200b}" + draft)
+            field.setMarkedText(final, selectedRange: NSRange(location: n+1, length: 0))
+            field.unmarkText(); field.textViewDidChange(field)
+            XCTAssertEqual(replay(), "原文" + final)
+            field.endSegment(); out = []
+        }
+    }
+    func testSkippedRevisionLimitsLaterDeletes() {
+        let field = KeyField(model: model(), clock: FakeClock())
+        let old = String(repeating: "旧", count: 200) + "🇨", new = String(repeating: "新", count: 220)
+        commit(field, old); commit(field, new)
+        XCTAssertEqual(out, [.text(old)])
+        commit(field, new + "。")
+        XCTAssertEqual(out, [.text(old), .text("。")])
+        commit(field, new)
+        commit(field, new + "🇳")
+        XCTAssertEqual(replay(), "原文" + old + "🇳")
+        for n in (0...220).reversed() { commit(field, String(new.prefix(n))) }
+        XCTAssertEqual(replay(), "原文")
+    }
+    func testHistoryUTF16Boundary() {
+        let field = KeyField(model: model(), clock: FakeClock())
+        let full = String(repeating: "🐟", count: 1000)
+        commit(field, full)
+        XCTAssertEqual(field.text, "\u{200b}" + full)
+        commit(field, full + "。")
+        field.textViewDidChange(field)
+        XCTAssertEqual(field.text, "\u{200b}")
+        XCTAssertEqual(replay(), "原文" + full + "。")
+    }
+    func testRemoteActionsEndRevisions() {
+        let m = AppModel(store: MemoryStore(), available: { false })
+        m.keys.input = { [weak self] in self?.out.append($0) }
+        var snap = Snapshot(phase: .live, origin: "test")
+        m.changed(snap)
+        func check(_ action: () -> Void) {
+            out = []
+            commit(m.field, "旧")
+            action()
+            XCTAssertEqual(m.field.text, "\u{200b}")
+            commit(m.field, "新")
+            XCTAssertEqual(out, [.text("旧"), .text("新")])
+            m.field.endSegment()
+        }
+        check { m.engine.hooks.input(.click(.left, n: 1)) }
+        check { m.engine.hooks.input(.down(.left)) }
+        check { m.engine.hooks.input(.move(dx: 0.1, dy: 0.2)) }
+        check { snap.display = "2"; m.changed(snap) }
+        check { snap.phase = .reconnecting; m.changed(snap); snap.phase = .live; m.changed(snap) }
+        check { m.closeKeys() }
+    }
     func testHardwareKeyboard() {
         func h(_ c: UIKeyboardHIDUsage, _ s: String, _ f: UIKeyModifierFlags) -> InputMsg? { KeyModel.hardware(c, s, f).map { .key($0.key, mods: $0.mods) } }
         XCTAssertEqual(h(.keyboardC, "c", .command), .key("c", mods: [.cmd])); XCTAssertEqual(h(.keyboardLeftArrow, "", [.alternate, .shift]), .key("ArrowLeft", mods: [.alt, .shift])); XCTAssertEqual(h(.keyboardDeleteOrBackspace, "", .command), .key("Backspace", mods: [.cmd]))

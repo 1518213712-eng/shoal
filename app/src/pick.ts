@@ -5,7 +5,8 @@ import type { Effort } from "../../product/contract";
 import {
   ai,
   down,
-  effortsOf,
+  workerBase,
+  workerLevels,
   left,
   leftText,
   member,
@@ -40,21 +41,24 @@ export interface Pick {
 
 /** 一类里这家用掉的模型，正在改的那一格不算。 */
 export const usedIn = (l: Lane, who: string, but?: Slot) =>
-  [...l.team, ...l.spare].filter((s) => s !== but && s.who === who).map((s) => s.model);
+  [...l.team, ...l.spare].filter((s) => s !== but && s.who === who).map((s) => s.model || modelsOf(who)[0] || "");
 const all = (who: string) => {
   const l = modelsOf(who);
   return l.length ? l : [""];
 };
 const back = (label: string, list: () => Opt[], p: Pick): Opt => ({ label, back: true, do: () => p.open(list()) });
-export const workerBase = (who: string) => {
-  const m = member(who);
-  return m?.kind === "agent" ? (member(m.agent!.of) ?? m) : m;
-};
-export const levels = (who: string, model: string): Effort[] => {
-  const base = workerBase(who),
-    entry = base?.models.find((x) => x.id === model);
-  return base?.kind === "sub" && base.harness === "codex" ? (entry?.efforts ?? []) : (effortsOf(who, model) ?? []);
-};
+export function unavailableEfforts(who: string, levels: Effort[]): Opt[] {
+  const base = workerBase(who);
+  if (base?.kind !== "sub" || base.harness !== "codex") return [];
+  return (["ultra", "persistent"] as const).filter(e => !levels.includes(e)).map(e => ({
+    label: EFFORT(e),
+    hint: t("当前模型不支持 {e}，请重新选择推理强度", { e: EFFORT(e) }),
+    disabled: true,
+    do: () => {},
+  }));
+}
+export { workerBase };
+export const levels = workerLevels;
 export const fastAvailable = (who: string, model: string) => !!quickTier(workerBase(who), model);
 export const tunable = (who: string, model: string) => levels(who, model).length > 0;
 const KIND = { sub: "订阅", api: "API", agent: "自建 agent" } as const;
@@ -135,6 +139,7 @@ export function effortOpts(s: Slot, p: Pick, up?: () => Opt[]): Opt[] {
       else s.fast = value;
       p.done(s);
     },
+    choices = levels(s.who, s.model),
     fast = fastAvailable(s.who, s.model);
   return [
     ...(up ? [back(t("返回"), up, p)] : []),
@@ -142,10 +147,11 @@ export function effortOpts(s: Slot, p: Pick, up?: () => Opt[]): Opt[] {
       head: t("{name} 的推理强度", { name: nameOfModel(s.who, s.model) }),
       label: t("由总控决定"),
       hint: t("按任务难度调整"),
-      on: !s.effort || !levels(s.who, s.model).includes(s.effort),
+      on: !s.effort || !choices.includes(s.effort),
       do: set(),
     },
-    ...levels(s.who, s.model).map((e) => ({ label: EFFORT(e), on: s.effort === e, do: set(e) })),
+    ...choices.map((e) => ({ label: EFFORT(e), on: s.effort === e, do: set(e) })),
+    ...unavailableEfforts(s.who, choices),
     ...(fast
       ? [
           {

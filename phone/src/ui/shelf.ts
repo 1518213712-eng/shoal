@@ -108,6 +108,17 @@ export function put(files: File[]) {
   changed();
   void pump();
 }
+/** 换了一台电脑：上一台的单子和没放完的都不带过来。有没放完的回 true。 */
+export function shelfLeave() {
+  const had = jobs.length > 0;
+  for (const j of jobs.splice(0)) j.state = "gone";
+  items = [];
+  mine.clear();
+  thumbs.clear();
+  showing = "";
+  changed();
+  return had;
+}
 async function putText(text: string) {
   // 太长的一段字一帧装不下，当文件传
   if (new TextEncoder().encode(text).length > WORDS) return put([new File([text], "text.txt", { type: "text/plain" })]);

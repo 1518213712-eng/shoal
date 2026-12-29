@@ -12,6 +12,12 @@
                     <view key="view" contentMode="scaleToFill" id="QcX-aP-h7m">
                         <rect key="frame" x="0.0" y="0.0" width="390" height="844"/>
                         <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <imageView opaque="NO" clipsSubviews="YES" contentMode="center" image="LaunchShark" id="sHk-Wa-t3r">
+                                <rect key="frame" x="0.0" y="0.0" width="390" height="844"/>
+                                <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                            </imageView>
+                        </subviews>
                         <color key="backgroundColor" name="LaunchWater"/>
                     </view>
                 </viewController>
@@ -20,6 +26,7 @@
         </scene>
     </scenes>
     <resources>
+        <image name="LaunchShark" width="480" height="960"/>
         <namedColor name="LaunchWater"><color red="0.953" green="0.961" blue="1" alpha="1" colorSpace="custom" customColorSpace="sRGB"/></namedColor>
     </resources>
 </document>

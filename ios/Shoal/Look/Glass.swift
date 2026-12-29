@@ -134,6 +134,8 @@ struct DeskPress: ButtonStyle {
 struct Segments: View {
   @Binding var value: String
   let choices: [(String, String)]
+  /** 几个短词，宁可宽一点也不折行。 */
+  var tight = false
   @Environment(\.look) var l
   @Environment(\.dynamicTypeSize) var size
   @Environment(\.accessibilityReduceMotion) var calm
@@ -152,7 +154,7 @@ struct Segments: View {
           }
         } label: {
           Text(id == "zh" ? key : T(key)).font(.subheadline.weight(.medium)).fixedSize(
-            horizontal: false, vertical: true
+            horizontal: tight, vertical: true
           )
           .padding(.horizontal, 9).padding(.vertical, size.isAccessibilitySize ? 7 : 0)
           .frame(minHeight: CGFloat(Mobile.look.segment.pick))
@@ -173,8 +175,16 @@ struct Segments: View {
     }
   }
 }
+extension AnyTransition {
+  /** 展开出来的那一段。动画挂在过渡上：减弱动态时位置直接到位，只剩淡入淡出。 */
+  static var unfold: AnyTransition { .opacity.animation(.easeOut(duration: 0.18)) }
+}
+@MainActor func unfold(_ calm: Bool, _ change: () -> Void) {
+  if calm { change() } else { withAnimation(.easeOut(duration: 0.18), change) }
+}
 struct SwitchStyle: ToggleStyle {
   @Environment(\.look) var look
+  @Environment(\.accessibilityReduceMotion) private var calm
   func makeBody(configuration c: Configuration) -> some View {
     Button {
       c.isOn.toggle()
@@ -185,8 +195,10 @@ struct SwitchStyle: ToggleStyle {
         Capsule().fill(c.isOn ? look.accent : look.paint("sunk")).frame(width: 44, height: 25)
           .overlay { Capsule().strokeBorder(look.paint("line")) }
           .overlay(alignment: c.isOn ? .trailing : .leading) {
-            Circle().fill(c.isOn ? Color(look.tint.on) : look.soft).padding(3)
+            // 减弱动态时换一颗，两头一淡一显，不滑过去
+            Circle().fill(c.isOn ? Color(look.tint.on) : look.soft).padding(3).id(calm && c.isOn).transition(.opacity)
           }
+          .animation(calm ? .easeOut(duration: 0.16) : .spring(response: 0.35, dampingFraction: 0.86), value: c.isOn)
       }.frame(minHeight: 44)
     }.accessibilityRepresentation { Toggle(isOn: c.$isOn) { c.label }.toggleStyle(.switch) }
   }

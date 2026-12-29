@@ -34,7 +34,15 @@ export type Member = Omit<Core.Member, "models"> & {
   refreshError?: { at: number; why: string };
   quotaSite?: import("../shared/web").Site;
 };
-/** 分工表中的子 agent 选项。省略时沿用当前总控回合，fast 也可以显式关掉。 */
+/** 清单还没到时保留旧设置，实际派活仍须核对当前模型。 */
+export function savedWorkerEffort(base: Member | undefined, model: string, effort?: Effort) {
+  if (!effort || !base?.models.length) return effort;
+  const levels = base.models.find(m => m.id === model)?.efforts;
+  if (!levels?.length) return effort;
+  if (codexOnly(effort) && (base.kind !== "sub" || base.harness !== "codex")) return;
+  return levels.includes(effort) ? effort : undefined;
+}
+/** 子任务只继承普通档位，fast 也可以显式关掉。 */
 export type WorkerSlot = Omit<Core.Slot, "effort"> & { effort?: Effort; fast?: boolean };
 export type WorkerLane = Omit<Core.Lane, "team" | "spare"> & { team: WorkerSlot[]; spare: WorkerSlot[] };
 export interface WorkerChoice { model?: string; effort?: Effort; fast?: boolean }
@@ -50,7 +58,9 @@ export type Ses = Core.Ses & { fast?: boolean; codexEffort?: Exclude<Effort, Wor
 export interface QuotaWait { until?: number; retry?: number; source?: string }
 export type Talk = Selection<Omit<Core.Talk, "leads" | "ses" | "jobs">> & { leads?: Lead[]; ses: Ses[]; jobs: Job[]; quotaWait?: QuotaWait; pause?: import("./pause").Pause };
 export type Note = Exclude<Core.Note, { k: "lead" }> | Selection<Extract<Core.Note, { k: "lead" }>>;
-export type Item = Exclude<Core.Item, { t: "note" }> | (Omit<Extract<Core.Item, { t: "note" }>, "note"> & { note: Note });
+/** 我说的那句带着发送编号：手机凭它认哪一句已经送到，不比文字。旧记录没有。 */
+type Mine = Extract<Core.Item, { t: "me" }> & { sid?: string };
+export type Item = Exclude<Core.Item, { t: "note" | "me" }> | Mine | (Omit<Extract<Core.Item, { t: "note" }>, "note"> & { note: Note });
 export type ItemOf<T extends Item["t"]> = Extract<Item, { t: T }>;
 /** Codex 子任务失败后保持在原成员上的信息。它会随任务记录保存，避免恢复时猜测成员或重建成候补。 */
 export interface JobBlock {
@@ -101,7 +111,8 @@ export interface Calls extends TrayLocal, Omit<Base, "member.check" | "talk.stop
   "settings.set": [Partial<Settings>, Base["settings.set"][1]];
   /** aside：有题在等你答，可这句是题弹出来之前就在写的，不是回答。题留着，不收掉。 */
   "talk.send": [Omit<Selection<Base["talk.send"][0]>, "lanes"> & { lanes?: WorkerLane[] | null; aside?: boolean; sid?: string }, Base["talk.send"][1]];
-  "talk.plan": [Omit<Base["talk.plan"][0], "effort" | "lanes"> & { effort?: Effort; fast?: boolean; ultracode?: boolean; lanes?: WorkerLane[] | null; jobs?: WorkerChange[] }, Base["talk.plan"][1]];
+  /** mode：这段对话改成分工或单独，随时能换。 */
+  "talk.plan": [Omit<Base["talk.plan"][0], "effort" | "lanes"> & { effort?: Effort; fast?: boolean; ultracode?: boolean; mode?: "split" | "solo"; lanes?: WorkerLane[] | null; jobs?: WorkerChange[] }, Base["talk.plan"][1]];
   "lanes.set": [{ lanes: WorkerLane[] }, Base["lanes.set"][1]];
   "talk.unsay": [Base["talk.unsay"][0], { text: string; files?: string[] }];
   /** more：后面还有没列出来的。talks：看过几段对话。 */

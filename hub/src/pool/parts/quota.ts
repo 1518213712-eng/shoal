@@ -41,9 +41,8 @@ function candidateSlots(ctx: PoolState, plan: Plan) {
 
 export function allowed(ctx: PoolState, plan: Plan) {
   return (
-    plan.s.talk.mode !== "solo" &&
-    ((plan.direct && !!getMember(ctx, plan.slot.who)?.agent?.call) ||
-      candidateSlots(ctx, plan).some((v) => slotKey(ctx, v) === slotKey(ctx, plan.slot)))
+    (plan.direct && !!getMember(ctx, plan.slot.who)?.agent?.call) ||
+    candidateSlots(ctx, plan).some((v) => slotKey(ctx, v) === slotKey(ctx, plan.slot))
   );
 }
 
@@ -215,7 +214,6 @@ function resolveFailures(ctx: PoolState, plans: Plan[], resume: boolean, target?
 
 /** 登录、额度按账户排除，单一模型失败仍能换同一家的另一档。 */
 function nextOf(ctx: PoolState, plan: Plan, why: Why = "quota") {
-  if (plan.s.talk.mode === "solo") return;
   const { job, s } = plan;
   const slot = candidateSlots(ctx, plan).find((v) => {
       if (
@@ -299,7 +297,7 @@ export function rootOf(ctx: PoolState, q: Plan) {
 }
 
 /** 没做完的活怎么接着做，随时记着：应用说没就没的时候来不及再记。 */
-export function keep(ctx: PoolState, p: Plan) {
+export function rememberPlan(p: Plan) {
   (p.s.back.held ??= {})[p.job.id] = {
     handoff: p.handoff,
     previousHandoff: p.previousHandoff,
@@ -313,6 +311,10 @@ export function keep(ctx: PoolState, p: Plan) {
     tried: [...p.tried],
     ...(p.asked ? { asked: true } : {}),
   };
+}
+
+export function keep(ctx: PoolState, p: Plan) {
+  rememberPlan(p);
   // 派活的配置是恢复所需的最小记录，向界面报告前必须落盘。
   return ctx.store.commit(p.s, p.job.ses);
 }

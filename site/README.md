@@ -37,6 +37,13 @@ node site/serve.mjs 4860     # 只听本机，支持视频分段读取
 - **水色或鱼**：改完跑 `node site/src/page/art.mjs` 重出底图、分享图和主图（要 cwebp）；后面写 `sea`、`share`、`hero` 只出那一样。
 - **README 的图**：软件界面变了跑 `site/tools/capture.sh`，拍好的在 `media/shots/`，分享图和主图也跟着重拼。只补一套写 `site/tools/capture.sh shots en black`。
 
+## 更新日志
+
+1. 在 `site/changelog.json` 顶部复制一条正式记录，已有草稿就直接补全。版本号不带 v，日期用北京时间的 YYYY-MM-DD。待发布的记录标 `"draft": true`，可以留空日期和两个语言对象，页面会跳过。
+2. 对照 `dist/release/notes-版本号.md` 填写 `zh` 和 `en`。分类键为 `added`（新增）、`improved`（改进）、`fixed`（修复），每类是句子数组，每句只写一项用户能感受到的变化。没有的分类省略。正式发布时删除 `draft`。
+3. 运行 `python3 site/tools/fonts.py` 更新字体，再运行 `node site/build.mjs --release`。该命令检查 `release.json` 中 Mac 和 iPhone 的版本是否都有正式条目，也可以在参数后指定发布文件。普通构建允许安装包版本领先日志。
+4. 运行 `node site/tools/check.mjs files changelog keys`。页面按版本号从新到旧生成，点版本号能分享对应位置，如 `changelog/#v0.3.4` 或 `en/changelog/#v0.3.4`，发布说明链接自动指向 GitHub 同名标签。
+
 ## 自查
 
 ```sh
@@ -46,4 +53,4 @@ node site/tools/check.mjs w390 keys   # 只跑几份
 node site/tools/check.mjs fps:story fps:scroll   # 帧率单独跑，等电脑闲下来
 ```
 
-份名：`files` `w1920` `w1440` `w1180` `w390` `w360` `static` `quiet` `keys` `fonts` `load` `sharp`。软件里删掉的功能记在 `GONE`，每页都搜。加 `--shots 目录` 留下每一屏的图。对比度按真实像素算：先截一张没有字的底，再拿字的颜色跟它底下最差的一格（4×6）比。一次只开一个无头浏览器，用随机端口，不出本机。
+份名：`files` `changelog` `w1920` `w1440` `w1180` `w390` `w360` `static` `quiet` `keys` `fonts` `load` `sharp`。软件里删掉的功能记在 `GONE`，每页都搜。加 `--shots 目录` 留下每一屏的图。对比度按真实像素算：先截一张没有字的底，再拿字的颜色跟它底下最差的一格（4×6）比。一次只开一个无头浏览器，用随机端口，不出本机。

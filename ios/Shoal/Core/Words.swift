@@ -60,6 +60,7 @@ struct Status: Equatable {
         case .busy: return t("busy", action: .retry)
         // 记住的电脑只是结束了这一次，随时能再连
         case .closed: return s.usingDevice ? t("closed", desc: "closedDevice", action: .restart) : t("closed", action: .pair)
+        case .used where s.forgotten: return Status(title: T("要重新配对"), desc: T("电脑不认这台设备了，重新配对一次就好"), action: .pair)
         case .badSecret, .denied, .used, .expired: return t(s.phase.rawValue, action: .pair)
         case .pair: return nil
         }

@@ -5,6 +5,8 @@ struct AskDeck: View {
   let m: AppModel
   /** 最高能占多少。 */
   let room: CGFloat
+  /** 人自己展开以后能占多少。不给就和收着时一样。 */
+  var tall: CGFloat = 0
   var desk: Desktop?
   @State private var at: String?
   @State private var heights: [String: CGFloat] = [:]
@@ -16,7 +18,7 @@ struct AskDeck: View {
       // 单张不借用上一张的分页高度，避免长命令切成短问题后，按钮留在滚动视口外。
       if cards.count == 1, let card = cards.first {
         let boss = card.ask.sender
-        AskCard(m: m, card: card, boss: boss, place: nil, spoken: L("ask.position", 1), room: room)
+        AskCard(m: m, card: card, boss: boss, place: nil, spoken: L("ask.position", 1), room: card.open ? max(room, tall) : room)
           .id(card.ask.id)
       } else {
         ScrollView(.horizontal) {
@@ -25,7 +27,7 @@ struct AskDeck: View {
               let boss = c.ask.sender
               AskCard(
                 m: m, card: c, boss: boss, place: cards.count > 1 ? "\(i + 1)/\(cards.count)" : nil,
-                spoken: L("ask.position", i + 1), room: room
+                spoken: L("ask.position", i + 1), room: c.open ? max(room, tall) : room
               )
               .containerRelativeFrame(.horizontal)
               .onGeometryChange(for: CGFloat.self) {
@@ -84,6 +86,9 @@ private struct AskCard: View {
   @State private var header: CGFloat = 0
   @State private var footer: CGFloat = 0
   private var chrome: CGFloat { header + footer }
+  @Environment(\.verticalSizeClass) private var tall
+  /** 横屏矮，按钮并排、谁在问跟着标题走，省下来的高度给选项和命令。 */
+  private var flat: Bool { tall == .compact && !size.isAccessibilitySize }
   @State private var scroll = ScrollPosition(edge: .top)
   @State private var offset: CGFloat = 0
 
@@ -180,7 +185,7 @@ private struct AskCard: View {
     return layout {
       HStack {
         Fin().fill(look.paint("amber")).frame(width: 15, height: 12)
-        if !size.isAccessibilitySize && !open { who }
+        if !size.isAccessibilitySize && (!open || flat) { who }
       }
       Spacer(minLength: 0)
       HStack {
@@ -235,7 +240,7 @@ private struct AskCard: View {
   }
   private var content: some View {
     VStack(alignment: .leading, spacing: 10) {
-      if size.isAccessibilitySize || open { who.dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
+      if size.isAccessibilitySize || (open && !flat) { who.dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
       Clamp(text: plain(a.title, code: false), lines: open || size.isAccessibilitySize ? nil : 3, key: "title", cut: $cut).font(
         serif(reading, heavy: true))
       if let why = a.why, !why.isEmpty {
@@ -282,7 +287,9 @@ private struct AskCard: View {
         }.fixedSize(horizontal: false, vertical: true)
         Spacer(minLength: 0)
         if a.isMulti {
-          DeskIcon(on ? "check" : "all").font(.title3).foregroundStyle(on ? look.accent : look.soft)
+          // 没勾的是空格子，三道横线像是能拖
+          RoundedRectangle(cornerRadius: 6).fill(on ? look.accent : .clear).strokeBorder(on ? .clear : look.soft, lineWidth: 1.5)
+            .frame(width: 22, height: 22).overlay { if on { DeskIcon("check", size: 14).foregroundStyle(Color(look.tint.on)) } }
         } else {
           DeskIcon("right").font(.footnote.weight(.bold)).foregroundStyle(look.soft)
         }
@@ -310,13 +317,14 @@ private struct AskCard: View {
       case .readOn: L("ask.readOn")
       case .allow: L("ask.allow")
       }
-    return VStack(spacing: 0) {
+    let layout = flat ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 0))
+    return layout {
       let on = m.gate.enabled(card, .allow)
       if m.gate.showsAllow(card) {
         Press(
           m: m, id: a.id, button: .allow, scroll: $scroll, offset: offset + min(body_, page) * 0.8
         ) {
-          label(1, title, title == L("ask.allow") ? T("下次仍会询问") : "", on)
+          label(1, title, title == L("ask.allow") ? T("下次仍会询问") : "", on).opacity(on ? 1 : 0.45)
         }.disabled(!on).accessibilityLabel(title).accessibilityIdentifier("allow")
       }
       if m.gate.showsDeny(card) {

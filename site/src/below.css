@@ -169,3 +169,29 @@ html:not(.show) .demo{right:0;bottom:12px}
   .swim{min-height:240px}.icons{max-width:290px;margin-inline:auto}
 }
 .words p,.facts li,.kin span,.qa p{text-wrap:pretty}
+
+/* 更新日志 */
+.changes{--sans:"Shoal Noto",sans-serif}
+.changes .bar nav{margin:0 14px 0 auto}
+.changes #mode{font-size:15px;min-width:52px;min-height:44px;text-align:center;color:var(--soft)}
+.changes #mode:hover{color:var(--ink)}
+.changes main{max-width:calc(940px + 2 * var(--m));margin:auto;padding:clamp(116px,11vw,168px) var(--m) 96px}
+.changes h1{font-size:clamp(40px,5vw,68px);padding-bottom:clamp(32px,4vw,60px)}
+.changes article{display:grid;grid-template-columns:24% 1fr;border-top:1px solid var(--line);padding:40px 0 48px}
+.changes time{font:14px var(--mono);color:var(--soft)}
+.changes h2{font-size:32px;margin:6px 0 10px}
+.changes article header>a{display:inline-flex;align-items:center;min-height:44px;font-size:15px;color:var(--soft);text-decoration:underline;text-underline-offset:5px}
+.changes article a:hover,.changes article:target h2{color:var(--w-accent)}
+.changes h3{font-size:17px;font-weight:600}
+.changes ul{list-style:disc;padding-left:1.2em;margin-top:8px;color:var(--soft)}
+.changes li::marker{color:var(--w-accent)}
+.changes li+li{margin-top:6px}
+.changes ul+h3{margin-top:22px}
+@media(max-width:760px){
+  .changes .bar nav{margin-inline:auto}
+  .changes .btn{padding-inline:12px}
+  .changes article{display:block;padding:26px 0 34px;font-size:16px}
+  .changes article header{display:grid;grid-template-columns:1fr auto;margin-bottom:18px}
+  .changes h2{grid-column:1;font-size:27px;margin-bottom:0}
+  .changes article header>a{grid-area:1/2/3;align-self:end}
+}

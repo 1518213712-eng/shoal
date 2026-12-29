@@ -74,7 +74,7 @@ export const steps = (id: string): Effort[] => selectableEfforts(id, pickOf(id).
 /** 续聊时换的模型和强度只跟着这段对话，不改新对话的默认。 */
 export const ownPick = () => {
   const k = talk();
-  if (S.to !== "same" || !k || k.mode !== S.who || (k.mode === "solo" && k.boss !== S.solo)) return S.next;
+  if (S.to !== "same" || !k) return S.next;
   return S.own?.talk === k.id ? S.own : { who: k.boss, pick: { model: k.model, effort: k.effort, fast: k.fast, ultracode: k.ultracode } };
 };
 export function pickOf(id: string): Pick {

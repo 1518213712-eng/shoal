@@ -10,19 +10,29 @@ struct Composer: View {
   @State private var choosing = false
   @State private var camera = false
   @State private var room: CGFloat = 0
-  @State private var photo: PhotosPickerItem?
+  @State private var photos = [PhotosPickerItem]()
   @Environment(\.look) var look
   @Environment(\.lamp) var light
   @Environment(\.dynamicTypeSize) var size
   @Environment(\.accessibilityReduceMotion) var calm
-  private var open: Bool { expanded || focused || !p.paths.isEmpty || !attaching.isEmpty }
-  private var attaching: [Shelf.Job] { p.m.client.shelf.jobs.filter { $0.attach != nil } }
+  @Environment(\.verticalSizeClass) private var tall
+  /** 横屏太矮，只留一行，别的都在加号里。 */
+  private var low: Bool { tall == .compact }
+  private var open: Bool { !low && (expanded || focused || !p.paths.isEmpty || !p.attaching.isEmpty) }
   private var stop: Bool { p.draft.isEmpty && p.paths.isEmpty && p.talk?.canStop == true }
   var body: some View {
     VStack(spacing: 0) {
       if open {
         ScrollView(.horizontal) {
           HStack(spacing: 12) {
+            if p.fresh, let project = p.currentProject {
+              Trigger(key: "where", heading: T("项目"), rows: places) {
+                HStack {
+                  Text(project.name).fontWeight(.semibold).lineLimit(1)
+                  DeskIcon("down", size: 12)
+                }
+              }
+            }
             Trigger(key: "boss", heading: T("总控"), rows: leaders) {
               HStack {
                 if let lead = p.leader {
@@ -31,15 +41,13 @@ struct Composer: View {
                 }
               }
             }
-            Button {
-              if p.talk != nil { p.select(nil) }
-              p.split = !p.divided
-            } label: {
-              HStack(spacing: 3) {
-                DeskIcon("split", size: 14)
-                Text(p.divided ? T("分工") : T("独自做"))
-              }.padding(.horizontal, 5).frame(minHeight: 26).foregroundStyle(look.accent)
-                .background(look.paint("on"), in: .rect(cornerRadius: 8)).frame(minHeight: 44)
+            if p.plan != nil {
+              Button {
+                focused = false
+                p.planning = true
+              } label: { division }.accessibilityIdentifier("lanes")
+            } else {
+              Trigger(key: "lanes", heading: T("分工"), rows: p.divisions) { division }
             }
             Trigger(key: "thread", heading: T("对话"), rows: threads) {
               HStack {
@@ -57,24 +65,20 @@ struct Composer: View {
           }.padding(.horizontal, 12)
         }.scrollIndicators(.hidden).font(.footnote)
         look.paint("line").frame(height: 1)
-        if !attaching.isEmpty {
-          VStack(spacing: 6) { ForEach(attaching) { JobRow(shelf: p.m.client.shelf, job: $0) } }.padding(.horizontal, 8).padding(.top, 8)
+        if !p.attaching.isEmpty {
+          let list = VStack(spacing: 6) { ForEach(p.attaching) { JobRow(shelf: p.m.client.shelf, job: $0) } }
+          // 一次传很多张时只露两件多一点，剩下的在里面滑。
+          if p.attaching.count > 2 { ScrollView { list }.frame(height: 150).padding(.horizontal, 8).padding(.top, 8) }
+          else { list.padding(.horizontal, 8).padding(.top, 8) }
         }
         if !p.paths.isEmpty {
           ScrollView(.horizontal) {
-            HStack {
+            HStack(spacing: 0) {
               ForEach(p.paths, id: \.self) { file in
-                Button {
-                  p.paths.removeAll { $0 == file }
-                } label: {
-                  HStack {
-                    DeskIcon("close")
-                    Text(pathName(file))
-                  }.font(.footnote)
-                }
+                Attached(name: pathName(file), picture: p.pictures[file]) { p.paths.removeAll { $0 == file } }
               }
-            }.padding(10)
-          }
+            }.padding(.horizontal, 10)
+          }.scrollIndicators(.hidden)
         }
       }
       HStack(spacing: 7) {
@@ -83,7 +87,7 @@ struct Composer: View {
           "", text: $p.draft,
           prompt: Text(Self.prompt(p.prompt, room: room, size)).foregroundColor(look.soft), axis: .vertical
         )
-        .textFieldStyle(.plain).focused($focused).lineLimit(1...4)
+        .textFieldStyle(.plain).focused($focused).lineLimit(low ? 1...1 : 1...4)
         .anchorPreference(key: SendAnchors.self, value: .bounds) { [.input: $0] }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }
         .padding(.vertical, 10).padding(.horizontal, open ? 14 : 0)
@@ -101,17 +105,18 @@ struct Composer: View {
               Trigger(key: "model", heading: (p.leader?.name ?? "") + " · " + T("模型"), rows: models)
               {
                 HStack(spacing: 5) {
-                  Text(p.selectedModel?.name ?? T("模型"))
-                  Level(effort: p.intensity)
+                  Text(p.selectedModel?.name ?? (p.modelID.isEmpty ? T("模型") : p.modelID))
+                  if p.selectedModel?.efforts?.isEmpty == false { Level(effort: p.intensity) }
                   DeskIcon("down", size: 12)
                 }
               }
               Button {
-                p.fast = !(p.fast ?? false)
+                p.fast = !p.quick
               } label: {
                 DeskIcon("bolt").frame(width: 44, height: 44)
               }
-              .accessibilityLabel(T("快速")).foregroundStyle(p.fast == true ? look.accent : look.soft)
+              .accessibilityLabel(T("快速")).foregroundStyle(p.quick ? look.accent : look.soft)
+              .accessibilityAddTraits(p.quick ? .isSelected : []).accessibilityIdentifier("fast")
               Trigger(key: "permission", heading: permTitle(p.mode), rows: permissions) {
                 DeskIcon("shield").accessibilityHidden(false).accessibilityLabel(permTitle(p.mode))
               }
@@ -162,21 +167,26 @@ struct Composer: View {
         calm ? .easeOut(duration: 0.16) : .spring(response: 0.35, dampingFraction: 0.86),
         value: open
       )
-      .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
-        if let url = try? result.get() { p.offer(url) }
+      .fileImporter(isPresented: $importing, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
+        guard let urls = try? result.get() else { return }
+        let pick = p.choose()
+        Task { for url in urls { await p.attach(url, for: pick) } }
       }
-      .photosPicker(isPresented: $choosing, selection: $photo, matching: .images)
-      .onChange(of: photo) {
-        if let photo { p.offer(photo); self.photo = nil }
+      .photosPicker(isPresented: $choosing, selection: $photos, maxSelectionCount: max(1, p.space), selectionBehavior: .ordered, matching: .images)
+      .onChange(of: photos) {
+        guard !photos.isEmpty else { return }
+        let picked = photos, pick = p.choose()
+        photos = []
+        Task { await p.attach(picked, for: pick) }
       }
       .fullScreenCover(isPresented: $camera) {
         Capture { data in
           camera = false
           guard let data, p.m.demo == nil else { return }
           do {
-            let url = try staging("photo.jpg")
+            let url = try staging("photo.jpg"), pick = p.choose()
             try data.write(to: url)
-            p.offer(url, temporary: true)
+            Task { await p.attach(url, temporary: true, for: pick) }
           } catch { p.failure = T("没有上传附件") }
         }
       }
@@ -206,10 +216,13 @@ struct Composer: View {
               if p.m.demo == nil { camera = true } else { p.paths.append("Camera.jpg") }
             }, at: 1)
         }
-        return rows
+        return low ? rows + folded() : rows
       }
     ) {
       DeskIcon(open ? "clip" : "plus").frame(width: size.isAccessibilitySize ? 28 : 18, height: 24)
+        .overlay(alignment: .topTrailing) {
+          if low, !p.paths.isEmpty || !p.attaching.isEmpty { Circle().fill(look.accent).frame(width: 8, height: 8).offset(x: 4, y: -2) }
+        }
         .accessibilityHidden(false).accessibilityLabel(T("添加附件"))
     }
 
@@ -237,40 +250,85 @@ struct Composer: View {
       p.sending || (!stop && !p.canSend))
       .opacity(!stop && !p.canSend ? 0.4 : 1)
   }
+  private var division: some View {
+    HStack(spacing: 3) {
+      DeskIcon("split", size: 14)
+      Text(!p.divided ? T("单独") : p.plan?.adjusted == true ? T("分工") + " · " + T("已调整") : T("分工"))
+    }.padding(.horizontal, 5).frame(minHeight: 26).foregroundStyle(look.accent)
+      .background(look.paint("on"), in: .rect(cornerRadius: 8)).frame(minHeight: 44)
+  }
   private func leaders() -> [Option] {
-    (p.desk?.members ?? []).filter { $0.ready && $0.lead == true }.map { member in
+    if p.talk != nil {
+      return [
+        Option(live: { T("总控定下来就不换了。新开一段可以换，写好的字会带过去。") }),
+        Option(T("新开一段"), "plus") { p.renew() },
+      ]
+    }
+    return (p.desk?.members ?? []).filter { $0.ready && $0.lead == true }.map { member in
       Option(member.name, "user", current: p.leader?.id == member.id) {
-        if let t = p.talk, t.who != member.id { p.select(nil) }
-        p.boss = member.id
-        p.model = member.models.first?.id
-        p.effort = member.models.first?.efforts?.first
+        p.pick(leader: member)
       }
     }
   }
   private func threads() -> [Option] {
-    [Option(T("新对话"), "plus") { p.select(nil) }]
+    [Option(T("新对话"), "plus", current: p.fresh) { if !p.fresh { p.renew() } }]
       + (p.desk?.talks ?? []).filter { $0.gone == nil }.map { t in
         Option(t.title, "chat", current: p.talk?.id == t.id) { p.select(t.id) }
       }
   }
+  private func places() -> [Option] {
+    (p.desk?.projects ?? []).map { project in
+      Option(project.name, "folder", current: project.id == p.currentProject?.id) { p.move(to: project.id) }
+    }
+  }
   private func models() -> [Option] {
-    let rows = (p.leader?.models ?? []).map { m in
+    let children = efforts()
+    // 行号是模型的编号，说明只能放在最后。
+    let note = Option(live: { p.talk?.busy == true ? T("现在这一轮照旧，下一句话开始用新的。") : "" })
+    return choices() + (children.isEmpty ? [] : [Option(T("推理强度"), "bars", p.intensity.title, children: children)]) + [note]
+  }
+  private func choices() -> [Option] {
+    (p.leader?.models ?? []).map { m in
       Option(
         m.name, "skills", current: p.selectedModel?.id == m.id, face: p.leader?.face
       ) {
-        p.model = m.id
+        p.pick(model: m)
         #if DEBUG && targetEnvironment(simulator)
         p.m.demo?.review(p.m)
         #endif
-        p.effort = m.efforts?.first
       }
     }
-    let choices = p.selectedModel?.efforts ?? []
-    let children = Effort.allCases.filter { choices.contains($0) }.map { e in
+  }
+  private func efforts() -> [Option] {
+    let known = p.selectedModel?.efforts ?? []
+    return Effort.allCases.filter { known.contains($0) }.map { e in
       Option(e.title, "bars", current: e == p.intensity) { p.effort = e }
     }
-    return children.isEmpty
-      ? rows : rows + [Option(T("推理强度"), "bars", p.intensity.title, children: children)]
+  }
+  /** 横屏时收进加号里的那些。 */
+  private func folded() -> [Option] {
+    var rows = [Option]()
+    if !p.paths.isEmpty {
+      rows.append(Option(T("附件"), "clip", String(p.paths.count), children: p.paths.map { file in
+        Option(T("移除") + " " + pathName(file), "close") { p.paths.removeAll { $0 == file } }
+      }))
+    }
+    if p.fresh, let project = p.currentProject { rows.append(Option(T("项目"), "folder", project.name, children: places())) }
+    rows.append(Option(T("总控"), "user", p.leader?.name ?? "", children: leaders()))
+    if p.plan != nil {
+      rows.append(Option(T("分工"), "split", T(p.divided ? "分工" : "单独")) {
+        focused = false
+        p.planning = true
+      })
+    } else {
+      rows.append(Option(T("分工"), "split", T(p.divided ? "分工" : "单独"), children: p.divisions()))
+    }
+    rows.append(Option(T("模型"), "skills", p.selectedModel?.name ?? p.modelID, children: choices()))
+    let levels = efforts()
+    if !levels.isEmpty { rows.append(Option(T("推理强度"), "bars", p.intensity.title, children: levels)) }
+    rows.append(Option(T("快速"), "bolt", current: p.quick) { p.fast = !p.quick })
+    rows.append(Option(T("权限"), "shield", permTitle(p.mode), children: permissions()))
+    return rows
   }
   private func permTitle(_ mode: Permission) -> String {
     switch mode {
@@ -281,10 +339,38 @@ struct Composer: View {
     }
   }
   private func permissions() -> [Option] {
-    let modes: [Permission] = [.plan, .ask, .edits, .bypass]
-    let limit = modes.firstIndex(of: p.talk?.perm ?? .edits) ?? 1
-    return modes.prefix(min(limit + 1, 3)).map { v in
+    let limit = Pocket.modes.firstIndex(of: p.talk?.perm ?? .edits) ?? 1
+    return Pocket.modes.prefix(limit + 1).map { v in
       Option(permTitle(v), "shield", current: p.mode == v) { p.permission = v }
+    }
+  }
+}
+/** 一件附件。只有右上角的叉能删，碰到别处不会没。 */
+private struct Attached: View {
+  let name: String, picture: UIImage?, drop: () -> Void
+  @Environment(\.look) private var look
+  var body: some View {
+    ZStack(alignment: .topTrailing) {
+      Group {
+        if let picture {
+          Color.clear.frame(width: 48, height: 48).overlay { Image(uiImage: picture).resizable().scaledToFill() }.clipShape(.rect(cornerRadius: 10))
+        } else {
+          HStack(spacing: 7) {
+            DeskIcon("file", size: 16)
+            Text(name).font(.footnote).lineLimit(1).truncationMode(.middle).frame(maxWidth: 160)
+          }.padding(.leading, 10).padding(.trailing, 26).frame(height: 48).background(look.paint("on"), in: .rect(cornerRadius: 10))
+        }
+      }
+        // 图自己把点按接住。没人接的话，系统会算给旁边的叉。
+        .contentShape(.rect).onTapGesture {}
+        .accessibilityElement(children: .ignore).accessibilityLabel(name).accessibilityIdentifier("attached")
+        .padding(.top, 12).padding(.trailing, 24).padding(.bottom, 4)
+      Button(action: drop) {
+        DeskIcon("close", size: 11).foregroundStyle(look.ink).frame(width: 22, height: 22)
+          .background(look.paint("thick"), in: .circle).overlay { Circle().strokeBorder(look.paint("line")) }
+          // 触控区往图外让，只压右上角；盖到图中间，点图就给删了。
+          .offset(x: -8, y: -4).frame(width: 44, height: 44).contentShape(.rect)
+      }.accessibilityLabel(T("移除") + " " + name).accessibilityIdentifier("detach")
     }
   }
 }

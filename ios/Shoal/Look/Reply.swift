@@ -70,7 +70,7 @@ struct Reply: View {
       content(Document.get(text))
     } else {
       Group {
-        if let document { content(document) } else { Color.clear.frame(height: CGFloat(Read.line)) }
+        if let document { content(document).modifier(Writing(on: live)) } else { Color.clear.frame(height: CGFloat(Read.line)) }
       }
       .onChange(of: text, initial: true) { latest = text }
       .task(id: (document == nil && !text.isEmpty) || latest != shown) {
@@ -114,6 +114,30 @@ struct Reply: View {
           else { return .discarded }
           return .systemAction
         })
+  }
+}
+
+/** 还在往外写：最后一个字后面一竖，一明一暗。和桌面的 .streaming 一样。 */
+private struct Writing: ViewModifier {
+  let on: Bool
+  @Environment(\.look) private var look
+  func body(content: Content) -> some View {
+    content.overlayPreferenceValue(Text.LayoutKey.self) { texts in
+      if on {
+        GeometryReader { g in
+          // 表格一行里几格一样高，排在最后的不一定最靠下，所以看位置，不看先后
+          let ends = texts.compactMap { text -> CGRect? in
+            guard let line = text.layout.last?.typographicBounds.rect else { return nil }
+            let at = g[text.origin]
+            return line.offsetBy(dx: at.x, dy: at.y)
+          }
+          if let end = ends.reduce(nil, { best, next in best.map { next.maxY >= $0.maxY ? next : $0 } ?? next }) {
+            Mote(kind: .caret).foregroundStyle(look.ink).frame(width: 1, height: end.height * 0.9)
+              .position(x: min(g.size.width - 1, end.maxX + 3), y: end.midY)
+          }
+        }.allowsHitTesting(false)
+      }
+    }
   }
 }
 
@@ -170,6 +194,32 @@ private struct Blocks: View {
   }
 }
 
+/** 复制完变成勾，过一会儿变回来。 */
+private struct Copy: View {
+  let text: String
+  @State private var times = 0
+  @State private var done = false
+  @Environment(\.look) private var look
+  var body: some View {
+    Button {
+      UIPasteboard.general.string = text
+      UIAccessibility.post(notification: .announcement, argument: T("已复制"))
+      done = true
+      times += 1
+    } label: {
+      ZStack {
+        DeskIcon("copy").opacity(done ? 0 : 1)
+        DeskIcon("check").foregroundStyle(look.accent).opacity(done ? 1 : 0)
+      }.frame(width: 44, height: 44).contentShape(.rect).animation(.easeOut(duration: 0.16), value: done)
+    }.accessibilityLabel(T(done ? "已复制" : "复制")).accessibilityIdentifier("copyCode").foregroundStyle(look.soft)
+      .task(id: times) {
+        guard done else { return }
+        try? await Task.sleep(for: .milliseconds(1200))
+        if !Task.isCancelled { done = false }
+      }
+  }
+}
+
 private struct Piece: View, Equatable {
   let block: Block, narrow: Bool, files: [String], quoted: Bool, number: Int
   @Environment(\.look) private var look
@@ -205,19 +255,16 @@ private struct Piece: View, Equatable {
       }
       .padding(.leading, min(104, CGFloat(depth) * pt(P.indent)))
     case .code(let lang, let text):
-      HStack(alignment: .top, spacing: 0) {
+      VStack(alignment: .leading, spacing: 0) {
+        HStack(spacing: 8) {
+          if let lang { Text(lang).font(.system(size: pt(P.host), design: .monospaced)).foregroundStyle(faint).lineLimit(1) }
+          Spacer(minLength: 0)
+          Copy(text: text)
+        }.padding(.leading, pt(P.padX))
         Text(verbatim: text).font(.system(size: pt(P.code), design: .monospaced))
           .lineHeight(.exact(points: pt(P.codeLine))).fixedSize(horizontal: false, vertical: true)
           .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.leading, pt(P.padX)).padding(.vertical, pt(P.padY))
-        if let lang {
-          Text(lang).font(.system(size: pt(P.host), design: .monospaced)).foregroundStyle(faint)
-            .fixedSize(horizontal: false, vertical: true).frame(maxWidth: min(72, pt(P.host) * CGFloat(lang.count + 1)))
-            .padding(.top, pt(P.padY))
-        }
-        Button { UIPasteboard.general.string = text } label: {
-          DeskIcon("copy").frame(width: 44, height: 44).contentShape(.rect)
-        }.accessibilityLabel(T("复制")).foregroundStyle(look.soft)
+          .padding(.horizontal, pt(P.padX)).padding(.bottom, pt(P.padY))
       }.background(look.paint("sunk"), in: .rect(cornerRadius: pt(P.radius)))
         .overlay { RoundedRectangle(cornerRadius: pt(P.radius)).strokeBorder(look.paint("line"), lineWidth: 1) }
     case .table(let head, let rows):

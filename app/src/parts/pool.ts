@@ -6,7 +6,7 @@ import { put } from "./chrome";
 import { t as tr } from "../../../product/i18n";
 import { fitOutline } from "./chat";
 import { compactModel as shortenModel } from "../compact-model";
-import { ai, effortsOf, member, nameOfModel, holdText, whoOf } from "../data";
+import { ai, effortsOf, workerLevels, member, nameOfModel, holdText, whoOf } from "../data";
 import { kilo } from "../charts";
 import { callName } from "../trace";
 
@@ -87,7 +87,7 @@ const compactModel = (who: string, name: string) => {
 function useRow(row: (typeof rows)[number]): string {
   const u = row.use!,
     r = row.run,
-    can = effortsOf(u.who, u.model) ?? [],
+    can = u.lead && !r?.sub ? effortsOf(u.who, u.model) ?? [] : workerLevels(u.who, u.model),
     at = u.effort ? can.indexOf(u.effort) : -1,
     m = member(u.who);
   const fullModel = nameOfModel(u.who, u.model),

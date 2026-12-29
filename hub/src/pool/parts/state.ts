@@ -74,6 +74,7 @@ export interface Live {
   retries: Map<string, number>;
   waits: Map<string, { cancel(): void; retry(): void }>;
   active?: Delivery;
+  dispatchOff?: boolean;
   ownSteps?: number;
   priorJobs?: Set<string>;
   run?: Run;
@@ -142,10 +143,11 @@ export const bad = (m: string): never => {
 };
 export type LooseSlot = Omit<Slot, "effort"> & { effort?: Effort; fast?: boolean; codexEffort?: Exclude<Effort, WorkerEffort> };
 export const looseSlot = (s: unknown): LooseSlot => s as LooseSlot;
-export const validEffort = (v: unknown): v is Effort => (CODEX_EFFORTS as readonly unknown[]).includes(v);
+export const validEffort = (v: unknown): v is Effort => CODEX_EFFORTS.some(e => e === v);
 export const slotEffort = (s: unknown): Effort | undefined => {
   const x = looseSlot(s);
-  return x.codexEffort ?? x.effort;
+  const effort = x.codexEffort ?? x.effort;
+  return validEffort(effort) ? effort : undefined;
 };
 
 /** 今天的只写几点，别的日子带上日期。 */

@@ -32,6 +32,7 @@ class Fake {
   replaceWith(n: Fake) { this.parent!.insertBefore(n, this); this.remove(); }
   get textContent(): string { return this.data + this.childNodes.map(n => n.hidden ? "" : n.textContent).join(""); }
   set textContent(s: string) { this.replaceChildren(s); }
+  get previousElementSibling() { const l = this.parent?.childNodes ?? []; return l[l.indexOf(this) - 1] ?? null; }
   get isConnected(): boolean { return true; }
   setAttribute(k: string, v: string) { this.attrs[k] = v; }
   getAttribute(k: string) { return this.attrs[k] ?? null; }
@@ -182,7 +183,7 @@ it("状态那一格：秒表、用时、原因、等到几点、一个点", () =
 });
 it("文件不在了只写那句话，别的看不了的还能存", async () => {
   const buttons = () => byId.get("pocket-layer")!.find("panel-content")[0]!.tags("button").map(b => b.textContent);
-  for (const [said, left] of [["文件已经不在了", []], ["This file is no longer there.", []], ["这种文件手机上看不了，可以存到手机", ["存到手机", "查看原文"]]] as const) {
+  for (const [said, left] of [["文件已经不在了", []], ["This file is no longer there.", []], ["这种文件手机上看不了，可以存到手机", ["改动", "原文", "重试", "存到手机"]]] as const) {
     bind(() => Promise.reject(Error(said)));
     F.diff("t", "a.ts", true);
     await vi.waitFor(() => expect(byId.get("pocket-layer")!.find("unread")[0]!.textContent).toBe(said));

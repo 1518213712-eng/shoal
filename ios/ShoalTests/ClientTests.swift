@@ -258,6 +258,38 @@ import XCTest
         XCTAssertNotNil(mac.wire.last("relay")); XCTAssertFalse(p.closed)
         XCTAssertEqual(mac.wire.got.compactMap { $0["id"] as? Int }, [2])
     }
+    func testPulseParksOnRelayAndRestartsOnDirect() {
+        live()
+        let offer: JSON = ["t": "rtc", "sdp": ["type":"offer", "sdp":"v=0"]]
+        mac.wire.say(offer)
+        let p = peers[0]
+        p.up(); p.onPulse("shoal:pulse")
+        mac.wire.say(["t":"look","display":"1","w":1440,"h":900,"link":"direct"])
+        clock.pass(1500)
+        XCTAssertNotNil(mac.wire.last("relay"))
+        mac.wire.say(["t":"look","display":"1","w":1440,"h":900,"link":"relay"])
+        mac.wire.jpeg(); client.relayDisplayed()
+        let count = p.motions.count
+        clock.pass(1000)
+        XCTAssertEqual(p.motions.count, count)
+        p.up()
+        mac.wire.say(["t":"look","display":"1","w":1440,"h":900,"link":"direct"])
+        clock.pass(150)
+        XCTAssertGreaterThan(p.motions.count, count)
+    }
+
+    func testLongRelaySkipsOffersUntilNetworkChanges() {
+        live()
+        mac.wire.say(["t":"look","display":"1","w":1440,"h":900,"link":"relay"])
+        let offer: JSON = ["t":"rtc","sdp":["type":"offer","sdp":"v=0"]]
+        for _ in 0..<6 { mac.wire.say(offer) }
+        XCTAssertEqual(peers.count, 4)
+        client.networkChanged()
+        XCTAssertNotNil(mac.wire.last("retry"))
+        mac.wire.say(offer)
+        XCTAssertEqual(peers.count, 5)
+    }
+
     func testDirectFailingFallsBack() {
         live(); mac.wire.say(["t": "rtc", "sdp": ["type": "offer", "sdp": "v=0"]]); peers[0].up(); mac.wire.say(["t": "look", "display": "1", "w": 1440, "h": 900, "link": "direct"])
         peers[0].onHealth(.shaky); clock.pass(200); peers[0].onHealth(.up); clock.pass(600)

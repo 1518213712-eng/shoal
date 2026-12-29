@@ -85,6 +85,8 @@ Quota: what is left with each provider and when it resets.
 
 Coding through an API still needs a matching CLI. Depending on the protocol and provider, that can be Claude Code, Codex, OpenCode, Qwen or Antigravity, and the CLI decides whether the connection can lead. Google Stitch is a separate design tool that needs no CLI and cannot lead.
 
+A Codex lead on a subscription can control Mac apps through Computer Use in the ChatGPT desktop app. Install and enable Computer Use in the desktop app’s settings. In macOS System Settings, grant Screen Recording and Accessibility to Codex Computer Use. Shoal doesn’t need those permissions for this feature. Codex workers and leads in plan-only mode can’t use Computer Use.
+
 ## Getting started
 
 You need an account that can lead: a Claude Code, Codex, Antigravity or Grok subscription, or an API key. Providers charge for usage as usual.
@@ -93,7 +95,7 @@ You need an account that can lead: a Claude Code, Codex, Antigravity or Grok sub
 
 [Releases](https://github.com/1518213712-eng/shoal/releases/latest) has one installer for the Mac and one for the iPhone.
 
-**Mac: `Shoal-0.3.4-arm64.dmg`**
+**Mac: `Shoal-0.3.5-arm64.dmg`**
 
 1. You need an Apple silicon Mac with macOS 13 or later.
 2. Open it and drag 群游 (Shoal) into Applications.
@@ -101,11 +103,11 @@ You need an account that can lead: a Claude Code, Codex, Antigravity or Grok sub
 
 If you would rather not run an app that isn't notarized, build it yourself.
 
-**iPhone: `Shoal-0.3.4-unsigned.ipa`**
+**iPhone: `Shoal-0.3.5-unsigned.ipa`**
 
 1. You need iOS 26 or later. If the browser is enough for you, there is nothing to install.
 2. The package is unsigned and won't install as it is. Sign it with your own signing tool first.
-3. If signing fails, use `Shoal-0.3.4-no-widget-unsigned.ipa`. The only thing it leaves out is the Home Screen widget.
+3. If signing fails, use `Shoal-0.3.5-no-widget-unsigned.ipa`. The only thing it leaves out is the Home Screen widget.
 
 You can also build the app with Xcode from [ios](ios/README.md). It is not on the App Store.
 

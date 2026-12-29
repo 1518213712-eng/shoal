@@ -32,7 +32,7 @@ struct Deck: View {
   private var left: CGFloat { min(width * 0.88, 348) }
   private var panel: Bool {
     m.panel != nil || p.list != nil || p.selection != nil || p.rename != nil || p.file != nil
-      || p.job != nil
+      || p.job != nil || p.planning
   }
   private var animation: Animation {
     calm ? .easeInOut(duration: 0.16) : .spring(response: 0.35, dampingFraction: 0.86)
@@ -90,6 +90,8 @@ struct Deck: View {
         PageBody(title: T("提醒"), done: { m.panel = nil }) { NoticePage(m: m) }.padding(frame.insets)
       } else if m.panel == .guide {
         Guide(mode: m.mode) { m.panel = nil }.padding(frame.insets)
+      } else if p.planning && p.file == nil && p.job == nil {
+        LanesPage(p: p).padding(frame.insets)
       } else if panel {
         Detail(p: p).padding(frame.insets)
       }
@@ -102,9 +104,12 @@ struct Deck: View {
       .overlay {
         HStack(spacing: 0) {
           if !panel && !p.board.active {
-            if p.page >= 0 {
-              Color.clear.frame(width: 24).contentShape(.rect).gesture(edge).padding(
-                .vertical, p.page == 0 ? 108 : 0)
+            if p.page == 0 {
+              Color.clear.frame(width: 24).contentShape(.rect).gesture(edge).padding(.vertical, 108)
+            } else if p.page == 1, !frame.side {
+              // 画面和触控板一直到最左边都是电脑的，只在上面状态那一段留着返回。
+              Color.clear.frame(width: 24, height: frame.stage.minY).contentShape(.rect).gesture(edge)
+                .frame(maxHeight: .infinity, alignment: .top)
             }
             Spacer()
             if p.page == 0 {
@@ -113,7 +118,7 @@ struct Deck: View {
           }
         }
       }
-      .overlay(alignment: .top) { TopLine(m: m, screen: p.page == 1 && !panel).padding(.top, frame.insets.top + (p.page == 1 && !panel ? 2 : 58)) }
+      .overlay(alignment: .top) { TopLine(p: p, screen: p.page == 1 && !panel).padding(.top, frame.insets.top + (p.page == 1 && !panel ? 2 : p.page == 0 && !panel && !p.home ? 94 : 58)) }
       .onChange(of: tracking) { if !tracking { finishDrag() } }
       .onChange(of: p.page, initial: true) {
         lamp.touched = CACurrentMediaTime()
@@ -193,11 +198,13 @@ struct Deck: View {
           p.page != 1)
       if p.page == 0 && !p.board.active, let ask = m.snap.asks.first {
         Button {
+          // 键盘开着时卡片不摆，先收起来。
+          UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
           m.goTo(ask)
         } label: {
           Fin().fill(Color.waiting).frame(width: 16, height: 14).frame(width: 44, height: 44)
         }.accessibilityLabel(T("等你的")).padding(.top, frame.insets.top + 39)
-          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
       }
     }
   }
@@ -220,29 +227,45 @@ struct Deck: View {
 
 /** 顶上浮着的一行：没接上时说一声，做完了什么也说一声。不占位置，底下的内容不动。 */
 private struct TopLine: View {
-  let m: AppModel, screen: Bool
+  let p: Pocket, screen: Bool
   @Environment(\.look) private var look
+  private var m: AppModel { p.m }
   var body: some View {
-    let hush = m.hush
+    let hush = m.hush, archived = hush == nil && p.archived != nil
     ZStack {
-      if let text = hush?.text ?? (screen ? nil : m.flash) {
-        HStack(spacing: 9) {
-          if hush?.spin == true { ProgressView().controlSize(.small).tint(look.ink) }
-          Text(text).fixedSize(horizontal: false, vertical: true)
-          if let button = hush?.button {
-            Button(button) { m.hushed() }.foregroundStyle(look.accent).fontWeight(.semibold).frame(minHeight: 44)
-          }
+      if let text = hush?.text ?? (archived ? T("已归档") : screen ? nil : m.flash) {
+        // 一行放不下，先把「回到哪台」缩成「返回」，再不行才折行。
+        ViewThatFits(in: .horizontal) {
+          line(text, hush, archived)
+          if hush?.back == true { line(text, hush, archived, brief: true) }
+          line(text, hush, archived, brief: hush?.back == true, wraps: true)
         }
+        // 它压在对话上面，字最大时也只占一小条。
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .font(.footnote.weight(.medium)).foregroundStyle(look.ink).multilineTextAlignment(.center)
-        .padding(.horizontal, 16).padding(.vertical, hush?.button == nil ? 8 : 0).frame(minHeight: 36)
+        .padding(.horizontal, 16).padding(.vertical, hush?.button == nil && !archived ? 8 : 0).frame(minHeight: 36)
         .pane(17, small: true).padding(.horizontal, 16)
         .accessibilityElement(children: .contain).accessibilityIdentifier("hush")
         .transition(.opacity)
       }
     }
-    .animation(.smooth(duration: 0.25), value: hush)
-    .allowsHitTesting(hush?.button != nil)
+    .animation(.smooth(duration: 0.25), value: hush).animation(.smooth(duration: 0.25), value: archived)
+    .allowsHitTesting(hush?.button != nil || archived)
+    .onChange(of: archived) { if archived { UIAccessibility.post(notification: .announcement, argument: T("已归档")) } }
     .onChange(of: hush?.text) { if let text = hush?.text { UIAccessibility.post(notification: .announcement, argument: text) } }
+  }
+  private func line(_ text: String, _ hush: AppModel.Hush?, _ archived: Bool, brief: Bool = false, wraps: Bool = false) -> some View {
+    HStack(spacing: 9) {
+      if hush?.spin == true { ProgressView().controlSize(.small).tint(look.ink) }
+      Text(text).lineLimit(wraps ? nil : 1).fixedSize(horizontal: !wraps, vertical: true)
+      if let button = hush?.button {
+        Button(brief ? T("返回") : button) { m.hushed() }.foregroundStyle(look.accent).fontWeight(.semibold).frame(minHeight: 44)
+          .fixedSize(horizontal: !wraps || brief, vertical: true).accessibilityLabel(button)
+      } else if archived {
+        Button(T("撤销归档")) { p.unarchive() }.foregroundStyle(look.accent).fontWeight(.semibold).frame(minHeight: 44)
+          .accessibilityIdentifier("unarchive")
+      }
+    }
   }
 }
 

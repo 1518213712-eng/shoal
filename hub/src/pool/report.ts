@@ -11,6 +11,8 @@ const aside = [
   /(?:没有|无|(?<!\d)0\s*[个条项处]?)\s*(?:失败|未完成|未通过|没通过|未解决|未验|未测|未跑)/g,
   /(?:改|修|修复)前[^，。；\n]{0,16}失败|旧(?:实现|代码|版本?)[^，。；\n]{0,16}失败/g,
   /(?:写入?|读取?|保存|重试|启动|清理|删除|同步|连接|登录|请求|发送|查询|复制|刷新|下载|上传|加载|更新)失败(?=时|后|或|也|都|仍|会|的|不|再|就|、)/g,
+  // 「失败照常发送」「失败时还原」说的是出错了怎么办。
+  /(?<=^|[，。；、｜|：:（(\s])失败(?=时|后|则|就|会|照|自动|直接|不(?:影响|重试|报错|阻塞|中断))/gm,
   /\b(?:after|on|when|if|for|handles?|retry|retries)\s+(?:(?:a|an|the|any)\s+)?(?:\w+\s+)?fail(?:ed|ures?|s)\b|\bfail(?:ed|s|ing)\s+(?:before|without|prior)\b/gi,
 ];
 const checkedText = (text: string) => aside.reduce((left, rx) => left.replace(rx, part => " ".repeat(part.length)), text);

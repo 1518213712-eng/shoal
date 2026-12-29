@@ -1,14 +1,9 @@
 import SwiftUI
 import WidgetKit
 
-/**
- 给小组件写快照。应用开在前面时人看不见小组件，只记着；退到后台那一刻写，之后变了才写，一分钟最多一次。
- 不够一分钟的先等着。等不到就被系统停掉也不要紧：小组件上是上一份，会自己写明是几分钟前的。
- */
+// 普通变化合并五分钟，待确认和完成立即写。没变化就让组件显示上次更新的时间。
 @MainActor final class Feed {
-    static let gap = 60_000.0
-    /** 在后台一直连着、什么都没变：隔这么久重写一次时间，不然一小时后会被当成旧的。 */
-    static let beat = 30 * 60_000.0
+    static let gap = 300_000.0
     private let clock: Clock, file: URL?, box: UserDefaults
     private let reload: () -> Void
     /** 眼下的数。说不准就是空的，那就还用上一份。 */
@@ -28,32 +23,42 @@ import WidgetKit
     func touched() {
         guard file != nil else { return }
         if let origin = box.string(forKey: "glance"), !keeps(origin) { clear() }
-        if let now = read() { box.set(now.origin, forKey: "glance"); next = now.glance }
-        if away { push(Self.beat) }
+        if let now = read() {
+            if box.string(forKey: "glance") != now.origin { box.set(now.origin, forKey: "glance") }
+            next = now.glance
+        }
+        if away { push() }
     }
     func leave() {
         guard file != nil, !away else { return }
         away = true
-        if let now = read() { next = now.glance }
-        push(Self.gap)
+        touched()
     }
     func back() { away = false; timer?.cancel(); timer = nil }
-    /** old：内容没变时，时间差出多少才值得重写。 */
-    private func push(_ old: Double) {
+    private func push() {
         guard let next, let file else { return }
-        timer?.cancel(); timer = nil
-        guard sent.map({ !next.same($0) || next.at.timeIntervalSince($0.at) * 1000 >= old }) ?? true else { return wait(Self.beat) }
+        guard let sent else { return write(next, file) }
+        if next.same(sent) { timer?.cancel(); timer = nil; return }
+        let urgent = next.ask != sent.ask || next.work < sent.work ||
+            next.talk != sent.talk || (next.rows.first?.title == nil && sent.rows.first?.title != nil)
         let left = sentAt + Self.gap - clock.now
-        if left > 0 { return wait(left) }
+        if left > 0 && !urgent {
+            if timer == nil {
+                timer = clock.after(left) { [weak self] in self?.timer = nil; self?.touched() }
+            }
+            return
+        }
+        write(next, file)
+    }
+    private func write(_ next: Glance, _ file: URL) {
+        timer?.cancel(); timer = nil
         guard (try? next.save(file)) != nil else { return }
         sent = next; sentAt = clock.now; writes += 1
         #if DEBUG
         Common.log("write")
         #endif
         reload()
-        wait(Self.beat)
     }
-    private func wait(_ ms: Double) { timer = clock.after(ms) { [weak self] in self?.touched() } }
     private func clear() {
         timer?.cancel(); timer = nil
         box.removeObject(forKey: "glance")
@@ -73,7 +78,7 @@ import WidgetKit
 extension AppModel {
     var glance: (origin: String, glance: Glance)? {
         // 在后台重新接上的，对话要等有事时才问一次，没问到之前那几个数是旧的
-        guard demo == nil, live, client.desk.opened, let desk = client.desk.recent.desk else { return nil }
+        guard demo == nil, live, let desk = backgroundDesk ?? (client.desk.opened ? client.desk.recent.desk : nil) else { return nil }
         let talks = desk.talks.filter { $0.gone == nil }
         let ask = talks.filter { t in t.state == .ask || t.jobs.contains { $0.state == .ask } }
         let work = talks.filter { t in t.state == .work && t.wait == nil && !ask.contains { $0.id == t.id } }

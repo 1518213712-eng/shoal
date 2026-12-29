@@ -61,6 +61,16 @@ import XCTest
         XCTAssertEqual(press("q", .pick("3")), .toggled); XCTAssertEqual(press("q", .pick("1")), .toggled); XCTAssertEqual(press("q", .pick("2")), .toggled); XCTAssertEqual(press("q", .pick("2")), .toggled)
         XCTAssertEqual(gate.face(gate.card("q")!), .confirmPicked(2)); clock.pass(1000); XCTAssertEqual(press("q", .allow), .answer(ok: true, picks: ["1", "3"]))
     }
+    /** 小屏上选项要滚着看：刚停稳就勾要算数，正在滚的不算，确认那一下还是要停稳。 */
+    func testTickingRightAfterScrolling() {
+        let q = Ask(id: "q", who: "c", title: "哪几样", question: true, options: [.init(title: "1"), .init(title: "2")], multi: true); show([q]); _ = press("q", .allow); clock.pass(1000)
+        gate.scrolling(true); XCTAssertEqual(press("q", .pick("1")), .nothing); gate.scrolling(false)
+        XCTAssertEqual(press("q", .pick("1")), .toggled); gate.moved()
+        gate.down("q", .pick("2")); gate.moved(); clock.pass(60); XCTAssertEqual(gate.up("q", .pick("2")), .toggled)
+        gate.down("q", .pick("2")); gate.scrolling(true); gate.scrolling(false); XCTAssertEqual(gate.up("q", .pick("2")), .nothing, "按着滑走了")
+        gate.moved(); XCTAssertEqual(press("q", .allow), .nothing, "回答还是要停稳"); clock.pass(1000)
+        XCTAssertEqual(press("q", .allow), .answer(ok: true, picks: ["1", "2"]))
+    }
     /** 旁白没有按下这一步，但看没看全、是不是刚露面照样管。 */
     func testVoiceOverFollowsTheSameRules() {
         gate.update([run], live: true); XCTAssertEqual(gate.up("a", .allow, voice: true), .expand); XCTAssertEqual(gate.up("a", .allow, voice: true), .scrollOn); gate.scrolled("a", below: false)

@@ -413,6 +413,7 @@ it("真实后台和加密网关，假外壳、引擎、电源、剪贴板与两�
 
 interface Screen { dark: boolean; locked: boolean }
 async function stand(o: { now?: () => number } = {}) {
+  let pushDesk: (msg: import("../../../product/desk").PushMsg) => void;
   const dir = fs.mkdtempSync(join(os.tmpdir(), "stay-")), path = (s: string) => join(dir, s);
   const sockets: WebSocket[] = [], logs: string[] = [], helped: string[] = [], who: Who[] = [];
   const read = (s: string) => fs.existsSync(path(s)) ? fs.readFileSync(path(s), "utf8") : "";
@@ -433,14 +434,14 @@ async function stand(o: { now?: () => number } = {}) {
     dir, home: dir, helper, phoneDir: dir, now: o.now, lang: () => "zh", log: s => logs.push(s), cloudflared: () => cf,
     addresses: () => [], network: async () => undefined, reach: async () => true,
     // 只答两样：平常的调用，和点熄屏
-    desk: () => ({
+    desk: send => { pushDesk = send; return {
       opened: true, close: async () => {}, local: <T>(fn: () => T) => fn(),
       call: async (m: { n: number; do: string; arg: { do?: string } }) => {
         helped.push(m.do);
         if (m.arg.do === "dark") show({ dark: true });
         return { t: "back", n: m.n, ok: true, data: { did: m.do } };
       },
-    }) as unknown as DeskSession,
+    } as unknown as DeskSession; },
   });
   r.onPeer(w => who.push(w));
   // 采集窗口：平时一叫就出画面，bad 时每次都说采不到
@@ -468,6 +469,7 @@ async function stand(o: { now?: () => number } = {}) {
   type Phone = Awaited<ReturnType<typeof connect>>;
   return {
     r, dir, eye, watch, show, devices, logs, who, helped, sockets, screens,
+    event: () => pushDesk({ t: "push", p: { t: "talk-gone", id: "a" } }),
     base: () => read("base").trim(), pid: (s: "pid" | "tunnel" = "pid") => Number(read(s)), lines: () => read("lines").trim().split("\n"),
     falls: () => read("falls").length, touch: (s: string) => fs.writeFileSync(path(s), ""), rm: (s: string) => fs.rmSync(path(s), { force: true }),
     phone: (i = 0, hidden = false) => connect(read("base").trim(), devices[i]!, sockets, "desk", origin, "app", hidden),
@@ -483,6 +485,27 @@ async function stand(o: { now?: () => number } = {}) {
   };
 }
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+it("按键保护只记结果和数量，手机断开后仍记下助手最后的撤除回话", async () => {
+  const s = await stand();
+  try {
+    fs.writeFileSync(join(s.dir, "helper"), `#!${process.execPath}
+const tell = (state, taps) => console.log(JSON.stringify({k:"keyGuard", state, taps, app:"private-app", key:"private-key"}));
+tell("failed", 3);
+tell("on private-app", 2);
+for (const n of [1, 2.5, "2 private-key", null]) tell("on", n);
+tell("on", 2);
+process.stdin.resume().on("end", () => tell("off", 2));
+`);
+    const p = await s.phone();
+    const lines = () => s.logs.filter(line => line.includes("key guard"));
+    await until(() => lines().includes("remote: key guard on taps 2"));
+    p.ws.close();
+    await until(() => lines().includes("remote: key guard off taps 2"));
+    expect(lines()).toEqual(["remote: key guard failed taps 3", "remote: key guard on taps 2", "remote: key guard off taps 2"]);
+    expect(s.logs.join("")).not.toMatch(/private-app|private-key/);
+  } finally { await s.close(); }
+});
 
 it("采集窗口断开、连报五次采不到、助手被杀、屏幕黑了又亮：始终是同一条连接，画面自己回来", async () => {
   const s = await stand();
@@ -688,6 +711,28 @@ it("点亮、锁屏、解锁的回话；没人连着时临时起一个助手；�
       expect(fs.readFileSync(join(s.dir, f), "utf8").includes(PASS), f).toBe(false);
   } finally { await s.close(); }
 }, 30000);
+
+it("退到后台停掉对话订阅的推送，第二次 rest 能撤回提醒", async () => {
+  const s = await stand();
+  try {
+    const p = await s.phone();
+    const events = () => p.messages.filter(m => m.t === "push" && m.p.t === "talk-gone").length;
+    s.event();
+    await until(() => events() === 1);
+    p.send({ t: "rest", tell: true });
+    await until(() => !!s.r.state().phone?.idle);
+    s.event();
+    p.send({ t: "rest" });
+    p.send({ t: "ping", at: 123 });
+    await until(() => p.messages.some(m => m.t === "pong" && m.at === 123));
+    expect(events()).toBe(1);
+    expect(await s.r.note(s.devices[0]!.id, { t: "note", id: "n", kind: "done", title: "a", body: "b" })).toBe(false);
+    p.send({ t: "look" });
+    await until(() => !s.r.state().phone?.idle);
+    s.event();
+    await until(() => events() === 2);
+  } finally { await s.close(); }
+});
 
 it("后台等提醒的过了十分钟还在，不等的收掉但能立刻回来；别的设备要用就让给它", async () => {
   const s = await stand();

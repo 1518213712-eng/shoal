@@ -145,7 +145,7 @@ export function submit() {
     f = S.files,
     boss = who(),
     aside = !!waiting();
-  const { retry, finish } = beginSend(JSON.stringify([project().id, target().of?.id, S.who, boss]));
+  const { retry, finish } = beginSend(boss);
   launch(t, boss);
   editor.expandedDraft = false;
   S.files = [];

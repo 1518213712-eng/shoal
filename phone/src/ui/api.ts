@@ -1,6 +1,6 @@
 import type { Can, Desk } from "../../../product/desk";
 import type { ClientLike } from "../demo";
-import { t, toast, button, el, small, type Word } from "./base";
+import { t, toast, button, el, row, small, type Word } from "./base";
 export let client: ClientLike;
 export let desk: Desk;
 export function bind(c: ClientLike) { client = c; }
@@ -13,6 +13,23 @@ export const offline = () => client.snapshot().phase !== "live";
 export function whenBack(page: HTMLElement, draw: () => void) {
   const back = () => { if (page.isConnected) draw(); document.removeEventListener("desk-loaded", back); };
   document.addEventListener("desk-loaded", back);
+}
+/** 取东西的那一格：慢了写「正在读取」，没取到就在原位给「重试」。取到了自己走开。 */
+export function fetching(get: () => Promise<unknown>, extra: () => HTMLElement[] = () => []) {
+  const box = el("div", "fetching");
+  box.setAttribute("role", "status");
+  function go() {
+    box.replaceChildren();
+    const timer = window.setTimeout(() => box.replaceChildren(small(t("正在读取"))), 300);
+    get().then(() => box.remove(), e => {
+      if (!box.isConnected) return;
+      box.replaceChildren(el("p", "unread", e instanceof Error && e.message || t("稍后再试")));
+      box.append(row(button(t("重试"), go), ...extra()));
+      if (offline()) whenBack(box, go);
+    }).finally(() => clearTimeout(timer));
+  }
+  go();
+  return box;
 }
 export const problem = (e: unknown) => toast(e instanceof Error ? e.message : t("稍后再试"));
 export function run(fn: () => Promise<unknown>) { void fn().catch(problem); }

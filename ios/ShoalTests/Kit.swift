@@ -72,6 +72,8 @@ final class FakeClock: Clock {
         guard isOpen, let f = channel?.open(bytes), let m = try? JSONSerialization.jsonObject(with: Data(f.body)) as? JSON else { return XCTFail("解不开手机发来的") }
         let first = got.isEmpty
         got.append(m)
+        // 只连这一次的说了再见，电脑当场就不认它的口令了
+        if m["t"] as? String == "bye", frame["d"] == nil { mac.token = "" }
         if first { mac.arrived(self, device: frame["d"] as? String) }
     }
     func say(_ m: JSON) { guard isOpen, let c = channel else { return }; onData(c.seal(FrameKind.json, encode(m))) }
@@ -90,7 +92,8 @@ final class FakeClock: Clock {
     var wire: FakeWire { wires.last! }
     func dial(_ origin: String) -> Wire { let w = FakeWire(origin, self); wires.append(w); return w }
     func arrived(_ w: FakeWire, device: String?) {
-        if device != nil || w.hello["token"] as? String == token { ok(w) } else { w.say(["t": "wait"]) }
+        let back = w.hello["token"] as? String
+        if device != nil || back == token { ok(w) } else { w.say(back == nil ? ["t": "wait"] : ["t": "no", "why": "used"]) }
     }
     func ok(_ w: FakeWire, keep: DeviceKey? = nil) {
         var m: JSON = ["t": "ok", "token": token, "mac": "Mac", "displays": [["id": "1", "name": "A", "w": 1440, "h": 900], ["id": "2", "name": "B", "w": 1920, "h": 1080]], "display": "1", "ice": [], "water": water]

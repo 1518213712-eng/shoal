@@ -5,6 +5,8 @@ import { Download, Dropped, mb, MOST, room, save, Upload } from "./carry";
 type Progress = (bytes: number, total: number) => boolean;
 let resume: (() => void) | undefined;
 export function continueTransfer() { resume?.(); }
+/** 换了一台电脑：给上一台没传完的不能接着往这台传。有这样的回 true。 */
+export function dropTransfer() { const had = !!resume; resume = undefined; return had; }
 /** 一整页的进度：对话里发附件、存文件用。中转站放东西是排队的，在 shelf.ts。 */
 function transfer(work: (progress: Progress) => Promise<void>, cancel?: () => void) {
   const d = panel(t("传输中")), bar = el("progress"), caption = small(""), retry = button(t("继续传输"), start);
@@ -70,18 +72,44 @@ export async function download(pick: () => Promise<Parcel>, known?: { name: stri
     toast(t("已核对 SHA-256"));
   }, () => void sink?.abort().catch(() => {}));
 }
-function attachOne(file: File, attach: (path: string) => void) {
-  if (file.size > MOST)
-    return toast(t("单个文件不能超过 1 GB"));
-  const up = new Upload(file);
+/** 一句话最多带几件，电脑也只收这么多。 */
+const FULL = 20;
+/** 照片的小图。传完手里就没有原图了，所以传之前先做好；只在内存里，重开以后写名字。 */
+const thumbs = new Map<string, string>();
+export const thumbOf = (path: string) => thumbs.get(path);
+async function thumb(file: File) {
+  if (!file.type.startsWith("image/")) return;
+  try {
+    const pic = await createImageBitmap(file), c = document.createElement("canvas"), side = Math.min(pic.width, pic.height);
+    c.width = c.height = 144;
+    c.getContext("2d")!.drawImage(pic, (pic.width - side) / 2, (pic.height - side) / 2, side, side, 0, 0, 144, 144);
+    pic.close();
+    return c.toDataURL("image/jpeg", .8);
+  } catch { /* 这个浏览器认不出的格式，照文件的样子写名字 */ }
+}
+/** 一次选的几件放到哪：那份草稿已经有几件，怎么添一件。 */
+export interface Basket { used(): number; add(path: string): void }
+/** 一件一件传，传到一半断了从那一件接着来。 */
+function attachAll(picked: File[], to: Basket) {
+  const files = picked.filter(f => f.size <= MOST).slice(0, Math.max(0, FULL - to.used()));
+  if (picked.some(f => f.size > MOST)) toast(t("单个文件不能超过 1 GB"));
+  else if (files.length < picked.length) toast(t("一次最多 20 个附件"));
+  if (!files.length) return;
+  const total = files.reduce((n, f) => n + f.size, 0);
+  let i = 0, before = 0, up = new Upload(files[0]!);
   transfer(async progress => {
-    const path = await up.run(at => progress(at, file.size));
-    attach(path);
+    while (i < files.length) {
+      const file = files[i]!, small = await thumb(file), path = await up.run(at => progress(before + at, total));
+      if (small) thumbs.set(path, small);
+      to.add(path);
+      before += file.size;
+      if (++i < files.length) up = new Upload(files[i]!);
+    }
     close();
-    toast(t("已核对 SHA-256"));
+    if (files.length === picked.length) toast(t("已核对 SHA-256"));
   }, () => up.drop());
 }
-export function fileDrop(target: HTMLElement, attach: (path: string) => void) {
+export function fileDrop(target: HTMLElement, basket: () => Basket) {
   target.ondragover = e => {
     if (!e.dataTransfer?.types.includes("Files")) return;
     e.preventDefault();
@@ -97,8 +125,7 @@ export function fileDrop(target: HTMLElement, attach: (path: string) => void) {
     e.preventDefault();
     e.stopPropagation();
     if (!can("files")) return;
-    if (files.length !== 1) return toast(t("请一次拖入一个文件"));
-    attachOne(files[0], attach);
+    attachAll([...files], basket());
   };
 }
 /** 从系统里挑文件。accept 是空的就什么都能挑。 */
@@ -112,7 +139,8 @@ export function choose(accept: string, got: (files: File[]) => void, more = fals
   input.onchange = () => { if (input.files?.length) got([...input.files]); };
   input.click();
 }
-export function chooseFile(attach: (path: string) => void) {
-  const d = menu(t("添加附件")), one = (files: File[]) => attachOne(files[0], attach);
-  d.append(option("照片", "photo", () => choose("image/*", one)), option("拍照", "camera", () => choose("image/*", one, false, true)), option("文件", "file", () => choose("", one)));
+export function chooseFile(to: Basket) {
+  if (to.used() >= FULL) return toast(t("一次最多 20 个附件"));
+  const d = menu(t("添加附件")), got = (files: File[]) => attachAll(files, to);
+  d.append(option("照片", "photo", () => choose("image/*", got, true)), option("拍照", "camera", () => choose("image/*", got, false, true)), option("文件", "file", () => choose("", got, true)));
 }

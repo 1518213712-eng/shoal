@@ -2,12 +2,19 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { hire, killTree, sweep } from "./own";
+import { hire as launch, killTree, sweep } from "./own";
 
 const inspect = vi.hoisted(()=>vi.fn());
 const listProcesses = vi.hoisted(()=>vi.fn());
 vi.mock("node:child_process", async (load) => ({ ...await load<typeof import("node:child_process")>(), execFileSync:inspect, execFile:listProcesses }));
-afterEach(()=>{ vi.restoreAllMocks(); inspect.mockReset(); });
+// 上一条的进程没关干净，采样定时器就不会重新开始，下一条会偶尔失败。
+const closed: Promise<unknown>[] = [];
+const hire: typeof launch = (...args) => {
+  const child = launch(...args);
+  closed.push(new Promise(done => child.once("close", done)));
+  return child;
+};
+afterEach(async ()=>{ vi.restoreAllMocks(); inspect.mockReset(); await Promise.all(closed.splice(0)); });
 
 it("只处理启动时间相符的记录，跳过错乱数据、已重用的 PID 和无法核对的进程",()=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),"shoal-sweep-"));

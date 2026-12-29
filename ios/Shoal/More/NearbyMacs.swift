@@ -111,13 +111,21 @@ struct WakePanel: View {
     let browser: Discovery
     var direct = Set<String>()
     var denied = false
+    /** 这个 Wi‑Fi 里问过一遍了。没问过、不让问的，不能说它不在。 */
+    private(set) var asked = false
     init(_ browser: Discovery? = nil) { self.browser = browser ?? Nearby() }
     func scan(_ list: [Mac]) {
         browser.find(Set(list.compactMap(\.near))) { [weak self] answers in
             guard let self else { return }
             denied = browser.denied
+            asked = !denied
             direct = Set(list.filter { mac in answers.contains { $0.matches(mac.near ?? "") } }.map(\.origin))
         }
+    }
+    func note(_ mac: Mac) -> String {
+        if mac.asleep == true { return "它睡着了" }
+        if direct.contains(mac.origin) { return "可直连" }
+        return asked && mac.near != nil ? "不在同一个 Wi‑Fi，点按连接" : "点按连接"
     }
     func ordered(_ list: [Mac]) -> [Mac] {
         list.sorted {
@@ -146,7 +154,7 @@ struct NearbyMacs: View {
                                 DeskIcon(sleeping ? "moon":"display").foregroundStyle(here ? look.accent:look.soft)
                                 VStack(alignment:.leading,spacing:4) {
                                     Text(mac.name).font(.headline)
-                                    Text(T(sleeping ? "它睡着了" : here ? "可直连" : "未找到电脑")).font(.footnote)
+                                    Text(T(state.note(mac))).font(.footnote)
                                     if let seen = mac.seen {
                                         Text(L("home.seen",name:Progress.ago(seen.timeIntervalSince1970*1000,now:Date.now.timeIntervalSince1970*1000)))
                                             .font(.footnote).foregroundStyle(look.soft)

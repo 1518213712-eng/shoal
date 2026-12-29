@@ -51,7 +51,8 @@ struct MoreLabel: View {
         return list
     }
     func run(_ item: Action,_ m: AppModel) {
-        m.panel = nil
+        // 音量、切歌常要连着按几下，页留着，轻震一下算回话。
+        if item.media == nil { m.panel = nil } else { m.feel.no() }
         guard m.demo == nil, m.active, !m.locked else { return }
         if let key = item.input { m.client.input(key) }
         else if let media = item.media { m.client.media(media) }

@@ -19,7 +19,7 @@ import {
   lively,
   PoolState,
 } from "./state";
-import { getMember, usable, workerEffort, workerFast, leadChoice, modelOf } from "./models";
+import { getMember, usable, supportsWorkerEffort, workerEffort, workerFast, leadChoice, modelOf } from "./models";
 import { lanesOf } from "./lanes";
 import { getProject, folder } from "./projects";
 import { refresh, num } from "./settle";
@@ -28,7 +28,8 @@ import { handoffText } from "./pause";
 import { slotKey, projectAt, rootOf, keep } from "./quota";
 
 export function dispatch(ctx: PoolState, s: Saved, a: Record<string, unknown>, listed?: string[]): string {
-  if (s.talk.mode === "solo") return bad("The user wants you to do this yourself.");
+  if (s.talk.mode === "solo") return bad("The user switched to solo mode. Do not dispatch. Existing jobs will report back. Do remaining work yourself.");
+  if (lively(ctx, s).dispatchOff) return bad("Team mode starts next turn. Do not dispatch this turn.");
   const list = (Array.isArray(a.jobs) ? a.jobs : []) as Record<string, unknown>[],
     lanes = lanesOf(ctx, s.talk),
     p = getProject(ctx, s.talk.project);
@@ -88,13 +89,22 @@ export function dispatch(ctx: PoolState, s: Saved, a: Record<string, unknown>, l
     const skillFiles = skills.map((n) => available.get(n)!);
     // who 可以是「codex」，也可以带模型「codex@gpt-6.3-astra」（同一家在这一类里排了两个模型时）
     const [named, wmodel] = str(x.who) ? String(x.who).split("@") : [];
-    const slots = [...lane.team, ...lane.spare];
+    // 旧表和刷新后的模型清单也可能让两格指向同一个执行会话。
+    const keys = new Set<string>();
+    const unique = (v: Slot) => {
+      const key = slotKey(ctx, v);
+      if (keys.has(key)) return false;
+      keys.add(key);
+      return true;
+    };
+    const primary = lane.team.filter(unique), backups = lane.spare.filter(unique);
+    const slots = [...primary, ...backups];
     const previous = source && getMember(ctx, source.who);
     const wid = named ?? (previous && previous.state !== "missing" &&
       (previous.agent?.call || slots.some(v => v.who === previous.id)) ? previous.id : undefined);
     const ok = (l: Slot[]) => l.filter((v) => usable(ctx, v.who, v.model)),
       own = wid ? getMember(ctx, wid) : undefined,
-      spare = ok(lane.spare);
+      spare = ok(backups);
     const design = isStitch(own);
     if (design && skills.length) {
       no("Stitch cannot read local skills. Include the instructions in task.");
@@ -152,7 +162,7 @@ export function dispatch(ctx: PoolState, s: Saved, a: Record<string, unknown>, l
     let team: Slot[],
       tied: Slot[] = [];
     if (str(x.who) || wid) {
-      const match = slots.filter((v) => v.who === wid && (!wmodel || v.model === wmodel));
+      const match = slots.filter((v) => v.who === wid && (!wmodel || (own && modelOf(own, v.model) === wmodel)));
       const oldModel = original && own && source?.who === wid && !wmodel && modelOf(own, original.model) === original.model
         ? original.model : undefined;
       const inLane = match.find(v => oldModel && v.model === oldModel) ??
@@ -173,14 +183,12 @@ export function dispatch(ctx: PoolState, s: Saved, a: Record<string, unknown>, l
       }
       team = [source && model && (slot.model || model !== modelOf(own)) ? { ...slot, model } : slot];
     } else if (!source && lane.how === "all") {
-      const t1 = ok(lane.team);
-      const key = (v: Slot) => `${v.who}/${modelOf(getMember(ctx, v.who)!, v.model)}`,
-        had = new Set(t1.map(key));
-      team = [...t1, ...spare.filter((v) => !had.has(key(v))).slice(0, lane.team.length - t1.length)];
+      const t1 = ok(primary);
+      team = [...t1, ...spare.slice(0, primary.length - t1.length)];
     }
     // 挑一个：手上活最少的；一样闲就按表里的先后
     else {
-      const available = ok(lane.team);
+      const available = ok(primary);
       const candidates = (available.length ? available : spare).sort((v, w) => load(v) - load(w));
       team = candidates.slice(0, 1);
       tied = candidates.slice(1).filter((v) => load(v) === load(team[0]!));
@@ -190,7 +198,7 @@ export function dispatch(ctx: PoolState, s: Saved, a: Record<string, unknown>, l
       continue;
     }
     const pair = team.length > 1 ? newId("x") : undefined,
-      requested = x.effort === undefined ? undefined : validEffort(x.effort) ? x.effort : "medium",
+      requested = validEffort(x.effort) ? x.effort : undefined,
       requestedFast = typeof x.fast === "boolean" ? x.fast : undefined;
     for (const [i, first] of team.entries()) {
       const job: Job = {
@@ -235,10 +243,11 @@ export function dispatch(ctx: PoolState, s: Saved, a: Record<string, unknown>, l
           : undefined;
       const slot = (team[i] = reuse ?? first);
       const rawSlot = looseSlot(slot),
-        fixedEffort = slotEffort(rawSlot) ?? requested,
+        wanted = slotEffort(rawSlot) ?? requested,
         fixedFast = rawSlot.fast ?? requestedFast;
       const m = getMember(ctx, slot.who)!,
-        model = modelOf(m, slot.model);
+        model = modelOf(m, slot.model),
+        fixedEffort = wanted && supportsWorkerEffort(ctx, m, slot.model || model, wanted) ? wanted : undefined;
       const inherited = brief?.effort ?? original?.codexEffort ?? original?.effort ?? lead.effort;
       const effort = workerEffort(ctx, m, model, fixedEffort, inherited);
       const fast = workerFast(ctx, m, model, fixedFast, lead.fast);
@@ -268,7 +277,7 @@ export function dispatch(ctx: PoolState, s: Saved, a: Record<string, unknown>, l
         perm: lively(ctx, s).active?.perm ?? s.talk.perm,
         direct: !!own?.agent?.call && ![...lane.team, ...lane.spare].some((v) => v.who === slot.who),
         ...(skills.length ? { skillFiles } : {}),
-        spare: [...lane.team, ...lane.spare].filter((v) => !team.some((w) => w.who === v.who && w.model === v.model)),
+        spare: slots.filter((v) => !team.some((w) => slotKey(ctx, w) === slotKey(ctx, v))),
         look,
         writes,
         ...(handoff ? { handoff } : {}),

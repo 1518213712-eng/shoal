@@ -80,6 +80,7 @@ struct PairPage: View {
                     if p.code != nil { Text(T("5 分钟内有效，到时候会自己换一个")).font(.footnote).foregroundStyle(look.soft).opacity(p.matched ? 0 : 1) }
                     VStack(spacing: 4) {
                         if p.code != nil { WideButton(title: T("换一个码"), icon: "refresh", main: false) { m.client.askCode() }.accessibilityIdentifier("newCode").opacity(p.matched ? 0 : 1).disabled(p.matched) }
+                        if m.swapping != nil { SwapBack(m: m) }
                         Button { m.leave() } label: {
                             Text(L("common.home")).font(.headline).foregroundStyle(look.soft).frame(maxWidth: .infinity, minHeight: 48).contentShape(.rect)
                         }.buttonStyle(.plain).accessibilityIdentifier("stop")

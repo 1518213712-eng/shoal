@@ -1,4 +1,4 @@
-import type { CallMsg, Desk, DeskPush, DeskItem, DeskTalk } from "../../product/desk";
+import type { CallMsg, Desk, DeskLane, DeskPush, DeskItem, DeskTalk, LanePick } from "../../product/desk";
 import type { RemoteClient } from "./client";
 import type { Reminder } from "../../product/extras";
 import { Sha256 } from "./digest";
@@ -55,8 +55,20 @@ export function simulator(push: (p: DeskPush) => void, mac: () => { dark: boolea
     ["s3", "image", "week-card.jpg", 42, "iPhone", 2411724],
     ["s4", "file", "forecast.zip", 190, "iPad", 38587597],
   ] as const).map(([id, kind, name, ago, from, size]): TrayItem => ({ id, kind, name, size, at: start - ago * 60000, from: from === "mac" ? { id: "mac", name: "MacBook Pro", kind: "mac" } : { id: from, name: from, kind: "phone" }, ...(kind === "text" ? { text: name } : {}) }));
-  const update = (talk: DeskTalk) => push({ t: "talk", talk });
+  // 真电脑每次发来的都是新的一份，这里也不能让页面和它共用一个对象
+  const update = (talk: DeskTalk) => push({ t: "talk", talk: structuredClone(talk) });
+  /** ?lag 慢多少毫秒，?deny 头一次不成的是哪几样：好看清楚等着和没成的样子。 */
+  const lag = Number(q.get("lag")), deny = new Set((q.get("deny") ?? "").split(",")), received = new Map<string, string>();
+  /** 演示的分工表。存着 Ultra 的那格是电脑上定的，手机上原样摆着。 */
+  const table = (): DeskLane[] => [
+    { id: "code", name: t("实现功能"), hint: t("新功能，要自己跑通"), team: [{ who: "openai", model: "GPT-6.3 Astra", effort: "ultra" }, { who: "claude" }] },
+    { id: "look", name: t("简单改动"), hint: t("改一两处，看得见对错"), team: [{ who: "antigravity", model: "Gemini 4 Neon", effort: "high" }] },
+    { id: "find", name: t("调研搜索"), hint: t("查资料、比方案"), team: [{ who: "xai" }] },
+  ];
+  const own = (now: DeskLane[] | undefined, picks?: LanePick[] | null) => picks === undefined ? now : picks === null ? undefined : (now ?? table()).map(l => ({ ...l, team: picks.find(p => p.id === l.id)?.team ?? l.team }));
   async function respond(m: CallMsg) {
+    if (lag && !m.do.startsWith("desk.put")) await new Promise(ok => setTimeout(ok, lag));
+    if (deny.delete(m.do)) throw Error(t("请求超时"));
     const at = Date.now();
     switch (m.do) {
       case "desk.open": {
@@ -93,6 +105,10 @@ export function simulator(push: (p: DeskPush) => void, mac: () => { dark: boolea
               models:[["Opus 5.5","GPT-6.3 Astra","Gemini 4 Neon","Grok 4.7","OpenCode","MiniMax"][i],"Sonnet 5.5","Haiku 5.5"].map(id=>({id,name:id,efforts:["low","medium","high","max"]}))};
           })};
         if (!q.has("old")) {
+          desk.lanes = table();
+          desk.sendId = true;
+          // 这一家当不了总控
+          delete desk.members.at(-1)!.lead;
           projects.forEach((p, i) => Object.assign(p, { at: at - i * 3600000 }));
           crowd = cases(q.get("case") ?? "", lang, desk, threads);
         }
@@ -119,17 +135,20 @@ export function simulator(push: (p: DeskPush) => void, mac: () => { dark: boolea
         return { hits: desk.talks.flatMap(x => [...find(x.id, x.id), ...(x.id === "real" ? crowd ?? [] : []).flatMap(j => find(x.id, j.thread!, j.id))]) };
       }
       case "talk.send": {
-        const a = m.arg, id = a.talk ?? String(at);
+        const a = m.arg, known = a.sid && received.get(a.sid);
+        if (known) return { talk: known };
+        const id = a.talk ?? String(at);
+        if (a.sid) received.set(a.sid, id);
         let s = desk.talks.find(x => x.id === id);
         if (!s) {
           s = { ...weather(lang).at(-1)!, id, title: a.text.slice(0, 30) || a.files?.[0] || "", who: a.boss, face: a.boss, boss: desk.members.find(x => x.id === a.boss)!.name, project: a.project };
           desk.talks.unshift(s);
           threads.set(id, []);
         }
-        const item: DeskItem = { id: String(at), at, t: "me", text: a.text, files: a.files, wait: s.state === "work" };
+        const item: DeskItem = { id: String(at), at, t: "me", text: a.text, files: a.files, wait: s.state === "work", sid: a.sid };
         threads.get(id)!.push(item);
         push({ t: "item", thread: id, item });
-        update(Object.assign(s, { state: "work", now: t("等待回复"), model: a.model, effort: a.effort, perm: a.perm }));
+        update(Object.assign(s, { state: "work", now: t("等待回复"), mode: a.mode, model: a.model, effort: a.effort, perm: a.perm, fast: a.fast || undefined, lanes: own(s.lanes, a.lanes), from: at, since: at }));
         return { talk: id };
       }
       case "talk.unsay": {
@@ -143,7 +162,10 @@ export function simulator(push: (p: DeskPush) => void, mac: () => { dark: boolea
       case "job.stop": {
         const s = desk.talks.find(x => x.id === m.arg.talk)!;
         if (m.do === "talk.plan")
-          Object.assign(s, m.arg);
+        {
+          const { talk: _, jobs: __, lanes, fast, ...rest } = m.arg;
+          Object.assign(s, rest, { lanes: own(s.lanes, lanes) }, fast === undefined ? {} : { fast: fast || undefined });
+        }
         else if (m.do === "job.stop")
           s.jobs.find(x => x.id === m.arg.job)!.state = "cut";
         else {
@@ -211,7 +233,7 @@ export function simulator(push: (p: DeskPush) => void, mac: () => { dark: boolea
         stored().splice(stored().findIndex(x => x.id === m.arg.id), 1);
         push({ t: "tray-gone", id: m.arg.id });
         return {};
-      case "desk.jobs": return { jobs: (m.arg.talk === "real" ? crowd : undefined) ?? desk.talks.find(x => x.id === m.arg.talk)?.jobs ?? [] };
+      case "desk.jobs": return { jobs: structuredClone((m.arg.talk === "real" ? crowd : undefined) ?? desk.talks.find(x => x.id === m.arg.talk)?.jobs ?? []) };
       case "desk.files": return { files: weather(lang).find(x => x.id === m.arg.talk)?.files.map(path => ({ path })) ?? [] };
       case "desk.put.at": return { at: partial.get(m.arg.id)?.length ?? 0 };
       case "desk.put.drop": partial.delete(m.arg.id); return {};

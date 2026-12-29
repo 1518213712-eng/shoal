@@ -74,12 +74,14 @@ export function codexAsk(method: string, p: Json, item: Json | undefined, cwd: s
 }
 const refuse = (m: string): unknown => (m === "item/permissions/requestApproval" ? { permissions: {}, scope: "turn" } : m === "item/tool/requestUserInput" ? { answers: {} } : m === "mcpServer/elicitation/request" ? { action: "decline", content: null, _meta: null } : { decision: "decline" });
 
+/** 工具自己报的错写在返回的正文里，不在 error 里。 */
+const toolText = (r: unknown) => isObj(r) && Array.isArray(r.content) ? r.content.flatMap(c => isObj(c) && c.type === "text" ? str(c.text) ?? [] : []).join("\n") : "";
 export function toolOf(i: Json): { name: string; input: unknown; ok: boolean; out: string } | undefined {
   const ok = i.status === "completed";
   switch (i.type) {
     case "commandExecution": return { name: "Bash", input: { command: unwrap(str(i.command) ?? "") }, ok: ok && !num(i.exitCode), out: str(i.aggregatedOutput) ?? "" };
     case "fileChange": return { name: "Edit", input: { file_path: str((i.changes?.[0] as Json | undefined)?.path) }, ok, out: "" };
-    case "mcpToolCall": return { name: str(i.tool) ?? "tool", input: i.arguments, ok: ok && !i.error, out: str(i.error?.message) ?? "" };
+    case "mcpToolCall": return { name: str(i.tool) ?? "tool", input: i.arguments, ok: ok && !i.error, out: str(i.error?.message) ?? (ok ? "" : toolText(i.result)) };
     case "webSearch": return { name: "WebSearch", input: { query: str(i.query) ?? "" }, ok: true, out: "" };
     case "dynamicToolCall": case "collabAgentToolCall": return { name: str(i.tool) ?? "tool", input: i.arguments, ok, out: "" };
     default: return undefined;
@@ -99,7 +101,7 @@ export function disabledSkills(reply: Json) {
   // 命令行覆盖整个数组，已经关闭的路径也必须保留。
   return "skills.config=[" + [...new Set(skills.map(x=>x.path as string))].map(file=>"{path="+JSON.stringify(file)+",enabled=false}").join(",")+"]";
 }
-export function codexArgs(o: Pick<RunOpts, "lean" | "tools" | "launch" | "userMcp">, plug: Plug): string[] {
+export function codexArgs(o: Pick<RunOpts, "lean" | "tools" | "launch" | "userMcp" | "computerUse">, plug: Plug): string[] {
   const off = ["plugins", "apps", "browser_use", "browser_use_external", "computer_use", "multi_agent", "in_app_browser"];
   const all = [...off, "image_generation", "goals", "tool_suggest", "hooks", "sleep_tool", "workspace_dependencies", "memories"];
   const conf = {
@@ -111,27 +113,66 @@ export function codexArgs(o: Pick<RunOpts, "lean" | "tools" | "launch" | "userMc
   };
   const mcpConfig = Object.entries({ ...conf, [`mcp_servers.${plug.server}.command`]: plug.command, [`mcp_servers.${plug.server}.args`]: plug.args, [`mcp_servers.${plug.server}.env_vars`]: Object.keys(plug.env), [`mcp_servers.${plug.server}.env.SP_URL`]: plug.env.SP_URL })
     .filter(([k]) => o.tools.length || !k.startsWith("mcp_servers."));
-  return [...(o.userMcp ? [] : ["-c", "mcp_servers={}"]), ...mcpConfig.flatMap(([k, v]) => ["-c", `${k}=${JSON.stringify(v)}`]), ...(o.launch.args ?? [])];
+  const access = !o.userMcp ? ["-c", "mcp_servers={}"] : o.computerUse && !o.computerUse.instructions
+    ? o.computerUse.servers.flatMap(name => ["-c", `mcp_servers.${name}.enabled=false`])
+    : [];
+  return [...access, ...mcpConfig.flatMap(([k, v]) => ["-c", `${k}=${JSON.stringify(v)}`]), ...(o.launch.args ?? [])];
 }
 
 export function runCodex(o: RunOpts, plug: Plug, verified?: () => void): Run {
+  const desktop = o.userMcp && o.mode !== "plan" && o.computerUse?.instructions ? o.computerUse.servers : undefined;
+  const usedDesktop = new Set<string>();
+  let session = "", turnRequested = false;
   const { on, cwd } = o, waiting = new Map<number, { ok(v: any): void; no(e: Error): void }>(), items = new Map<string, Json>(), open = new Set<string>(), streamed = new Set<string>();
   let id = 0, thread = "", turn = "", speaking = "", stopped = false, over = false, lastError = "", used = none(), base: Json | undefined, p!: Proc, finish!: (e: RunEnd) => void;
   const queue: { text: string; id?: string }[] = [];
   const done = new Promise<RunEnd>((r) => (finish = r));
   let checking = o.strictMcp === true, timeout: NodeJS.Timeout | undefined;
   const checks = checking ? new AbortController() : undefined;
-  let stopTimer: NodeJS.Timeout | undefined;
-  const end = (e: RunEnd) => {
-    if (over) return;
-    over = true; clearTimeout(stopTimer);
-    clearTimeout(timeout);
-    checks?.abort();
+  let stopTimer: NodeJS.Timeout | undefined, closing: (() => void) | undefined;
+  const call = (method: string, params: object) => new Promise<any>((ok, no) => { waiting.set(++id, { ok, no }); p.send({ id, method, params }); });
+  const cancelCalls = () => {
     for (const w of waiting.values()) w.no(new Error("closed"));
     waiting.clear();
+  };
+  const alive = () => p.child.exitCode == null && p.child.signalCode == null && !!p.child.stdin?.writable;
+  const resetDesktop = async (server: string, interrupted: boolean) => {
+    const tool = (name: string, input: object) =>
+      call("mcpServer/tool/call", { threadId: thread, server, tool: name, arguments: input }).catch(() => undefined);
+    // Mac 客户端核对当前会话和轮次。钩子可能卡住，给同一服务的重置留时间。
+    const args = { hook_event_name: interrupted ? "Interrupt" : "Stop", session_id: session, turn_id: turn };
+    let timer: NodeJS.Timeout | undefined;
+    const limit = new Promise<void>(resolve => { timer = setTimeout(resolve, interrupted ? 500 : 1000); });
+    await Promise.race([tool("turn_ended", args), limit]);
+    clearTimeout(timer);
+    if (closing && alive()) await tool("js_reset", {});
+  };
+  const end = (e: RunEnd, gone = false) => {
+    if (over) return;
+    over = true;
+    clearTimeout(timeout);
+    checks?.abort();
+    cancelCalls();
+    const result: RunEnd = stopped ? { ok: false, stopped: true, why: "you" } : e;
     for (const x of open) on.stepEnd(x, false, "");
-    plug.close(); p.kill();
-    finish(stopped ? { ok: false, stopped: true, why: "you" } : e);
+    plug.close();
+    const close = () => {
+      if (!closing) return;
+      closing = undefined;
+      clearTimeout(stopTimer);
+      clearTimeout(timeout);
+      cancelCalls();
+      p.kill();
+      finish(result);
+    };
+    closing = close;
+    if (gone || !usedDesktop.size || !alive()) return close();
+
+    // 先锁定结果，等原线程里的监听释放后才让下一轮续聊。退出时不阻挡进程树清场。
+    p.child.once("exit", close);
+    const interrupted = !!result.stopped;
+    if (!stopTimer) timeout = setTimeout(close, interrupted ? 1500 : 3000);
+    void Promise.all([...usedDesktop].map(server => resetDesktop(server, interrupted))).then(close, close);
   };
   const fail = (raw: string, code: number | null = 1) => {
     if (over) return;
@@ -139,7 +180,6 @@ export function runCodex(o: RunOpts, plug: Plug, verified?: () => void): Run {
     const r = reason(o.name, o.launch.lastError?.() ?? raw, code);
     end({ ok: false, why: r.why, error: r.text });
   };
-  const call = (method: string, params: object) => new Promise<any>((ok, no) => { waiting.set(++id, { ok, no }); p.send({ id, method, params }); });
   const pause = () => { if (speaking) { speaking = ""; on.pause(); } };
   const speak = (kind: "text" | "think", item: unknown, d: unknown) => { if (typeof d !== "string" || !d) return; if (speaking !== kind) pause(); speaking = kind; if (str(item)) streamed.add(item as string); on[kind](d); };
   const own = (i: Json) => i.type === "mcpToolCall" && i.server === plug.server;
@@ -148,13 +188,20 @@ export function runCodex(o: RunOpts, plug: Plug, verified?: () => void): Run {
     items.set(i.id, i);
     const x = toolOf(i); if (!x || open.has(i.id) || own(i)) return;
     pause(); open.add(i.id);
-    const s = stepOf(x.name, x.input, cwd); on.step(i.id, s.verb, s.what, s.file);
+    // 工具名叫 js，写成它是干什么的，用户才看得懂
+    const s = stepOf(i.type === "mcpToolCall" && i.tool === "js" && desktop?.includes(i.server) ? "Computer Use" : x.name, x.input, cwd); on.step(i.id, s.verb, s.what, s.file);
   };
   const steer = (text: string, id?: string, mine = false) => call("turn/steer", { threadId: thread, expectedTurnId: turn, input: [{ type: "text", text, text_elements: [] }] }).then(() => { if (!mine) on.heard(id); }, () => undefined);
   let compactSource = "";
   const notice = (m: string, q: Json) => {
     // 它自己的子 agent 有自己的 thread，说的话不混进来
     if (typeof q.threadId === "string" && thread && q.threadId !== thread) return;
+    if (turnRequested && (m === "item/started" || m === "item/completed") && q.item?.type === "mcpToolCall" &&
+        q.item.tool === "js" && desktop?.includes(q.item.server) && (!turn || !q.turnId || q.turnId === turn)) {
+      turn ||= str(q.turnId) ?? "";
+      usedDesktop.add(q.item.server);
+      if (stopped) return end({ ok: false });
+    }
     if (m === "thread/compacted" || m === "item/completed" && q.item?.type === "contextCompaction") {
       // 新旧两种通知有时会一起发。
       if (compactSource && compactSource !== m) { compactSource = ""; return; }
@@ -188,6 +235,7 @@ export function runCodex(o: RunOpts, plug: Plug, verified?: () => void): Run {
       if (num(last.totalTokens)) on.context(last.totalTokens, num(u.modelContextWindow));
     } else if (m === "error" && isObj(q.error)) { if (q.willRetry !== true) lastError = errorText(q.error); }
     else if (m === "turn/completed" && isObj(q.turn)) {
+      turn ||= str(q.turn.id) ?? "";
       pause();
       if (q.turn.status === "failed") return fail(isObj(q.turn.error) ? errorText(q.turn.error) : lastError || t("本轮未完成"));
       end({ ok: q.turn.status !== "interrupted", ...(q.turn.status === "interrupted" ? { stopped: true, why: "you" as const } : {}) });
@@ -195,6 +243,10 @@ export function runCodex(o: RunOpts, plug: Plug, verified?: () => void): Run {
   };
   const asked = async (m: Json) => {
     const q = isObj(m.params) ? (m.params as Json) : {};
+    // 只拦得到转交给群游的请求，「都允许」时 Codex 会自行放行。
+    if (m.method === "mcpServer/elicitation/request" && desktop?.includes(q.serverName) &&
+        q._meta?.connector_id === "computer-use" && q._meta.tool_params?.app === "local.sharkpool")
+      return p.send({ id: m.id, result: refuse(m.method) });
     // 我们自己的工具不用问
     if (m.method === "mcpServer/elicitation/request" && q.serverName === plug.server && o.tools.length && !over && !stopped) return p.send({ id: m.id, result: { action: "accept", content: {}, _meta: null } });
     const a = codexAsk(m.method, q, items.get(q.itemId), cwd);
@@ -213,11 +265,15 @@ export function runCodex(o: RunOpts, plug: Plug, verified?: () => void): Run {
   const boot = (disabled:string) => {
     const epoch = ++generation;
     p = start(o.launch.bin, ["app-server", ...args, ...(disabled ? ["-c",disabled] : [])], {
-      activity: o.on.activity,
+      activity: () => { if (!over) on.activity?.(); },
     // 这一轮的口令走环境变量，不写在参数里：参数这台电脑上谁都看得到。地址不是秘密，写死，免得配置文件里同名的把它改到别处
     cwd, profile: o.launch.profile, env: { ...o.launch.env, ...(o.tools.length ? plug.env : {}) },
     line: (m) => {
-      if (epoch !== generation || over) return;
+      if (epoch !== generation) return;
+      if (over) {
+        if (!closing || m.id === undefined) return;
+        if (m.method) return p.send({ id: m.id, result: refuse(m.method) });
+      }
       if (checking) {
         // 旧轮的 turn/started 不能提前放行追加消息或批准请求。
         if (m.id === undefined) {
@@ -232,9 +288,10 @@ export function runCodex(o: RunOpts, plug: Plug, verified?: () => void): Run {
       else try { notice(m.method, isObj(m.params) ? m.params : {}); } catch { /* 一条通知处理出错不能拖垮这一轮 */ }
     },
     close: (code, err, signal) => {
-      if (epoch !== generation || over) return;
-      if (checking && !signal) return end(mcpRejected());
-      end(processFailure(o.name, code, signal, p.stderr(), o.launch.lastError?.() || lastError || err));
+      if (epoch !== generation) return;
+      if (over) return closing?.();
+      if (checking && !signal) return end(mcpRejected(), true);
+      end(processFailure(o.name, code, signal, p.stderr(), o.launch.lastError?.() || lastError || err), true);
     },
     });
   };
@@ -278,6 +335,7 @@ export function runCodex(o: RunOpts, plug: Plug, verified?: () => void): Run {
     const want = codexPolicy(o.mode), common = { cwd, ...tier, ...want, approvalsReviewer: "user", ...(o.launch.model ? { model: o.launch.model } : {}), developerInstructions: o.system };
     const r = o.session ? await call("thread/resume", { ...common, threadId: o.session, excludeTurns: true }) : await call("thread/start", { ...common, threadSource: "shark-pool" });
     thread = str(r?.thread?.id) ?? "";
+    session = str(r?.thread?.sessionId) ?? thread;
     if (!thread) throw new Error("no thread id");
     // 它实际用的和我们要的不一样（比如公司策略改了），宁可不说
     const box = { "read-only": "readOnly", "workspace-write": "workspaceWrite", "danger-full-access": "dangerFullAccess" }[want.sandbox];
@@ -309,14 +367,27 @@ export function runCodex(o: RunOpts, plug: Plug, verified?: () => void): Run {
     }
     on.session(thread);
     if (over || stopped) return;
+    turnRequested = true;
     const s = await call("turn/start", { threadId: thread, ...tier, input: [{ type: "text", text: o.prompt, text_elements: [] }], ...(o.effort ? { effort: o.effort } : {}) });
     on.accepted?.();
+    if (over) return;
     turn = str(s?.turn?.id) ?? turn;
     if (turn) for (const x of queue.splice(0)) void steer(x.text, x.id);
   })().catch((e: Error) => fail(e.message));
   return {
     done,
     say(text, id) { if (checking || over || stopped) return false; if (turn) void steer(text, id); else queue.push({ text, id }); return true; },
-    stop() { if (over || stopped) return; stopped = true; if (checking) return end({ ok: false }); if (turn) void call("turn/interrupt", { threadId: thread, turnId: turn }).catch(() => undefined); stopTimer = setTimeout(() => end({ ok: false }), turn ? 1500 : 0); },
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      if (over) {
+        if (closing) stopTimer = setTimeout(closing, 1500);
+        return;
+      }
+      if (checking) return end({ ok: false });
+      stopTimer = setTimeout(() => closing ? closing() : end({ ok: false }), turn || usedDesktop.size ? 1500 : 0);
+      if (turn) void call("turn/interrupt", { threadId: thread, turnId: turn }).catch(() => undefined);
+      if (usedDesktop.size) end({ ok: false });
+    },
   };
 }

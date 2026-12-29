@@ -28,6 +28,8 @@ struct Session: Codable, Equatable {
     var mac: String?, can: [String]?
     static let lasts: TimeInterval = 12 * 3600
     var psk: [UInt8]? { B64.decode(secret).flatMap { $0.count == 16 || $0.count == 32 ? $0 : nil } }
+    /** 电脑断开十二小时就不认了，过了时限不用再试。 */
+    func usable(_ now: Date = Date()) -> Bool { token != nil && psk != nil && now.timeIntervalSince(at) < Self.lasts }
 }
 
 protocol SecretStore: AnyObject {
@@ -113,7 +115,7 @@ final class Vault {
         let kept = list.filter { $0.origin != origin || (key != nil && $0.device != key) }
         if session?.origin == origin, !store.write("session", nil) { return false }
         if list.count != kept.count {
-            cache?.erase()
+            cache?.erase(origin)
             passes.drop(origin)
             if last == origin { last = nil }
         }

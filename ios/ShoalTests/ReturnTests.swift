@@ -119,6 +119,21 @@ import XCTest
         XCTAssertEqual(phase, .live); XCTAssertEqual(mac.wire.last("rest")?["tell"] as? Bool, true); XCTAssertFalse(mac.wire.types().contains("look"))
         XCTAssertEqual(readies, 1, "后台接上不碰剪贴板"); client.foreground(); XCTAssertEqual(readies, 2)
     }
+    func testLetGoSendsRestAndStopsRetryingUntilForeground() {
+        client.connect(vault.macs[0])
+        let wire = mac.wire
+        client.background(tell: true)
+        client.stopListening()
+        XCTAssertEqual(wire.types().suffix(2), ["rest", "rest"])
+        XCTAssertNil(wire.last("rest")?["tell"])
+        XCTAssertFalse(wire.isOpen)
+        clock.pass(600_000)
+        XCTAssertEqual(mac.wires.count, 1)
+        client.foreground()
+        XCTAssertEqual(mac.wires.count, 2)
+        XCTAssertEqual(phase, .live)
+    }
+
     func testWithoutTellNothingRunsInBackground() {
         client.connect(vault.macs[0]); client.background(); XCTAssertEqual(mac.wire.last("rest")?["tell"] as? Bool ?? false, false)
         let n = mac.wires.count; mac.wire.drop(); clock.pass(300_000); XCTAssertEqual(mac.wires.count, n)
@@ -154,7 +169,7 @@ import XCTest
     // MARK: 停在哪儿
 
     func testPlaceAndFrameSurviveARelaunch() throws {
-        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString), cache = RecentCache(file: file), secret = [UInt8](repeating: 3, count: 32)
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString), cache = RecentCache(folder: file), secret = [UInt8](repeating: 3, count: 32)
         defer { cache.erase() }
         let place = Place(page: 1, panel: "shelf", fresh: false, anchor: "m9", drafts: ["a": "写到一半"])
         try cache.save(Recent(desk: nil, place: place, thread: "a", items: (0..<120).map { .init(id: "m\($0)", at: Double($0), t: .say, text: "x") }), origin: "a", secret: secret)
@@ -163,6 +178,26 @@ import XCTest
         cache.save(frame: Data([1, 2, 3]), origin: "a", secret: secret)
         XCTAssertEqual(cache.frame(origin: "a", secret: secret), Data([1, 2, 3])); XCTAssertNil(cache.frame(origin: "b", secret: secret))
         cache.erase(); XCTAssertNil(cache.load(origin: "a", secret: secret)); XCTAssertNil(cache.frame(origin: "a", secret: secret))
+    }
+    /** 换走以后应用被收走，每台没发的草稿都还在；移除哪台清哪台，太多了丢最久的。 */
+    func testEveryMacKeepsItsOwnDraft() throws {
+        let cache = RecentCache(folder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)), secret = [UInt8](repeating: 3, count: 32)
+        defer { cache.erase() }
+        func save(_ mac: String) throws { try cache.save(Recent(place: Place(drafts: ["t": "给" + mac])), origin: mac, secret: secret); cache.save(frame: Data(mac.utf8), origin: mac, secret: secret) }
+        func draft(_ mac: String) -> String? { cache.load(origin: mac, secret: secret)?.place?.drafts["t"] }
+        try save("甲"); try save("乙")
+        XCTAssertEqual(draft("甲"), "给甲"); XCTAssertEqual(draft("乙"), "给乙"); XCTAssertEqual(cache.frame(origin: "甲", secret: secret), Data("甲".utf8))
+        cache.erase("甲"); XCTAssertNil(draft("甲")); XCTAssertNil(cache.frame(origin: "甲", secret: secret)); XCTAssertEqual(draft("乙"), "给乙")
+        for i in 0..<RecentCache.most {
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: Double(i) - 100)], ofItemAtPath: cache.file(i == 0 ? "乙" : "\(i - 1)").path)
+            try save("\(i)")
+        }
+        XCTAssertNil(draft("乙"), "超过上限先丢最久没用的"); XCTAssertNil(cache.frame(origin: "乙", secret: secret)); XCTAssertEqual(draft("0"), "给0")
+        // 升级前只有一份，是谁的谁接着用。
+        let old = cache.folder.appendingPathExtension("bin")
+        try FileManager.default.moveItem(at: cache.file("3"), to: old)
+        XCTAssertNil(draft("别的")); XCTAssertEqual(draft("3"), "给3"); try save("5"); XCTAssertEqual(draft("3"), "给3")
+        try save("3"); XCTAssertFalse(FileManager.default.fileExists(atPath: old.path)); XCTAssertEqual(draft("3"), "给3")
     }
     func testModelKeepsThePageUntilThePersonLeaves() {
         let m = AppModel(store: MemoryStore(), available: { true })
@@ -174,6 +209,16 @@ import XCTest
         XCTAssertEqual(m.panel, .shelf); XCTAssertEqual(m.pocket?.draft, "写到一半")
         s.held = false; s.phase = .closed; m.changed(s); XCTAssertFalse(m.up)
         m.changed(Snapshot()); XCTAssertNil(m.pocket)
+    }
+    /** 电脑把手机移除了、重新配对：从对话开始，上次开着的那一页不自己冒出来。 */
+    func testPairingAgainClosesWhatWasOpen() {
+        let m = AppModel(store: MemoryStore(), available: { true })
+        for (open, after) in [(.shelf, nil), (.computer, nil), (.notice, nil), (.settings, .settings)] as [(Panel, Panel?)] {
+            m.changed(Snapshot(can: [.desk], phase: .live, origin: origin, usingDevice: true, held: true)); m.panel = open
+            m.changed(Snapshot(phase: .pair, origin: origin, forgotten: true)); XCTAssertNil(m.pocket); XCTAssertEqual(m.panel, after, open.rawValue)
+            m.changed(Snapshot(can: [.desk], phase: .live, origin: origin, held: true)); XCTAssertNotNil(m.pocket); XCTAssertEqual(m.panel, after, open.rawValue)
+            m.changed(Snapshot()); m.panel = nil
+        }
     }
     func testSplashOnlyForANewMac() {
         let m = AppModel(store: MemoryStore(), available: { true })

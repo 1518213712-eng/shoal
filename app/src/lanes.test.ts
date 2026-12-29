@@ -119,7 +119,7 @@ it("添加成员：选厂商、选模型、选推理强度，三步走完才放�
 
 vi.mock("./act", () => ({ target: () => ({ kind: "new" }) }));
 
-it("未设和不支持的档位都由总控决定，只有全局指定的有效档位显示来源", async () => {
+it("未设和不支持的档位都由总控决定，同时标明分工来源", async () => {
   const { planHtml, planMenu, startPlan } = await import("./plan");
   const entry = lane("gpt-a");
   A.lanes = [{ ...entry, how: "auto" }];
@@ -128,7 +128,7 @@ it("未设和不支持的档位都由总控决定，只有全局指定的有效�
   const html = planHtml(initial, "");
   expect(html).toContain('aria-valuenow="0" aria-valuetext="由总控决定"');
   expect(html).not.toContain('class="y"');
-  expect(html).not.toContain("来自分工表");
+  expect(html).toContain("来自分工表");
   const slot = initial.lanes[0]!.team[0]!;
   slot.effort = "max";
   expect(planHtml(initial, "")).toContain('aria-valuenow="0" aria-valuetext="由总控决定"');
@@ -141,7 +141,7 @@ it("未设和不支持的档位都由总控决定，只有全局指定的有效�
   TABLE[0]!.team[0]!.effort = "high";
   expect(planHtml(startPlan(), "")).toContain("来自分工表");
   slot.effort = "low";
-  expect(planHtml(initial, "")).not.toContain("来自分工表");
+  expect(planHtml(initial, "")).toContain("本段调整");
 });
 
 it("清除单项或全部强度后能跨后台刷新撤销，不碰速度", async () => {
@@ -225,8 +225,8 @@ it("分工表的首选和备选都显示可点的强度，清空后移除全部�
     TABLE[0]!.team = [{ who: "codex", model: "gpt-a", effort: "persistent" }];
     TABLE[0]!.spare = [{ who: "codex", model: "gpt-b", effort: "low" }];
     drawTable(host);
-    expect(html).toContain(">persistent</button>");
-    expect(html.match(/data-act="clearEffort"/g)).toHaveLength(2);
+    expect(html).not.toContain(">persistent</button>");
+    expect(html.match(/data-act="clearEffort"/g)).toHaveLength(1);
     expect(html).toContain("全部改回由总控决定");
     drawTable(host);
     expect(writes).toBe(1);
@@ -286,4 +286,105 @@ it("单项任务换到支持快速的新模型时保留明确指定的标准速�
   } finally {
     member.harness = before;
   }
+});
+
+it("分工表和新对话显示同一个 Persistent，全部改回由总控决定清掉两档", async () => {
+  const { planHtml, startPlan } = await import("./plan");
+  const { clearEfforts } = await import("./table");
+  const member = A.members[0]!, before = member.harness, model = member.models[0]!, old = model.efforts;
+  vi.useFakeTimers();
+  try {
+    member.harness = "codex";
+    model.efforts = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+    const saved = { who:"codex", model:"gpt-a", effort:"persistent", fast:false };
+    (A as { lanes: unknown[] }).lanes = [
+      { ...lane("gpt-a"), team:[saved] },
+      { ...lane("gpt-a"), id:"build", spare:[{ ...saved, effort:"ultra" }], team:[] },
+    ];
+    lanesIn();
+    expect(TABLE[0]!.team[0]).toEqual(saved);
+    const row = tableMenus.slotm!(el("gpt-a")).find(o => o.label === "推理强度")!;
+    expect(row.hint).toBe("persistent");
+    const html = planHtml(startPlan(), "");
+    expect(html).toContain('aria-valuenow="7" aria-valuetext="persistent"');
+    expect(html).toContain('data-persistent="true"');
+    clearEfforts();
+    await vi.advanceTimersByTimeAsync(400);
+    const sent = vi.mocked(call).mock.calls.at(-1)![1] as { lanes: typeof TABLE };
+    expect(sent.lanes[0]!.team[0]).toEqual({who:"codex", model:"gpt-a", fast:false});
+    expect(sent.lanes[1]!.spare[0]).not.toHaveProperty("effort");
+    expect(planHtml(startPlan(), "")).toContain('aria-valuenow="0" aria-valuetext="由总控决定"');
+  } finally {
+    member.harness = before;
+    model.efforts = old;
+    vi.useRealTimers();
+  }
+});
+
+it("不支持的 Codex 专属档在菜单中置灰并说明原因", async () => {
+  const { workerSlotMenu } = await import("./parts/workers");
+  const member = A.members[0]!, before = member.harness;
+  try {
+    member.harness = "codex";
+    const opts = workerSlotMenu({ who: "codex", model: "gpt-a" }, vi.fn(), vi.fn());
+    for (const label of ["ultra", "persistent"])
+      expect(opts.find(o => o.label === label)).toMatchObject({ disabled: true, hint: expect.stringContaining("不支持") });
+  } finally {
+    member.harness = before;
+  }
+});
+
+it("连改两格和快速点回由总控决定，等待慢一拍的保存后再提交最新整表", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.mocked(call).mockClear();
+    let done!: () => void;
+    vi.mocked(call).mockImplementationOnce(() => new Promise(resolve => { done = () => resolve({}); }));
+    A.lanes = [{ ...lane("gpt-a"), how:"auto", team:[{who:"codex", model:"gpt-a"}, {who:"codex", model:"gpt-b"}] }];
+    lanesIn();
+    let opts: Opt[] = [];
+    menu.open = (_, list) => { opts = list; };
+    const set = (model: string, effort: string) => {
+      tableMenus.slotm!(el(model)).find(o => o.label === "推理强度")!.do();
+      opts.find(o => o.label === effort)!.do();
+    };
+    set("gpt-a", "high");
+    await vi.advanceTimersByTimeAsync(400);
+    set("gpt-b", "low");
+    set("gpt-a", "low");
+    set("gpt-a", "由总控决定");
+    await vi.advanceTimersByTimeAsync(400);
+    expect(call).toHaveBeenCalledTimes(1);
+    done();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(call).mock.lastCall?.[1]).toMatchObject({lanes:[{team:[
+      {who:"codex",model:"gpt-a"}, {who:"codex",model:"gpt-b",effort:"low"},
+    ]}]});
+    expect(TABLE[0]!.team[0]).not.toHaveProperty("effort");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("分工状态和切换说明在英文界面可读", async () => {
+  const { setLang, t } = await import("../../product/i18n");
+  try {
+    setLang("en");
+    for (const key of ["已切换到单独", "已切换到分工", "切到单独后不再派新活，已派的照常交回，切到分工从下一轮开始。", "本段调整"])
+      expect(t(key)).toMatch(/^[A-Za-z][^一-鿿]+$/);
+  } finally {
+    setLang("zh");
+  }
+});
+
+it("发布回归 添加成员菜单把空模型当成第一项", () => {
+  A.lanes = [{ ...lane("gpt-a"), how:"auto" }];
+  lanesIn();
+  TABLE[0]!.team[0]!.model = "";
+  let list = tableMenus.add!(el(""));
+  menu.open = (_, l) => { list = l; };
+  list.find(o => o.label === "GPT")!.do();
+  expect(list.find(o => o.label === "GPT A")!.disabled).toBe(true);
+  expect(list.find(o => o.label === "GPT B")!.disabled).toBe(false);
 });

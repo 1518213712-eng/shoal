@@ -10,7 +10,12 @@ export function language(value: Lang) { lang = value; }
 export const t = (key: Word, put: Record<string, string | number> = {}) => (lang === "zh" ? key as string : ui[key])
   .replace(/\{(\w+)(?::([^|}]*)\|([^}]*))?\}/g, (all, k: string, one?: string, many?: string) => !(k in put) ? all : put[k] + (one === undefined ? "" : " " + (String(put[k]) === "1" ? one : many)));
 export const by = (id: string) => document.getElementById(id)!;
-export const face = (name: string) => createFaceIcon(name, "ai-icon");
+/** busy：正在干活的轻轻起伏。照同一个钟走，整行重画时接着刚才那一下，不从头来。 */
+export function face(name: string, busy = false, late = 0) {
+  const n = createFaceIcon(name, "ai-icon" + (busy ? " busy" : ""));
+  if (busy) n.style.animationDelay = -((Date.now() + late) % 1600) + "ms";
+  return n;
+}
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", ...children: (Node | string)[]) {
   const node = document.createElement(tag);
   node.className = cls;
@@ -40,6 +45,17 @@ export const tool = (label: Word, key: Glyph, fn: () => void) => button(t(label)
 /** 整块带底的按钮：图标在左，字在右。 */
 export const tile = (label: Word, key: Glyph, fn: () => void) => button(t(label), fn, "tile", icon(key), el("span", "", t(label)));
 export const option = (label: Word, key: Glyph, fn: () => void) => button(t(label), fn, "choice", icon(key), t(label));
+/** 几选一，点了马上算数。 */
+export function segments<K extends Word>(names: K[], now: K, pick: (name: K) => void) {
+  const rail = el("div", "segments");
+  rail.setAttribute("role", "group");
+  for (const name of names) {
+    const b = button(t(name), () => { if (b.getAttribute("aria-pressed") !== "true") pick(name); }, "pick", el("span", "", t(name)));
+    b.setAttribute("aria-pressed", String(name === now));
+    rail.append(b);
+  }
+  return rail;
+}
 let timer = 0;
 export function toast(message: string) {
   const n = by("notice");
@@ -81,13 +97,23 @@ export function close() {
   d.close?.();
   spot = undefined;
   place();
-  dropLayer(close);
+  up = undefined;
+  dropLayer(leave);
   by("app").append(by("notice"));
   d.replaceChildren();
   lift();
   opener?.focus({ preventScroll: true });
   opener = null;
   document.dispatchEvent(new Event("cover"));
+}
+/** 里面几层的页一次退一层，「完成」只在第一层。 */
+let up: (() => void) | undefined;
+function leave() {
+  const back = up;
+  if (!back) return close();
+  // 返回键用掉了一格历史，这一层还开着，补回去
+  pushLayer(leave);
+  back();
 }
 export function panel(title: string, back?: () => void, menu = false, at = held) {
   const d = layer(), start = d.hidden;
@@ -98,19 +124,20 @@ export function panel(title: string, back?: () => void, menu = false, at = held)
     opener = document.activeElement as HTMLElement;
     d.hidden = false;
     d.showModal?.();
-    pushLayer(close);
+    pushLayer(leave);
     document.dispatchEvent(new Event("cover"));
   }
   const body = el("div", "panel-content");
   body.dataset.scroll = "";
-  const head = el("header", "panel-head", el("h2", "", title), menu ? button(t("关闭"), close, "tool shut") : button(t("完成"), close, "tool done"));
+  const head = el("header", "panel-head", el("h2", "", title), menu ? button(t("关闭"), close, "tool shut") : back ? "" : button(t("完成"), close, "tool done"));
   if (back)
     head.prepend(tool("返回", "back", back));
+  up = menu ? undefined : back;
   d.setAttribute("aria-label", title);
   by("app").append(by("notice"));
   d.replaceChildren(head, body);
   lift();
-  d.oncancel = e => { e.preventDefault(); close(); };
+  d.oncancel = e => { e.preventDefault(); if (up) up(); else close(); };
   d.onclick = e => { if (e.target === d && menu && !document.elementFromPoint(e.clientX,e.clientY)?.closest(".panel-content,.panel-head"))
     close(); };
   d.onpointermove = menu ? slide : null;

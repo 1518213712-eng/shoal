@@ -5,6 +5,18 @@ enum DeskLanguage: String, Codable { case zh, en }
 enum Permission: String, Codable { case ask, edits, plan, bypass }
 enum Division: String, Codable { case solo, split }
 enum Effort: String, Codable, CaseIterable { case low, medium, high, xhigh, max, ultra, persistent }
+extension Effort {
+    /** 人点了才用的两档。跟着换模型时不会自己落到这儿。 */
+    var special: Bool { self == .ultra || self == .persistent }
+    /** 换了模型，强度怎么跟：支持就不动，不支持在普通档里取不高于原来的最近一档，再没有才取最低的普通档。 */
+    static func fit(_ want: Effort, in efforts: [Effort]?) -> Effort {
+        if efforts?.contains(want) == true { return want }
+        let plain = allCases.filter { !$0.special && efforts?.contains($0) == true }
+        // 没给清单的只有几档普通的，那两档它一定没有。
+        guard let low = plain.first else { return want.special ? .medium : want }
+        return allCases.prefix { $0 != want }.last(where: plain.contains) ?? low
+    }
+}
 enum Reason: String, Codable { case you, lead, quota, net, quit, login, error, plan }
 enum Reminder: String, Codable { case ask, done, cut, quota, battery }
 enum PowerAction: String, Codable { case light, lock, dark, off }
@@ -29,7 +41,21 @@ struct Desktop: Codable {
     var font: String?
     var mac: Computer, lang: DeskLanguage, water: String?, night: Bool
     var projects: [Project], talks: [DeskTalk], members: [Member]
+    /** 分工表。老电脑不给，那就没有分工面板。 */
+    var lanes: [DeskLane]?
 }
+extension Desktop {
+    /** 归档只是收起来，活照做、照样会来问，所以这两样连归档的一起算。 */
+    var working: Bool {
+        talks.contains { talk in (talk.state == .work && talk.wait == nil) || talk.jobs.contains { $0.state == .work && $0.hold == nil } }
+    }
+    var asking: Bool { talks.contains { talk in talk.state == .ask || talk.jobs.contains { $0.state == .ask } } }
+}
+/** 不写模型或强度就是由总控决定。 */
+struct DeskSlot: Codable, Equatable { let who: String; var model: String?, effort: Effort? }
+struct DeskLane: Codable, Equatable { let id, name: String; var hint: String?; var team: [DeskSlot] }
+/** 改分工只交这两样。名字和说明会进给总控的话里，电脑不收手机写的。 */
+struct LanePick: Codable, Equatable { let id: String, team: [DeskSlot] }
 struct DeskTalk: Codable, Equatable {
     enum State: String, Codable { case work, ask, cut, done, hold, unknown
         init(from decoder: Decoder) throws {
@@ -57,6 +83,10 @@ struct DeskTalk: Codable, Equatable {
     var more: Int?, end: String?
     var used, cap: Int?
     var count: Count?, from: Double?, why: Reason?
+    /** 电脑上开着才有。发话时要原样带回去，不带就等于关掉。 */
+    var fast, ultracode: Bool?
+    /** 这段对话自己调过的分工，单独做时也带着。没有就是照分工表。 */
+    var lanes: [DeskLane]?
 }
 struct DeskStep: Codable, Equatable {
     enum Verb: String, Codable { case read, edit, run, search, web, think, tool }
@@ -91,6 +121,8 @@ struct DeskItem: Codable, Equatable {
     }
     let id: String, at: Double, t: Kind
     var text, by, who, ask, kept: String?
+    /** 我说的这一句发送时交的编号。0.3.4 和更早的电脑不给。 */
+    var sid: String?
     var files, jobs: Links?, list: [DeskStep]?, ms: Double?, why: Reason?, note: DeskNote?
     var wait, soon, mid, live, done, cut, on: Bool?
 }
@@ -131,6 +163,7 @@ struct DeskPush: Decodable {
     var font: String?
     var mac: Desktop.Computer?, lang: DeskLanguage?, water: String?, night: Bool?
     var projects: [Desktop.Project]?, members: [Desktop.Member]?, talk: DeskTalk?
+    var lanes: [DeskLane]?
     var id, thread: String?, item: DeskItem?, from: Int?, text: String?, cut: Bool?, step: DeskStep?
     var `do`: Departure?, undo: Bool?
 }
@@ -186,11 +219,6 @@ struct NotifyState: Codable {
     let key: String, on: [Reminder]
     var way: Way?
 }
-struct Lane: Encodable {
-    struct Slot: Encodable { let who: String; var model: String?, effort: Effort?, fast: Bool? }
-    enum How: String, Encodable { case auto, all }
-    let id, name, hint: String, team: [Slot], how: How, spare: [Slot]
-}
 struct JobChange: Encodable { let job: String; var model: String??, effort: Effort??, fast: Bool?? }
 struct SendAttempts: Codable, Equatable {
     private struct Attempt: Codable, Equatable {
@@ -212,6 +240,32 @@ struct SendAttempts: Codable, Equatable {
     }
 
     mutating func clear(_ talk: String?) { pending[talk ?? ""] = nil }
+    func holds(_ one: Outgoing) -> Bool { pending[one.talk ?? ""]?.sid == one.id }
+    /** 没发出的那句放回输入框：原样再发还是同一个编号，电脑不会收到两遍。 */
+    mutating func hold(_ one: Outgoing) {
+        pending[one.talk ?? ""] = Attempt(project: one.project, boss: one.boss, text: one.text, files: one.files.isEmpty ? nil : one.files, sid: one.id)
+    }
+}
+/** 点了发送的一句，从点下去到在对话里看见它为止。存在手机上，中途被系统收走也不丢。 */
+struct Outgoing: Codable, Equatable, Identifiable {
+    enum Stage: String, Codable { case going, failed, sent }
+    /** 也是交给电脑的 sid，重发还是它。 */
+    let id: String
+    /** 摆在哪一页。新开的一段，电脑收下以后换成那段的编号。 */
+    var spot: String
+    let project: String, talk: String?, boss, model: String, effort: Effort, perm: Permission, split: Bool, text: String, files: [String]
+    var lanes: [LanePick]?, fast, ultracode: Bool?
+    /** 点发送那一刻对话里最后一条。它后面新来的才可能是这一句。 */
+    var after: String?
+    var stage = Stage.going
+    /** 对话里已经有它了。只认编号：一样的字、都没有字的，也可能是电脑上另发的一句。 */
+    func arrived(in items: [DeskItem]) -> Bool {
+        if items.contains(where: { $0.t == .me && $0.sid == id }) { return true }
+        // 老电脑不给编号。它回话说收到了的，后面新来的那句就是；没回话的分不清，留着让人重发。
+        guard stage == .sent else { return false }
+        let from = after.flatMap { id in items.lastIndex { $0.id == id } }.map { $0 + 1 } ?? 0
+        return items[from...].contains { $0.t == .me && $0.sid == nil }
+    }
 }
 
 struct TalkSend: Encodable {
@@ -220,11 +274,13 @@ struct TalkSend: Encodable {
     let project: String, to: Target
     var talk: String?
     let mode: Division, boss, model: String, effort: Effort, perm: Permission, text: String
-    var files: [String]?, lanes: [Lane]??, fast, ultracode, aside: Bool?
+    /** 外面一层空是没动过，里面一层空是恢复默认。 */
+    var files: [String]?, lanes: [LanePick]??, fast, ultracode, aside: Bool?
 }
 struct TalkPlan: Encodable {
     let talk: String
-    var model: String?, effort: Effort?, fast, ultracode: Bool?, lanes: [Lane]??, jobs: [JobChange]?
+    var mode: Division?
+    var model: String?, effort: Effort?, fast, ultracode: Bool?, lanes: [LanePick]??, jobs: [JobChange]?
 }
 struct TalkSet: Encodable {
     enum Gone: String, Encodable { case archived, deleted }
@@ -333,6 +389,8 @@ extension Desktop.Member.Win: DisplayElement {}
 extension Desktop.Member.Model: DisplayElement {}
 extension Effort: DisplayElement {}
 extension DeskTalk: DisplayElement {}
+extension DeskLane: DisplayElement {}
+extension DeskSlot: DisplayElement {}
 extension DeskTalk.Work: DisplayElement {}
 extension DeskStep: DisplayElement {}
 extension DeskItem: DisplayElement {}

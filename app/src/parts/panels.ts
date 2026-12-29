@@ -28,6 +28,7 @@ import { t as tr } from "../../../product/i18n";
 import { who, hintOf, stuck, setPick, drawBox } from "./composer";
 import { selectProject } from "./pages";
 import { toast } from "./notice";
+import { modeOf, requestMode } from "../mode";
 import { submit } from "./send";
 
 // ---------- 弹出的单子 ----------
@@ -65,6 +66,27 @@ function panelGuard() {
 export let plan: Plan;
 export function resetPlanDraft() {
   plan = startPlan();
+}
+export async function switchMode(mode: Talk["mode"], id = S.solo) {
+  const k = S.to === "same" ? talk() : undefined, current = panelGuard();
+  if (k && modeOf(k) === mode) return;
+  const pending = k && requestMode(k, mode);
+  if (mode === "solo") {
+    if (!k && S.solo !== id) S.next = null;
+    S.solo = k?.boss ?? id;
+  }
+  S.who = mode;
+  if (mode === "split") resetPlanDraft();
+  go();
+  repanel();
+  if (!k || !pending) return;
+  const result = await pending;
+  if (S.talk !== k.id || S.to !== "same") return;
+  refresh();
+  S.who = result ?? modeOf(talk() ?? k);
+  if (S.who === "split" && !result) resetPlanDraft();
+  go();
+  if (current()) repanel();
 }
 export async function savePlan(reset: boolean) {
   const editing = plan, current = panelGuard();
@@ -175,18 +197,25 @@ export const PANELS: Record<string, () => string> = {
     // 订阅和 API 分开列：一个用本机登录的额度，一个按量花钱
     const group = (name: string, ids: string[]) =>
       ids.length ? `<h4>${name}</h4><ul>${ids.map((id) => one(id, stuck(id))).join("")}</ul>` : "";
-    const solo = S.who === "solo",
+    const fixed = S.to === "same" ? talk() : undefined, lead = fixed && childBase(fixed.boss),
+      blocked = fixed && (!lead || lead.tool || !LEADS.includes(lead.harness)),
+      reason = blocked ? tr("总控仅支持 Claude、GPT、Gemini 或 Grok") : "",
+      solo = S.who === "solo",
       one = (id: string, more: string) =>
         `<li><button type="button" data-act="solo" data-id="${id}" role="radio" aria-checked="` +
         `${S.solo === id}" class="${S.solo === id ? "on" : ""}">${logo(id)}` +
         `<span>${esc(ai(id).name)}${more ? `<small>${esc(more)}</small>` : ""}` +
         `</span>${S.solo === id ? ic("check") : ""}</button></li>`;
     return `${seg([
-      [tr("分工"), !solo, 'data-act="split"'],
+      [tr("分工"), !solo, `data-act="split"${blocked ? ` disabled title="${esc(reason)}"` : ""}`],
       [tr("单独"), solo, `data-act="solo" data-id="${S.solo}"`],
     ])}
+    ${reason ? `<p class="lead">${esc(reason)}</p>` : ""}
+    ${fixed && !blocked && fixed.state !== "done" ? `<p class="lead">${tr("切到单独后不再派新活，已派的照常交回，切到分工从下一轮开始。")}</p>` : ""}
     ${
-      solo
+      solo && fixed
+        ? `<div class="fixedLead">${logo(fixed.boss, 16)}<b>${esc(ai(fixed.boss).name)}</b><small>${tr("主对话的总控固定，更换请新建主对话")}</small></div>`
+        : solo
         ? `<p class="lead">${tr("选择一个 AI 全程独立处理，不经总控")}</p><div class="roll">${group(tr("订阅"), here().filter(canRun))}${group(
             "API",
             A.members.filter((m) => m.kind === "api" && !m.tool).map((m) => m.id),
@@ -287,7 +316,7 @@ export const openPop = (from: HTMLElement, list: Opt[]) => {
 export const openPanel = (from: HTMLElement, key: string) => {
   panelTurn++;
   if (key === "handoff") void locate(from, talk()!.id);
-  if (key === "who" && S.who === "split") plan = startPlan();
+  if (key === "who") plan = startPlan();
   if (key === "newp" && !np.boss) np.boss = firstLead();
   openWith(from, key, PANELS[key]!());
   $(key === "newp" ? "#np button, #np input" : "#pop .in :is([role=tab], .seg button, button, [tabindex])")?.focus({

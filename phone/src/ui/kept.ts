@@ -5,7 +5,7 @@ import type { Conversation } from "./chat";
 // 记住过的设备存在本机；只连这一次的跟着标签页走，关掉就没了。另一台 Mac 的窗口里不落盘。
 const KEY = "shoal.last", MOST = 1.5e6, ROWS = 60, FULL = 4;
 export interface Kept {
-  snap: Partial<ClientSnapshot>; desk: Desk; selected: string; page: number;
+  snap: Partial<ClientSnapshot>; desk: Desk; selected: string; page: number; /** 停在总览上。 */ home?: boolean;
   talks: [string, Omit<Conversation, "expanded"> & { expanded: string[] }][];
   /** 最后一帧，JPEG 的 data URL。 */ frame?: string;
 }
@@ -16,8 +16,8 @@ export function keep(k: Kept, remembered: boolean) {
   const talks = k.talks.map(([id, c], i): Kept["talks"][number] => {
     const items = i < k.talks.length - FULL ? [] : c.items.slice(-ROWS), here = c.anchor && !items.some(x => x.id === c.anchor!.id) ? c.items.findIndex(x => x.id === c.anchor!.id) : -1;
     // 停在很前面读的，从那儿往后存，不然回来就跳到底了
-    return [id, { ...c, draft: { ...c.draft, sending: false }, items: here >= 0 && items.length ? c.items.slice(here, here + ROWS * 4) : items, more: c.more || c.items.length > ROWS }];
-  }).filter(([, c]) => c.items.length || c.draft.text || c.draft.files.length);
+    return [id, { ...c, outgoing: c.outgoing?.filter(o => o.stage !== "sent").map(o => ({ ...o, stage: "failed" as const })), items: here >= 0 && items.length ? c.items.slice(here, here + ROWS * 4) : items, more: c.more || c.items.length > ROWS }];
+  }).filter(([, c]) => c.items.length || c.draft.text || c.draft.files.length || c.outgoing?.length);
   let out = JSON.stringify({ ...k, talks });
   for (let i = 0; out.length > MOST && i < talks.length - 1; i++) {
     talks[i][1].items = [];

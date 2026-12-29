@@ -51,6 +51,22 @@ struct Fish {
             spine[i] = SIMD2<Double>(SIMD2<Float>(p))
         }
     }
+    /** 沿一条平缓的弧线横着过去。8 字的两头弯太急，快游时身子会散开。 */
+    mutating func glide(_ length: Double, to head: Double, around c: SIMD2<Double>) {
+        self.length = length
+        func xy(_ x: Double) -> SIMD2<Double> { [c.x + x, c.y - 5*sin(x*0.06)] }
+        var x = head, p = xy(x)
+        for i in spine.indices {
+            var left = i == 0 ? 0 : length/Double(spine.count-1)
+            while left > 0 {
+                x -= 0.25
+                let q = xy(x)
+                left -= simd_distance(p,q)
+                p = q
+            }
+            spine[i] = p
+        }
+    }
     func stamp(_ kind: SharkKind, beat: Double, put: (SIMD2<Double>, Float) -> Void) {
         let shape = kind.profile, step = 0.5/length, reach = max(shape.pec[3]+0.09,shape.head?[0] ?? 0)
         var s = 0.0

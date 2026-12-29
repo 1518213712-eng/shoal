@@ -39,13 +39,22 @@ func trouble(_ error: Error) -> String {
     }
 }
 
+/** 选下附件那一刻就定好的归属：传给哪台电脑、归哪一页。那一页换了编号（新对话发出去了）才跟着换。 */
+@MainActor @Observable final class Pick {
+    let owner: UUID
+    var spot: String
+    init(_ owner: UUID, _ spot: String) { self.owner = owner; self.spot = spot }
+}
+
 @MainActor @Observable final class Shelf {
     enum Stage: Equatable { case wait, work, paused, failed(String) }
     struct Job: Identifiable {
         let id = UUID()
         let url: URL, name: String, size: Int, temporary: Bool
+        /** 要传给哪台电脑。 */
+        var owner: UUID?
         /** 附件传完交给输入框，不放进中转站。 */
-        var attach: ((String) -> Void)?
+        var pick: Pick?, attach: ((String) -> Void)?
         var done = 0, stage = Stage.wait
     }
     static let words = 128 * 1024
@@ -129,14 +138,19 @@ func trouble(_ error: Error) -> String {
 
     // MARK: 放进去
 
-    func put(_ url: URL, temporary: Bool = false, attach: ((String) -> Void)? = nil) {
+    /** owner 是选下它那一刻连着的电脑。中间换了一台就不传，临时文件收掉。 */
+    func put(_ url: URL, temporary: Bool = false, owner: UUID? = nil, pick: Pick? = nil, attach: ((String) -> Void)? = nil) {
+        guard (owner ?? pick?.owner ?? link.owner) == link.owner else {
+            if temporary { unstage(url) }
+            return
+        }
         let access = !temporary && url.startAccessingSecurityScopedResource()
         guard let size = try? url.resourceValues(forKeys:[.fileSizeKey]).fileSize, size <= ParcelStream.limit else {
             say(T("单个文件不能超过 1 GB"))
             if temporary { unstage(url) } else if access { url.stopAccessingSecurityScopedResource() }
             return
         }
-        jobs.append(Job(url:url,name:url.lastPathComponent,size:size,temporary:temporary,attach:attach))
+        jobs.append(Job(url:url,name:url.lastPathComponent,size:size,temporary:temporary,owner:link.owner,pick:pick,attach:attach))
         pump()
     }
     func put(_ text: String) async throws {
@@ -176,6 +190,7 @@ func trouble(_ error: Error) -> String {
         let task = Task { () throws -> String in
             for _ in 0..<3 {
                 while link.can.isEmpty { try await Task.sleep(for:.milliseconds(300)) }
+                guard link.owner == job.owner else { throw CancellationError() }
                 let pipe = ParcelStream(link)
                 pipe.progress = { [weak self] at,_ in self?.set(job.id) { $0.done = at; $0.stage = .work } }
                 pipe.waiting = { [weak self] in self?.set(job.id) { $0.stage = .paused } }

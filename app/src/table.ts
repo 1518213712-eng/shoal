@@ -1,6 +1,6 @@
 // 分工表上的字和按钮。鲨鱼由水那一层画，这里只管名字、模型、移除和备选池的分组。
 import { t } from "../../product/i18n";
-import { agents, ai, trayApis, down, here, left, leftText, member, trayMembers, modelsOf, MOST, nameOfModel, say, saveLanes, sends, slot, TABLE, whyDown, type Lane } from "./data";
+import { agents, ai, trayApis, down, here, left, leftText, member, trayMembers, modelsOf, MOST, nameOfModel, say, saveLanes, sends, slot, slotLevel, TABLE, whyDown, type Lane } from "./data";
 import "./spread.css";
 import { A, call } from "./live";
 import { esc, logo, toggle } from "./bits";
@@ -63,7 +63,7 @@ export function drawTable(host: HTMLElement) {
   const list = geo.W <= 800, stack = !list && narrow(), flat = list || stack, g = grid;
   host.classList.toggle("list", list); host.classList.toggle("stack", stack); host.classList.toggle("tight", !flat && g.h < 96); host.classList.toggle("two", !flat && g.rows === 2);
   const item = (s: { lane: string; zone: string; id: string; model: string; i: number }, at = "") => {
-    const out = down(s.id), m = nameOfModel(s.id, s.model), l = TABLE.find((x) => x.id === s.lane), chosen = l && s.zone !== "tray" ? l[s.zone as "team" | "spare"].find((x) => x.who === s.id && x.model === s.model) : undefined, e = chosen?.effort;
+    const out = down(s.id), m = nameOfModel(s.id, s.model), l = TABLE.find((x) => x.id === s.lane), chosen = l && s.zone !== "tray" ? l[s.zone as "team" | "spare"].find((x) => x.who === s.id && x.model === s.model) : undefined, e = chosen && slotLevel(chosen);
     const label = `${g.h < 96 && !flat ? m.replace(/^(DeepSeek|Gemini|Claude) /, "") : m}${chosen?.fast ? ` · ${t("快速")}` : ""}`;
     return `<div class="slot z-${s.zone}${out ? " out" : ""}" style="${at}"><b>${flat ? logo(s.id, 18) : ""}${esc(short(s.id))}</b>${member(s.id)?.tool ? `<small>${t("出图")}</small>` : `<button class="md" type="button" data-pop="slotm" data-lane="${s.lane}" data-zone="${s.zone}" data-who="${s.id}" data-m="${esc(s.model)}" aria-haspopup="menu" aria-label="${t("切换模型和推理强度")}"><span>${esc(label)}</span>${DOWN}</button>`}${e ? `<button type="button" class="slot-effort"
       data-act="clearEffort" data-lane="${s.lane}" data-zone="${s.zone}" data-who="${s.id}" data-m="${esc(s.model)}"
@@ -92,7 +92,7 @@ export function drawTable(host: HTMLElement) {
   // 后台推送会重画按钮，确认弹层刚还回的焦点不能跟着旧节点丢掉。
   const active = document.activeElement as Element | null;
   const keepSpread = !!active?.matches("#tbar-spread .spread button[data-spread], #tags .spread button[data-spread]");
-  const reset = TABLE.some(l => [...l.team, ...l.spare].some(s => s.effort))
+  const reset = TABLE.some(l => [...l.team, ...l.spare].some(slotLevel))
     ? `<button type="button" class="reset-efforts" data-act="clearEfforts">${t("全部改回由总控决定")}</button>` : "";
   const controls = reset + spreadHtml();
   const html = (list ? controls : stack ? "" : `<div class="heads"><span style="left:${g.team + 12}px">${t("首选，最多 {n} 个", { n: MOST })}</span><span style="left:${g.spare + 12}px">${t("备选，按序替补")}</span></div>`)

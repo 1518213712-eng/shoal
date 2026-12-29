@@ -1,6 +1,7 @@
 #!/bin/zsh
 # 全部测试：单元测试（对着电脑端那份 JS 加密和校验代码核对）、模拟器联调（对着假网关）。
-# 模拟器自己建一台、用完删，名字带 shoal-test。只看其中一组：ios/test.sh unit|picture|stay|far|real|crisp
+# 模拟器自己建一台、用完删，名字带 shoal-test。只看其中一组：ios/test.sh unit|picture|stay|talk|far|real|crisp
+#   talk 是对话那一组：切分工和单独、发送和重发、打开和新建、待确认、归档、照片、选模型
 #   far 是回来不换页那一组（配对码、断开再开、解锁、中转站、剪贴板、提醒），十分钟左右。只跑其中几条：ios/test.sh far testDropped testShelf
 #   real 是对着真后台走一遍，数据是编的，主目录是临时的
 #   crisp 是清晰度：测试图、三档、放大、转屏，直连和中转各一遍。SHOAL_SHOTS=目录 会把每一步拍下来
@@ -32,7 +33,7 @@ mkfifo $W/hold; exec 9<>$W/hold
 serve() { SHARK_HOME=$W SHOAL_SIM=$L ../node_modules/.bin/tsx tests/$1.ts ${3:-} <&9 > $W/$2.url 2> $W/$2.err & PIDS+=($!) }
 url() { for i in {1..900}; do [[ -s $W/$1.url ]] && break; sleep 0.1; done; head -1 $W/$1.url | grep '^http' || { echo "$1 没起来" >&2; exit 1 } }
 WHAT=${1:-all}
-[[ $WHAT == all || $WHAT == unit ]] && { serve oracle o; serve gateway more --more }; [[ $WHAT == all || $WHAT == picture ]] && serve gateway a; [[ $WHAT == all || $WHAT == stay ]] && serve gateway b; [[ $WHAT == all || $WHAT == far ]] && serve far-gateway f; [[ $WHAT == all || $WHAT == crisp ]] && serve far-gateway c --crisp; [[ $WHAT == all || $WHAT == real ]] && serve real-hub r
+[[ $WHAT == all || $WHAT == unit ]] && { serve oracle o; serve gateway more --more }; [[ $WHAT == all || $WHAT == picture ]] && serve gateway a; [[ $WHAT == all || $WHAT == stay ]] && serve gateway b; [[ $WHAT == all || $WHAT == far ]] && serve far-gateway f; [[ $WHAT == all || $WHAT == crisp ]] && serve far-gateway c --crisp; [[ $WHAT == all || $WHAT == talk ]] && serve far-gateway t; [[ $WHAT == all || $WHAT == real ]] && serve real-hub r
 # 模拟器的包用临时签名（不用账号），不签名的写不进钥匙串
 # 首次编译和启动模拟器有时要好几分钟，定期报进度，避免被误判成卡住。
 ( while sleep 45 >/dev/null 2>&1; do
@@ -62,7 +63,7 @@ run() { # 名字 模拟器 测什么…
   return $code
 }
 JOBS=()
-if [[ $WHAT != stay && $WHAT != far && $WHAT != real && $WHAT != crisp ]]; then
+if [[ $WHAT != stay && $WHAT != far && $WHAT != real && $WHAT != crisp && $WHAT != talk ]]; then
   [[ $WHAT != picture ]] && { A=$(url o) || exit 1; M=$(url more) || exit 1 }; [[ $WHAT != unit ]] && { G=$(url a) || exit 1 }
   ( bad=0; [[ $WHAT != picture ]] && { TEST_RUNNER_SHOAL_MORE=$M TEST_RUNNER_SHOAL_ORACLE=$A run unit $S ShoalTests || bad=1 }; [[ $WHAT != unit ]] && { TEST_RUNNER_SHOAL_GATE=$G run picture $S ShoalUITests/PictureFlow || bad=1 }; exit $bad ) & JOBS+=($!)
   [[ $S == $L ]] && { wait $JOBS[1] || ONE=1; JOBS=() }
@@ -75,5 +76,6 @@ BAD=${ONE:-0}; for j in $JOBS; do wait $j || BAD=1; done
 [[ $WHAT == all || $WHAT == far ]] && { F=$(url f) || exit 1; T=(ShoalUITests/ReturnFlow); [[ $WHAT == far ]] && (( $# > 1 )) && T=(ShoalUITests/ReturnFlow/${^@[2,-1]}); TEST_RUNNER_SHOAL_FAR=$F run far $L $T || BAD=1 }
 [[ $WHAT == all || $WHAT == real ]] && { R=$(url r) || exit 1; T=(ShoalUITests/RealFlow); [[ $WHAT == real ]] && (( $# > 1 )) && T=(ShoalUITests/RealFlow/${^@[2,-1]}); TEST_RUNNER_SHOAL_REAL=$R TEST_RUNNER_SHOAL_REAL_DOOR=$(sed -n 2p $W/r.url) run real $L $T || BAD=1 }
 [[ $WHAT == all || $WHAT == crisp ]] && { C=$(url c) || exit 1; T=(ShoalUITests/CrispFlow); [[ $WHAT == crisp ]] && (( $# > 1 )) && T=(ShoalUITests/CrispFlow/${^@[2,-1]}); TEST_RUNNER_SHOAL_FAR=$C run crisp $L $T || BAD=1 }
+[[ $WHAT == all || $WHAT == talk ]] && { Y=$(url t) || exit 1; T=(ShoalUITests/TalkFlow ShoalUITests/LookActions); [[ $WHAT == talk ]] && (( $# > 1 )) && T=(ShoalUITests/TalkFlow/${^@[2,-1]}); TEST_RUNNER_SHOAL_FAR=$Y run talk $L $T || BAD=1 }
 [[ $BAD == 0 ]] && echo "全部通过" || echo "有没过的"
 exit $BAD

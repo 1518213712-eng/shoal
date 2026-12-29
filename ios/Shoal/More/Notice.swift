@@ -120,7 +120,8 @@ struct NoticePage: View {
                 VStack(alignment:.leading,spacing:4) {
                     Text(T("App 放到后台也连着，会多用一点电"))
                     Text(T("划掉 App 或重启手机后收不到，再打开一次就好"))
-                }.font(.footnote).foregroundStyle(look.soft)
+                    Text(T("没有活在跑时手机会休息。这时在电脑上新开的活做完，要打开 App 才知道"))
+                }.fixedSize(horizontal:false,vertical:true).font(.footnote).foregroundStyle(look.soft)
                 if n.denied {
                     HStack {
                         Text(T("通知没有打开")).foregroundStyle(look.paint("amber"))

@@ -8,7 +8,7 @@ import { drawAll, go, place } from "./loop";
 import { saveWelcomeStep, reopenWelcome } from "../welcome";
 import { selectProject, setPage, leave, see } from "./pages";
 import { showWelcome } from "./welcome";
-import { openPanel, repanel, where, openPop, np, resetPlanDraft, took } from "./panels";
+import { openPanel, repanel, where, openPop, np, switchMode, took } from "./panels";
 import { $ } from "../bits";
 import { boxAsk, waiting, openDraft, typing, draftId, saveDraft, routeState, restoreDraft } from "./draft";
 import { insertQuote } from "./quote";
@@ -169,6 +169,11 @@ export const ACT: Record<string, (id: string, el: HTMLElement) => void> = {
     S.who = "split";
     S.to = "same";
     go();
+    // 首页可能恢复了上次未发出的文字，明确新建时分工仍从项目默认值开始。
+    if (S.draft) {
+      S.draft = null;
+      go();
+    }
     $("#text").focus();
   },
   ...planActions,
@@ -260,22 +265,8 @@ export const ACT: Record<string, (id: string, el: HTMLElement) => void> = {
     go();
     redrawPage();
   },
-  split: () => {
-    if (S.who !== "split") {
-      S.who = "split";
-      resetPlanDraft();
-    }
-    go();
-    repanel();
-  },
-  solo: (id) => {
-    S.draft = null;
-    S.who = "solo";
-    if (S.solo !== id) S.next = null;
-    S.solo = id;
-    go();
-    repanel();
-  },
+  split: () => void switchMode("split"),
+  solo: (id) => void switchMode("solo", id),
   /** 正写着别的，又想在这一条里写几句：草稿先收好，输入框让给它。 */
   mine: () => {
     const a = waiting();

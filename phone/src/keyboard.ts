@@ -10,6 +10,9 @@ type ModState = "off" | "once" | "locked";
 
 const SENTINEL = "\u200b";
 const MAX_TEXT_CHUNK = 2000;
+const MAX_HISTORY = 2000;
+const MAX_BACKSPACES = 200;
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 const MODS: readonly Mod[] = ["cmd", "alt", "ctrl", "shift"];
 
@@ -44,7 +47,10 @@ export class KeyboardController {
   private wide = 0;
   private tall = 0;
   private composing = false;
-  private commit = "";
+  private sent = "";
+  private remote = "";
+  private detached = false;
+  private afterCommit = false;
   private modStates: Record<Mod, ModState> = {
     cmd: "off",
     alt: "off",
@@ -79,8 +85,9 @@ export class KeyboardController {
     if (this.open) {
       this.close();
     } else {
+      // 有些浏览器失焦后不再派发上一轮的 compositionend。
+      this.composing = false;
       this.open = true;
-      this.resetSentinel();
       this.textarea.focus({ preventScroll: true });
       this.cb.onVisibilityChange(true);
       this.syncViewport();
@@ -91,18 +98,29 @@ export class KeyboardController {
     if (!this.open) return;
     this.open = false;
     this.raised = false;
-    this.composing = false;
-    this.commit = "";
     this.textarea.blur();
-    this.resetSentinel();
+    this.endSegment();
     this.clearMods();
     this.cb.onVisibilityChange(false);
     this.syncViewport();
   }
 
+  /** 光标可能已经移走。拼字中的框要留给输入法，选完也不能再退旧位置的字。 */
+  endSegment(): void {
+    this.afterCommit = false;
+    if (this.composing) {
+      this.detached = true;
+      return;
+    }
+    this.sent = "";
+    this.remote = "";
+    this.detached = false;
+    this.resetSentinel();
+  }
+
   private bindTextarea(): void {
     this.textarea.addEventListener("focus", () => {
-      this.resetSentinel();
+      if (!this.composing) this.endSegment();
       if (!this.open) {
         this.open = true;
         this.cb.onVisibilityChange(true);
@@ -118,72 +136,97 @@ export class KeyboardController {
 
     this.textarea.addEventListener("compositionstart", () => {
       this.composing = true;
-      this.commit = "";
+      this.afterCommit = false;
     });
 
     this.textarea.addEventListener("compositionend", (ev) => {
-      if (!this.open || !this.composing) return;
+      if (!this.composing) return;
       this.composing = false;
-      const cleaned = this.textarea.value.replaceAll(SENTINEL, "");
-      const committed = ev.data ?? cleaned;
-      // 部分输入法在选词结束后紧跟一次相同的 input 或回车。
-      this.commit = committed;
-      window.setTimeout(() => { this.commit = ""; }, 0);
-      this.resetSentinel();
-      if (committed) {
-        this.emitText(committed);
-      }
+      if (!this.open) return this.endSegment();
+      this.syncText();
+      this.afterCommit = !!ev.data;
     });
 
+    // Safari 可能先结束组字，再给选词那次回车。松键或下一次编辑后恢复正常。
+    this.textarea.addEventListener("keyup", () => { this.afterCommit = false; });
     this.textarea.addEventListener("keydown", (ev) => {
       if (!this.open || this.composing || ev.isComposing || ev.keyCode === 229) return;
-      if (this.commit && ev.key === "Enter") return ev.preventDefault();
-      if (ev.key === "Backspace") {
-        ev.preventDefault();
-        this.sendKey("Backspace");
-        this.resetSentinel();
+      const key = ev.key === "Enter" || ev.key === "Backspace" ? ev.key : mapSpecialKey(ev.key);
+      if (!key) return;
+      // 有文字时让系统编辑，保留前文供候选词替换。
+      if (key === "Backspace" && this.sent && !this.activeMods().length) return;
+      ev.preventDefault();
+      if (this.afterCommit && key === "Enter") {
+        this.afterCommit = false;
         return;
       }
-      if (ev.key === "Enter") {
-        ev.preventDefault();
-        this.sendKey("Enter");
-        this.resetSentinel();
-        return;
-      }
-      const mapped = mapSpecialKey(ev.key);
-      if (mapped) {
-        ev.preventDefault();
-        this.sendKey(mapped);
-      }
+      this.sendKey(key);
     });
 
     this.textarea.addEventListener("input", (ev) => {
       const ie = ev as InputEvent;
       if (!this.open || this.composing || ie.isComposing) return;
-      if (this.commit && (ie.data === this.commit || ie.inputType === "insertLineBreak" || ie.inputType === "insertParagraph")) return this.resetSentinel();
-
-      // iOS 软键盘删除占位字符时，keydown 可能不给 Backspace，靠这里兜底
-      if (ie.inputType === "deleteContentBackward" || this.textarea.value.length === 0) {
-        this.sendKey("Backspace");
-        this.resetSentinel();
-        return;
+      if (this.afterCommit && (ie.inputType === "insertLineBreak" || ie.inputType === "insertParagraph")) {
+        return this.endSegment();
       }
-
-      if (ie.inputType === "insertLineBreak" || ie.inputType === "insertParagraph") {
-        this.sendKey("Enter");
-        this.resetSentinel();
-        return;
+      // 空框时只有占位字真的被删掉才转发，长按会反复删掉补上的占位字。
+      if (!this.sent && !this.textarea.value && (!ie.inputType || ie.inputType === "deleteContentBackward")) {
+        return this.sendKey("Backspace");
       }
-
-      const added = this.textarea.value.replaceAll(SENTINEL, "");
-      this.resetSentinel();
-      if (!added) return;
-      if (added === "\n" || added === "\r\n") {
-        this.sendKey("Enter");
-      } else {
-        this.emitText(added);
-      }
+      this.syncText(ie.inputType);
     });
+  }
+
+  private syncText(inputType?: string): void {
+    const value = this.textarea.value.replaceAll(SENTINEL, "");
+    if (value === this.sent) {
+      if (this.detached || !this.textarea.value) this.endSegment();
+      return;
+    }
+    if (inputType === "deleteContentBackward" && this.activeMods().length) return this.sendKey("Backspace");
+    this.afterCommit = false;
+    // 比较完整字素，连公共前缀也不能切在组合表情中间。
+    const old = Array.from(graphemes.segment(this.sent), part => part.segment);
+    let common = 0, offset = 0;
+    for (const { segment } of graphemes.segment(value)) {
+      if (old[common] !== segment) break;
+      common++;
+      offset += segment.length;
+    }
+    const requested = this.detached ? 0 : old.length - common;
+    const added = value.slice(offset);
+    const aligned = this.remote === this.sent;
+    this.sent = value;
+    const clear = this.detached || !value || value.length > MAX_HISTORY;
+    // 大改写只更新输入法的基准。以后能退多少，仍按电脑上实际打出的字算。
+    if (requested > MAX_BACKSPACES) {
+      if (clear) this.endSegment();
+      return;
+    }
+    // 跳过改写后，新字可能和电脑上的末字组成一个表情。
+    const remote = aligned ? old : Array.from(graphemes.segment(this.remote), part => part.segment);
+    const remove = Math.min(requested, remote.length);
+    if (!clear) {
+      this.remote = aligned ? value : remote.slice(0, remote.length - remove).join("") + added;
+      const excess = this.remote.length - MAX_HISTORY;
+      if (excess > 0) {
+        const cut = graphemes.segment(this.remote).containing(excess - 1);
+        this.remote = cut ? this.remote.slice(cut.index + cut.segment.length) : "";
+      }
+    }
+    for (let i = 0; i < remove; i++) this.cb.onInput({ k: "key", key: "Backspace" });
+
+    const lines = added.split(/\r\n?|\n/);
+    for (const [i, line] of lines.entries()) {
+      if (i) this.sendKey("Enter");
+      if (!line) continue;
+      if (!remove && inputType !== "insertReplacementText" && line.length === 1 && this.activeMods().length) {
+        this.sendKey(line === " " ? "Space" : line.toLowerCase());
+      } else {
+        for (const chunk of splitTextChunks(line)) this.cb.onInput({ k: "text", s: chunk });
+      }
+    }
+    if (clear) this.endSegment();
   }
 
   private bindKeybar(): void {
@@ -280,18 +323,8 @@ export class KeyboardController {
     this.sendKey(key, presetMods);
   }
 
-  private emitText(raw: string): void {
-    const activeMods = this.activeMods();
-    if (activeMods.length > 0 && raw.length === 1) {
-      const key = raw === " " ? "Space" : raw.toLowerCase();
-      this.cb.onInput({ k: "key", key, mods: this.consumeMods([]) });
-      return;
-    }
-
-    for (const chunk of splitTextChunks(raw)) this.cb.onInput({ k: "text", s: chunk });
-  }
-
   private sendKey(key: InputKey, extraMods: Mod[] = []): void {
+    this.endSegment();
     const mods = this.consumeMods(extraMods);
     if (mods.length > 0) {
       this.cb.onInput({ k: "key", key, mods });

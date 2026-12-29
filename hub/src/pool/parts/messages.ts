@@ -7,7 +7,7 @@ import { clip, firstLine } from "../../engine/text";
 import { newId, type Saved } from "../store";
 import { sameDelivery, bad, getSaved, lively, PoolState } from "./state";
 import { getMember, leadEffort, leadFast, leadUltra, modelOf, modelCap } from "./models";
-import { setTalkLanes, led } from "./lanes";
+import { setTalkLanes, led, changeMode, restrictTurn } from "./lanes";
 import { getProject, checkLead, folders } from "./projects";
 import { begin, resumed, recordMark, holdForDisk } from "./control";
 import { refresh, settle } from "./settle";
@@ -48,7 +48,6 @@ export function send(ctx: PoolState, c: Calls["talk.send"][0]): { talk: string }
     if (s.talk.project !== p.id) bad(t("未找到该对话"));
     // 一段对话的总控定了就不换：换人等于在里面又开了一段，层层套着看不清。要换就新开一段（追问能带着结论过去）
     if (m.id !== s.talk.boss) bad(t("主对话不能更换总控，请新建主对话"));
-    if (s.talk.mode !== mode) bad(t("这段对话的分工模式已固定，请新建对话"));
   } else {
     const title = clip(firstLine(text) || path.basename(files[0] ?? ""), 40);
     s = {
@@ -77,12 +76,13 @@ export function send(ctx: PoolState, c: Calls["talk.send"][0]): { talk: string }
   }
   const previous = ctx.checkpoints.get(s);
   const before = { talk: { ...s.talk }, back: { ...s.back } };
+  if (c.lanes !== undefined) setTalkLanes(ctx, s.talk, c.lanes as unknown as Lane[]);
   if (c.to === "same") {
+    changeMode(s, mode);
     led(s.talk);
     s.talk.seen = now;
     delete s.talk.gone;
   }
-  if (c.lanes !== undefined && mode === "split") setTalkLanes(ctx, s.talk, c.lanes as unknown as Lane[]);
   const l = lively(ctx, s),
     item: ItemOf<"me"> & { id: string; at: number } = {
       id: newId("i"),
@@ -90,6 +90,7 @@ export function send(ctx: PoolState, c: Calls["talk.send"][0]): { talk: string }
       t: "me",
       text,
       ...(files.length ? { files } : {}),
+      ...(c.sid ? { sid: c.sid } : {}),
     };
   s.talk.marks = [...s.talk.marks];
   s.talk.rounds = [...s.talk.rounds];
@@ -104,7 +105,7 @@ export function send(ctx: PoolState, c: Calls["talk.send"][0]): { talk: string }
   if (l.run || l.starting || l.waits.has("")) {
     // 不马上送：它下一步动手时才送过去（那时它本来就要停下来看结果），送过去之前用户能撤回、能改
     item.wait = true;
-    if (hears(ctx, s) && l.active && s.back.queue.every((id) => sameDelivery(l.active!, s.back.deliveries?.[id] ?? s.talk)))
+    if (s.back.lastMode === undefined && hears(ctx, s) && l.active && s.back.queue.every((id) => sameDelivery(l.active!, s.back.deliveries?.[id] ?? s.talk)))
       item.soon = true;
   }
   if (!ctx.stage(() => {
@@ -126,6 +127,7 @@ export function send(ctx: PoolState, c: Calls["talk.send"][0]): { talk: string }
     }
     return false;
   })) bad(t("消息未保存，草稿仍在，请检查磁盘空间后重试"));
+  restrictTurn(ctx, s);
   resumed(ctx, s);
   if (open) close(ctx, open);
   if (item.wait) refresh(ctx, s);
@@ -142,6 +144,7 @@ function hears(ctx: PoolState, s: Saved) {
 
 /** 它动了一步：排着的话这时送进去，等这一步的结果出来它就读到。一直不动手、只是说话的，等它说完当下一句发。 */
 export function flush(ctx: PoolState, s: Saved) {
+  if (s.back.lastMode !== undefined) return;
   for (const id of [...s.back.queue]) {
     if (!me(ctx, s, id)?.soon) break;
     inject(ctx, s, id);

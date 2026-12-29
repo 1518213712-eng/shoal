@@ -192,11 +192,11 @@ import CryptoKit
         XCTAssertEqual(failures,[.timeout,.disconnected,.disconnected])
         link.start([.desk],language:"zh")
         XCTAssertEqual(sent.last?["n"] as? Int,1)
-        let cache = RecentCache(file:FileManager.default.temporaryDirectory.appending(path:UUID().uuidString))
+        let cache = RecentCache(folder:FileManager.default.temporaryDirectory.appending(path:UUID().uuidString))
         defer { cache.erase() }
         let key = [UInt8](repeating:1,count:32)
         try cache.save(Recent(thread:"privateThread",items:[.init(id:"1",at:1,t:.say,text:"privateText")]),origin:"a",secret:key)
-        XCTAssertNil(try Data(contentsOf:cache.file).range(of:Data("privateText".utf8)))
+        XCTAssertNil(try Data(contentsOf:cache.file("a")).range(of:Data("privateText".utf8)))
         XCTAssertNil(cache.load(origin:"b",secret:key))
         XCTAssertNil(cache.load(origin:"a",secret:Array(repeating:2,count:32)))
         XCTAssertEqual(cache.load(origin:"a",secret:key)?.items.count,1)

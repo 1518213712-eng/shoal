@@ -1,5 +1,6 @@
 import { type Job } from "../../../../product/contract";
 import { MIN, type Plan, isDone, lively, PoolState } from "./state";
+import { restoreLanes } from "./lanes";
 import { modelCap } from "./models";
 import { subscription } from "./sync";
 import { cutItem, begin, legacyStart, over } from "./control";
@@ -22,9 +23,10 @@ export function recover(ctx: PoolState) {
     delete ctx.store.base.quit;
     ctx.store.saveBase();
   }
-  if (!ctx.store.talks.size) return;
+  if (!ctx.store.talks.size && !ctx.store.base.lanes) return;
   // members() 会重算每个账号的额度和模型，恢复整批对话只取一次。
   const members = new Map(ctx.o.accounts.members().map((m) => [m.id, m]));
+  restoreLanes(ctx, members);
   for (const s of ctx.store.talks.values()) {
     const k = s.talk,
       asked = s.back.open && s.back.asked?.id === s.back.open ? s.back.asked : undefined;

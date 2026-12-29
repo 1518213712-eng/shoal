@@ -166,6 +166,11 @@ final class StageView: UIView {
 /** 系统输入法打到这里，选好词才发走。里面永远垫着一个看不见的字，删除键才有东西可删。 */
 final class KeyField: UITextView, UITextViewDelegate {
     private static let seat = "\u{200b}"
+    private static let revisionLimit = 2000
+    private static let maxBackspaces = 200
+    private var remote = ""
+    private var sent = ""
+    private var sealed = false
     let model: KeyModel
     /** 正在拼、还没选好的字。 */
     var composing: (String) -> Void = { _ in }
@@ -187,11 +192,18 @@ final class KeyField: UITextView, UITextViewDelegate {
         inputAssistantItem.leadingBarButtonGroups = []; inputAssistantItem.trailingBarButtonGroups = []
         accessibilityLabel = L("keys.field")
         accessibilityIdentifier = "keyfield"
-        reset()
+        model.beforeKey = { [weak self] in self?.endSegment() }
+        endSegment()
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    private func reset() {
+    func endSegment() {
+        // 光标已经挪走，但输入法还没选完。留着原文作对照，提交时只能补字。
+        if markedTextRange != nil { sealed = true; return }
+        sent = ""
+        remote = ""
+        sealed = false
+        guard text != Self.seat else { return }
         resetting = true
         text = Self.seat
         selectedRange = NSRange(location: 1, length: 0)
@@ -199,19 +211,20 @@ final class KeyField: UITextView, UITextViewDelegate {
     }
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
-        if ok { reset(); opened(true) }
+        if ok { endSegment(); opened(true) }
         return ok
     }
     override func resignFirstResponder() -> Bool {
+        resetting = true
         let ok = super.resignFirstResponder()
+        resetting = false
         // 没选完的词不发：人已经走了
-        if ok { stopRepeat(); reset(); composing(""); opened(false) }
+        if ok { stopRepeat(); endSegment(); composing(""); opened(false) }
         return ok
     }
     override func deleteBackward() {
-        if markedTextRange != nil { return super.deleteBackward() }
+        if markedTextRange != nil || (!sent.isEmpty && !model.hasModifiers) { return super.deleteBackward() }
         model.key("Backspace")
-        reset()
     }
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool { false }
 
@@ -219,15 +232,38 @@ final class KeyField: UITextView, UITextViewDelegate {
         guard !resetting else { return }
         if let r = markedTextRange { return composing(text(in: r) ?? "") }
         composing("")
-        let typed = (text ?? "").replacingOccurrences(of: Self.seat, with: "")
-        let emptied = text.isEmpty
-        reset()
-        // 有的输入法不走 deleteBackward，直接把垫着的那个字删了
-        if typed.isEmpty { if emptied { model.key("Backspace") }; return }
-        // 换行单独当回车，前后的字照打
-        for (i, line) in typed.components(separatedBy: "\n").enumerated() {
+        // 有的输入法直接删掉占位字，没有调用 deleteBackward。
+        let raw = text ?? ""
+        if raw.isEmpty && sent.isEmpty && !sealed { return model.key("Backspace") }
+        let current = raw.hasPrefix(Self.seat) ? String(raw.dropFirst()) : raw
+        guard current != sent || sealed else { return }
+        // 按 Character 比较，组合表情只退一次。
+        let common = zip(sent, current).prefix { $0 == $1 }.count
+        let requested = sealed ? 0 : sent.count - common
+        let added = String(current.dropFirst(common))
+        sent = current
+        let clear = sealed || current.utf16.count > Self.revisionLimit || raw.isEmpty
+        // 大改写只更新输入法的基准。以后能退多少，仍按电脑上实际打出的字算。
+        guard requested <= Self.maxBackspaces else {
+            if clear { endSegment() }
+            return
+        }
+        let backspaces = min(requested, remote.count)
+        if clear { endSegment() }
+        else {
+            // 跳过改写后，新字可能和电脑上的末字组成一个表情。
+            remote.removeLast(backspaces)
+            remote += added
+            while remote.utf16.count > Self.revisionLimit { remote.removeFirst() }
+        }
+        // 自动修正不能变成 ⌘⌫，也不能消耗下一次快捷键。
+        for _ in 0..<backspaces { model.input(.key("Backspace")) }
+        for (i, line) in added.components(separatedBy: "\n").enumerated() {
             if i > 0 { model.key("Enter") }
-            if !line.isEmpty { model.text(line) }
+            for (j, part) in line.components(separatedBy: "\t").enumerated() {
+                if j > 0 { model.key("Tab") }
+                model.text(part)
+            }
         }
     }
 

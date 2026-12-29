@@ -1,5 +1,6 @@
 import { S, project } from "../state";
 import { type DraftValue, draftPrefix, makeDraftStorage } from "../drafts";
+import { modeOf } from "../mode";
 import { target, asking, ui } from "../act";
 import { who, editor, grow, drawBox } from "./composer";
 import { newSendId, type Mode } from "../../../product/contract";
@@ -83,10 +84,15 @@ addEventListener("storage", (event) => {
   else drafts.delete(key);
 });
 /** 等回执时暂时隐藏发出的版本，重启仍能读到。后续输入即使同文也有自己的版本。 */
-export function beginSend(recipient: string) {
-  const id = draftId, { text, files } = inBox();
-  const retry = active?.retry?.recipient === recipient && sameContent(active, text, files)
-    ? active.retry : { sid: newSendId(), recipient };
+export function beginSend(boss: string) {
+  const id = draftId, { text, files } = inBox(), to = target(), projectId = project().id;
+  // 续聊只认对话和总控。旧草稿在这两个字段间还存了当时的模式。
+  const key = (mode: string) => JSON.stringify([projectId, to.of?.id, mode, boss]);
+  const recipient = to.of ? JSON.stringify([projectId, to.of.id, boss]) : key(S.who);
+  const old = active?.retry;
+  const same = old && (old.recipient === recipient ||
+    (to.of && (old.recipient === key("split") || old.recipient === key("solo"))));
+  const retry = { sid: same && active && sameContent(active, text, files) ? old.sid : newSendId(), recipient };
   // 先把编号和原稿存好，断线或退出后可以原样再发。另一窗口写的新稿不能覆盖。
   let version = activeVersion;
   if (draftStore.snapshot(id)?.version === version)
@@ -183,6 +189,16 @@ const whenStill = () => {
     Math.max(0, typing.typedAt + REST - performance.now()) + 20,
   );
 };
+// 旧草稿里的收件模式可能已经在另一端切过。续聊以后台为准，新稿只认自己的项目和入口。
+function syncRoute() {
+  const k = target().of;
+  if (k && S.to === "same") {
+    S.who = modeOf(k);
+    S.solo = k.boss;
+    S.draft = null;
+  } else if (S.draft && S.draft.key !== [project().id, S.talk].join("/")) S.draft = null;
+}
+
 export function syncDraft() {
   // 后台数据尚未载入时不要用空项目覆盖本机已经保存的草稿。
   if (!project().id || !link.on) return;
@@ -197,6 +213,7 @@ export function syncDraft() {
     next = give ? own : task;
   if (own && !give && !draft) whenStill();
   if (next === draftId) {
+    syncRoute();
     saveDraft(draftId, inBox().text, S.files, routeState.lastTarget);
     routeState.lastTarget = draftTarget();
     return;
@@ -223,8 +240,10 @@ export function openDraft(next: string) {
   drafts.delete(next);
   draftId = next;
   S.next = null;
+  S.draft = null;
   if (saved?.route) Object.assign(S, saved.route);
   else S.mode = startingMode();
+  syncRoute();
   routeState.permissionScope = scopeKey();
   routeState.lastTarget = draftTarget();
   // 一样的就不碰：输入法正拼着的字会被打断

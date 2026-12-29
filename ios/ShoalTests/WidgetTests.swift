@@ -43,7 +43,7 @@ import XCTest
 
     // MARK: 什么时候写
 
-    func testAnHourOfChangesWritesAtMostOncePerMinute() {
+    func testOrdinaryChangesWaitFiveMinutes() {
         let clock = FakeClock(); var reloads = 0, work = 0, last = -Double.infinity, gap = Double.infinity
         let feed = Feed(clock: clock, file: file, box: box) { reloads += 1; gap = min(gap, clock.now - last); last = clock.now }
         feed.read = { ("o", self.glance(work, at: Date(timeIntervalSince1970: clock.now / 1000))) }
@@ -53,23 +53,38 @@ import XCTest
         feed.leave(); XCTAssertEqual(feed.writes, 1); XCTAssertEqual(Glance.load(file)?.work, 50)
         // 一小时里每 5 秒变一次
         for _ in 0..<720 { work += 1; feed.touched(); clock.pass(5000) }
-        XCTAssertEqual(feed.writes, reloads); XCTAssertLessThanOrEqual(feed.writes, 61); XCTAssertGreaterThanOrEqual(gap, 60_000)
-        clock.pass(60_000); XCTAssertEqual(Glance.load(file)?.work, work, "最后那次变化不能丢")
+        XCTAssertEqual(feed.writes, reloads); XCTAssertLessThanOrEqual(feed.writes, 13); XCTAssertGreaterThanOrEqual(gap, 300_000)
+        clock.pass(300_000); XCTAssertEqual(Glance.load(file)?.work, work, "最后那次变化不能丢")
         print("联调：后台一小时变 720 次，写 \(feed.writes) 次，刷新 \(reloads) 次，最短隔 \(Int(gap / 1000)) 秒")
     }
-    func testNothingChangedOnlyRefreshesTheTime() {
+    func testNothingChangedDoesNotRefresh() {
         let clock = FakeClock(); var reloads = 0, known = true
         let feed = Feed(clock: clock, file: file, box: box) { reloads += 1 }
         feed.read = { known ? ("o", self.glance(1, at: Date(timeIntervalSince1970: clock.now / 1000))) : nil }
         feed.leave()
         for _ in 0..<240 { feed.touched(); clock.pass(1000) }
         XCTAssertEqual(reloads, 1)
-        clock.pass(60 * 60_000); XCTAssertEqual(reloads, 3, "半小时对一次时间")
+        clock.pass(60 * 60_000); XCTAssertEqual(reloads, 1)
         // 连不上了就不再说它是新的
         known = false; let at = Glance.load(file)?.at
-        clock.pass(3 * 60 * 60_000); XCTAssertEqual(Glance.load(file)?.at, at); XCTAssertEqual(reloads, 3)
-        feed.back(); clock.pass(3 * 60 * 60_000); XCTAssertEqual(reloads, 3)
+        clock.pass(3 * 60 * 60_000); XCTAssertEqual(Glance.load(file)?.at, at); XCTAssertEqual(reloads, 1)
+        feed.back(); clock.pass(3 * 60 * 60_000); XCTAssertEqual(reloads, 1)
     }
+    func testApprovalAndCompletionSkipDelay() {
+        let clock = FakeClock()
+        let feed = Feed(clock: clock, file: file, box: box) {}
+        var now = glance(2)
+        feed.read = { ("o", now) }
+        feed.leave()
+        now.ask = 1; feed.touched()
+        XCTAssertEqual(Glance.load(file)?.ask, 1)
+        now.work = 1; feed.touched()
+        XCTAssertEqual(Glance.load(file)?.work, 1)
+        now.at = .now; feed.touched()
+        XCTAssertEqual(feed.writes, 3)
+        XCTAssertEqual(clock.waiting, 0)
+    }
+
     func testRemovedMacLeavesNothing() {
         let feed = Feed(clock: FakeClock(), file: file, box: box) {}
         var kept = true

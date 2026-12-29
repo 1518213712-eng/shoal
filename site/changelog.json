@@ -1,0 +1,226 @@
+[
+  {
+    "version": "0.3.5",
+    "date": "2026-12-30",
+    "zh": {
+      "added": [
+        "「分工」和「单独」在电脑和手机的对话里都能随时切换。",
+        "手机上能调整一段对话的分工，之后一直沿用，不影响分工表。",
+        "手机上点开项目先看总览：等你点头的、正在做的和最近的对话。",
+        "Codex 当总控时，能用官方的 Computer Use 操作 Mac 上的软件。",
+        "手机记住了几台电脑时，可以直接换一台，不用先断开。",
+        "iPhone App 有了开屏动画，成员干活时图标会动。"
+      ],
+      "improved": [
+        "iPhone App 更省电：画面不动时不再重绘，没有任务在跑时会休息。",
+        "手机发消息能看到发送过程，没发出的可以重发或放回输入框。",
+        "手机上的任务、过程和文件能一层层返回，改过的文件打开就看到改动。",
+        "派出去的任务没指定强度的，不再跟着总控用 Ultra 或 Persistent。"
+      ],
+      "fixed": [
+        "用过 Computer Use 以后，手机打的字不会在电脑上出现两遍。",
+        "手机上换模型不会掉到最低强度，换对话时草稿和模型不会串。",
+        "手机上新开的对话会留在当前项目。",
+        "同一位成员不会在一类任务里重复接活。",
+        "切换分工或模型没存上时会提示，并恢复原来的设置。",
+        "手机和电脑重新配对后，直接回到对话。"
+      ]
+    },
+    "en": {
+      "added": [
+        "Switch any chat between Team and Solo at any time, on your Mac or phone.",
+        "Adjust the team for a single chat from your phone. The chat keeps it, and your delegation table stays the same.",
+        "Open a project on your phone to see an overview: approvals waiting, work in progress and recent chats.",
+        "When Codex leads, it can operate Mac apps with the official Computer Use.",
+        "Switch between remembered Macs on your phone without disconnecting first.",
+        "The iPhone app has a launch animation, and member icons move while they work."
+      ],
+      "improved": [
+        "The iPhone app uses less battery: it stops redrawing still screens and rests when nothing is running.",
+        "Your phone shows each message being sent. Unsent ones can be resent or moved back to the input.",
+        "Jobs, steps and files on your phone go back one level at a time, and changed files open on the changes.",
+        "When the lead decides the effort, delegated jobs no longer inherit Ultra or Persistent from the lead."
+      ],
+      "fixed": [
+        "After Computer Use, text typed on your phone no longer appears twice on your Mac.",
+        "Changing models on your phone no longer drops to the lowest effort, and drafts and models stay with their own chat.",
+        "New chats started on your phone stay in the current project.",
+        "The same member no longer gets the same job twice.",
+        "If a team or model change can’t be saved, Shoal tells you and restores the previous setting.",
+        "After pairing your phone again, you go straight back to your chat."
+      ]
+    }
+  },
+  {
+    "version": "0.3.4",
+    "date": "2026-12-28",
+    "zh": {
+      "improved": [
+        "总控可以把没做好的任务退回给原来的成员接着改。",
+        "中途换人时，接手的成员能看到已完成的步骤和改过的文件。"
+      ],
+      "fixed": [
+        "断网后原样重发消息，不会再发两遍或重复派活。",
+        "新版 Grok 里的对话能在群游里看到了。",
+        "隔几天再打开 Codex 对话，也能看到新消息。"
+      ]
+    },
+    "en": {
+      "improved": [
+        "The lead can send a job back to the original member for revisions.",
+        "When a job changes hands, the next member sees which steps are done and which files changed."
+      ],
+      "fixed": [
+        "Retrying the same message after a connection drops no longer sends it or starts the job twice.",
+        "Chats from newer versions of Grok now appear in Shoal.",
+        "New messages appear even when you return to a Codex chat days later."
+      ]
+    }
+  },
+  {
+    "version": "0.3.3",
+    "date": "2026-12-28",
+    "zh": {
+      "improved": [
+        "同一对话里多份任务出错时，可以在一张卡上一起处理。",
+        "恢复的任务会排队，每个对话最多同时做 6 份，所有对话合计最多 8 份。",
+        "在手机上查看任务多的对话更省电、更省流量。"
+      ],
+      "fixed": [
+        "点「接着做」只会恢复刚被打断的任务，以前停掉的任务不会再一起重跑。",
+        "更新应用后，对话只有连续三次没有进展才会停下来等你。",
+        "任务文件夹被删后，总控会收到原因，任务不会反复报错。"
+      ]
+    },
+    "en": {
+      "improved": [
+        "You can handle multiple failed jobs in a chat on one card.",
+        "Resumed jobs queue up, with up to 6 running per chat and 8 across all chats.",
+        "Viewing chats with many jobs uses less battery and data on your phone."
+      ],
+      "fixed": [
+        "Continue resumes only the jobs just interrupted and leaves older stopped jobs alone.",
+        "After app updates, chats keep going unless three attempts in a row make no progress.",
+        "If a job’s folder is gone, the job returns to the lead with an explanation instead of failing repeatedly."
+      ]
+    }
+  },
+  {
+    "version": "0.3.2",
+    "date": "2026-12-28",
+    "zh": {
+      "improved": [
+        "额度会自动刷新，查不到时会显示上次的读数和这次没查到的原因。",
+        "长对话先显示最近一页，往上翻就能看更早的消息。",
+        "手机直连断开时会自动切到中转，网络恢复后再切回来。",
+        "登录恢复或重新联网后，对话会自动继续。"
+      ],
+      "fixed": [
+        "两个窗口同时写草稿不会再互相覆盖，发送后马上写的下一句也不会丢。",
+        "中转站满了再上传文件不会丢掉旧文件，清空时也会保留刚到的文件。"
+      ]
+    },
+    "en": {
+      "improved": [
+        "Quota updates automatically and shows the last reading and a reason if a refresh fails.",
+        "Long chats open on the latest page, with earlier messages available as you scroll up.",
+        "Your phone switches to a relay if the direct connection drops and switches back when it recovers.",
+        "Chats resume when you sign back in or get back online."
+      ],
+      "fixed": [
+        "Drafts in different windows no longer overwrite each other, and typing right after sending keeps the next draft.",
+        "Uploading to a full Shelf keeps older files, and clearing it spares files that just arrived."
+      ]
+    }
+  },
+  {
+    "version": "0.3.1",
+    "date": "2026-12-25",
+    "zh": {
+      "added": [
+        "手机和 Mac 遥控时可选自动、流畅或清晰，群游会记住你的选择。"
+      ],
+      "improved": [
+        "放大后画面一停，小字就会变清楚，最高可达 Mac 屏幕原来的分辨率。",
+        "直连时即使停了一会儿再点，画面也能更快响应。"
+      ],
+      "fixed": [
+        "iPhone App 连上新版 Mac 客户端后也能看到清晰度选项。",
+        "在 iPhone 上放大画面再转到横屏，不会再闪出黑块。"
+      ]
+    },
+    "en": {
+      "added": [
+        "Choose Auto, Smooth or Sharp when viewing a Mac from your phone or another Mac, and Shoal remembers your choice."
+      ],
+      "improved": [
+        "Zoomed text sharpens when the picture settles, up to the Mac’s native resolution.",
+        "Clicks over a direct connection feel faster even after a pause."
+      ],
+      "fixed": [
+        "The iPhone app shows picture quality settings when connected to newer versions of Shoal on Mac.",
+        "Rotating your iPhone while zoomed in no longer flashes a black block."
+      ]
+    }
+  },
+  {
+    "version": "0.3.0",
+    "date": "2026-12-25",
+    "zh": {
+      "added": [
+        "用 iPhone App 或手机浏览器就能看全部对话、派活、批准请求和查看改过的文件。",
+        "手机可以当触控板和键盘，还能点亮并解锁 Mac。",
+        "除了扫码，还能在 Mac 上输入手机显示的 6 位数字来配对。",
+        "在一台 Mac 上就能查看另一台的进度并操作它的屏幕。",
+        "中转站可以在设备间传文件、照片和文字，单个文件最大 1 GB。",
+        "两台相连的 Mac 会自动同步剪贴板里的文字和图片，iPhone App 打开时也会同步。",
+        "iPhone App 会提醒你批准请求、任务完成或中断，桌面小组件还能显示任务数量。",
+        "手机和电脑都能切换中英文、五种水色和昼夜模式。"
+      ],
+      "improved": [
+        "额度恢复后，暂停的任务会自动接着做。",
+        "接通电源并保持开盖时，Mac 有活没做完就能在熄屏后继续工作。"
+      ],
+      "fixed": [
+        "Mac 熄屏或锁屏后手机仍保持连接，画面会自动恢复。",
+        "回到 iPhone App 时仍在原来那页，没发出的草稿也还在。",
+        "扫码连接的设备在断开后 12 小时内回来无需重新配对。"
+      ]
+    },
+    "en": {
+      "added": [
+        "Use the iPhone app or a phone browser to read all chats, start jobs, approve requests and review changed files.",
+        "Use your phone as a trackpad and keyboard or turn on the Mac display and unlock it.",
+        "Pair by entering the six digits on your phone into your Mac or by scanning a QR code.",
+        "Follow progress on another Mac and control its screen from yours.",
+        "Share files up to 1 GB each, photos and text across devices with Shelf.",
+        "Connected Macs sync clipboard text and images automatically, as does the iPhone app while open.",
+        "The iPhone app alerts you when jobs need approval, finish or stop, and a Home Screen widget shows job counts.",
+        "Switch languages, choose from five water colors and change between day and night on Mac and phone."
+      ],
+      "improved": [
+        "Paused jobs resume automatically when your quota resets.",
+        "A plugged-in Mac with the lid open keeps working with the display off while jobs are unfinished."
+      ],
+      "fixed": [
+        "Your phone stays connected when the Mac display turns off or locks, and the picture returns automatically.",
+        "Returning to the iPhone app restores your page and unsent draft.",
+        "Devices paired by QR code can reconnect within 12 hours without pairing again."
+      ]
+    }
+  },
+  {
+    "version": "0.1.0",
+    "date": "2026-12-24",
+    "zh": {
+      "added": [
+        "群游首次公开发布。"
+      ]
+    },
+    "en": {
+      "added": [
+        "First public release of Shoal."
+      ]
+    }
+  }
+]

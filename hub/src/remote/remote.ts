@@ -761,7 +761,7 @@ export class Remote {
     this.keysEnabled = this.rawCapable && executable(this.deps.helper);
     if (this.keysEnabled) can.push("keys");
     this.deps.devicesChanged?.();
-    this.desk = this.deps.desk?.(m => { if (this.conn === peer) peer.send(m); }, can, this.s.phone?.device, this.s.phone?.device ? "d:" + this.s.phone.device : "p:" + this.token);
+    this.desk = this.deps.desk?.(m => { if (this.conn === peer && !this.s.phone?.idle) peer.send(m); }, can, this.s.phone?.device, this.s.phone?.device ? "d:" + this.s.phone.device : "p:" + this.token);
     if (this.deps.reviews) this.setAsks(this.deps.reviews(), true);
     this.conn!.send({
       t: "ok", can,
@@ -837,12 +837,14 @@ export class Remote {
    */
   private idle(tell = false) {
     if (this.s.stage !== "live" || !this.s.phone) return;
-    if (tell && !this.tell) {
-      this.tell = true;
-      clearTimeout(this.idleTimer);
-      this.conn?.calm(true);
+    if (this.s.phone.idle && tell === this.tell) return;
+    this.tell = tell;
+    this.conn?.calm(true);
+    if (this.s.phone.idle) {
+      // 第二次 rest 可以撤回等提醒的约定，不重置帧号。
+      this.expireIdle();
+      return;
     }
-    if (this.s.phone.idle) return;
     this.toHost({ t: "stop" });
     // 手机还保持着原来的连接，累计帧号不会因休眠归零。连在途帧也计入下一次采集的偏移。
     const delivered = this.acked + this.pending;
@@ -852,19 +854,24 @@ export class Remote {
     this.s.phone.idle = true;
     clearTimeout(this.detailTimer);
     this.detailTimer = undefined;
+    this.expireIdle();
+    this.emit();
+    this.who("back");
+  }
+  private expireIdle() {
+    clearTimeout(this.idleTimer);
+    this.idleTimer = undefined;
     if (!this.tell) this.idleTimer = setTimeout(() => {
       this.idleTimer = undefined;
       if (this.s.stage === "live" && this.s.phone?.idle) this.rest();
     }, 600000);
-    this.emit();
-    this.who("back");
   }
   /** 手机回到前台：接着采画面，输入助手重新起一个。 */
   private wake() {
     if (!this.s.phone?.idle) return;
     clearTimeout(this.idleTimer);
     this.idleTimer = undefined;
-    if (this.tell) this.conn?.calm(false);
+    this.conn?.calm(false);
     this.tell = false;
     delete this.s.phone.idle;
     this.conn?.send({ t: "asks", list: this.asks });
@@ -996,7 +1003,7 @@ export class Remote {
     this.toHost({ t: "ack", n: n - this.offset, cut: true, ...this.pipe() });
   }
   private tellRoute() {
-    if (!this.route || !this.connected || !this.conn?.parcels) return;
+    if (!this.route || !this.connected || this.s.phone?.idle || !this.conn?.parcels) return;
     const near = this.route.link === "relay" && this.route.same && this.s.phone?.kind === "app" && !this.localPeer && this.near?.state && !this.near.state.here;
     this.conn.send({ t: "route", route: this.route, ...(near && { near: true as const }) });
   }
@@ -1396,6 +1403,14 @@ export class Remote {
   /** 助手说的话里，和有没有人连着无关的那几句。 */
   private heard(child: unknown, v: unknown) {
     if (!object(v)) return true;
+    if (v.k === "keyGuard") {
+      const { state, taps } = v;
+      if ((state === "on" || state === "off" || state === "failed") &&
+          typeof taps === "number" && Number.isSafeInteger(taps) && taps >= 2) {
+        this.deps.log(`remote: key guard ${state} taps ${taps}`);
+      }
+      return true;
+    }
     if (v.k === "mac") {
       if (typeof v.dark === "boolean") this.screen({ dark: v.dark, locked: typeof v.locked === "boolean" ? v.locked : undefined });
       return true;
@@ -1464,9 +1479,11 @@ export class Remote {
     const fail = () => this.fell(child);
     child.on("error", fail).on("exit", fail);
     child.stdin!.on("error", fail);
+    let reported = false;
     createInterface({ input: child.stdout! }).on("line", (line) => {
-      if (child !== this.helper) return;
       const v = parse(line);
+      // 手机断开时已清空 helper，仍要记下旧助手撤掉保护的回话。
+      if (child !== this.helper && !(object(v) && v.k === "keyGuard")) return;
       if (this.heard(child, v) || !object(v)) return;
       if (v.k === "screenLost" && v.epoch === this.epoch) return this.lose();
       if (v.k === "at") {
@@ -1479,6 +1496,8 @@ export class Remote {
       if (v.k !== "status" || typeof v.input !== "boolean" || typeof v.screen !== "boolean") return;
       this.rawCapable = v.keys === true;
       if (!this.rawCapable) this.keysEnabled = false;
+      if (reported && v.input === this.s.perms.input && v.screen === this.s.perms.screen) return;
+      reported = true;
       this.s.perms = { input: v.input, screen: v.screen };
       this.conn?.send({ t: "perms", ...this.s.perms });
       this.emit();

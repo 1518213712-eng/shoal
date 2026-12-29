@@ -18,9 +18,10 @@
 <link rel="stylesheet" href="main.css">
 <script>
 (()=>{const r=document.documentElement,q=new URLSearchParams(location.search),got=(k)=>{try{return localStorage.getItem("shoal."+k)}catch{return null}},still=q.has("static");
-const l=q.get("lang")||got("lang")||r.dataset.lang||navigator.language||"zh";const zh=/^zh/i.test(l),up=r.dataset.root;if(zh===!!up){location.replace((up||"en/")+location.search+location.hash);return}r.lang=zh?"zh-CN":"en";
 const w=q.get("water")||got("water"),n=q.get("night")||got("night");
 if(!still){if(["dawn","reef","ember","abyss","ink"].includes(w))r.dataset.hue=w;if(n==="0")r.dataset.theme="white"}
+if(r.hasAttribute("data-log"))return;
+const l=q.get("lang")||got("lang")||r.dataset.lang||navigator.language||"zh";const zh=/^zh/i.test(l),up=r.dataset.root;if(zh===!!up){location.replace((up||"en/")+location.search+location.hash);return}r.lang=zh?"zh-CN":"en";
 let gl=false;try{gl=!!document.createElement("canvas").getContext("webgl2")}catch{}
 const calm=still||!gl||matchMedia("(prefers-reduced-motion:reduce)").matches;
 r.classList.add("js",calm?"calm":"alive");
@@ -37,6 +38,7 @@ if(!calm&&innerWidth>=1024&&innerHeight>=600)r.classList.add("show")})()
     <a class="logo" href="#hero"><img src="media/icon.webp" width="28" height="28" alt=""><b data-t="群游"></b><span>Shoal</span></a>
     <nav data-t-aria="页面导航">
       <a href="#night" data-t="夜里"></a><a href="#phone" data-t="手机"></a><a href="#app" data-t="iPhone App"></a><a href="#nod" data-t="点头"></a><a href="#fleet" data-t="鱼群"></a><a href="#faq" data-t="问答"></a>
+      <a href="changelog/" data-t="更新日志"></a>
     </nav>
     <div class="tools">
       <button class="ib look" aria-expanded="false" aria-controls="look" data-t-aria="水色、昼夜和语言"><i class="wsw"></i></button>
@@ -174,6 +176,7 @@ npm run dev</pre><button class="btn" id="copy" data-t="复制命令"></button></
 <section id="faq"><h2 data-t="常见问题"></h2><div class="qa">{{faq}}</div></section>
 </main>
 <footer>
+  <a href="changelog/" data-t="更新日志"></a>
   <a href="https://github.com/1518213712-eng/shoal">GitHub</a><a href="https://github.com/1518213712-eng/shoal/releases">Releases</a><a href="LICENSE-ascii-sharks.txt" data-t="鲨鱼画法的许可"></a><a href="NotoSansSC-OFL.txt" data-t="字体许可"></a>
   <p data-t="Apache 2.0 许可。群游与各 AI 厂商没有隶属关系，名称和图标归各自所有。"></p>
 </footer>

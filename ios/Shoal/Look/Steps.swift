@@ -100,16 +100,7 @@ extension Array where Element == DeskItem {
 /** 桌面那个转圈：斜对着的两小块，一格一格转。 */
 struct Spin: View {
   var size: CGFloat = 10
-  @Environment(\.accessibilityReduceMotion) private var calm
-  var body: some View {
-    TimelineView(.animation(minimumInterval: 0.3, paused: calm)) { t in
-      let turn = calm ? 0 : Int(t.date.timeIntervalSinceReferenceDate / 0.3) % 4
-      VStack(spacing: 0) {
-        Rectangle().frame(width: size / 2, height: size / 2).padding(.leading, size / 2)
-        Rectangle().frame(width: size / 2, height: size / 2).padding(.trailing, size / 2)
-      }.clipShape(.rect(cornerRadius: 2)).rotationEffect(.degrees(Double(turn) * 22.5))
-    }.frame(width: size, height: size).accessibilityHidden(true)
-  }
+  var body: some View { Mote(kind: .spin).frame(width: size, height: size) }
 }
 
 struct StepGroup: View {
@@ -125,6 +116,8 @@ struct StepGroup: View {
       }
     }.frame(maxWidth: .infinity, alignment: .leading)
       .animation(calm ? nil : .easeOut(duration: 0.18), value: live)
+      // 展开、收起到一半时，下面的正文不压在步骤上
+      .clipped()
   }
 }
 
@@ -139,7 +132,7 @@ private struct SettledSteps: View {
   @Environment(\.accessibilityReduceMotion) private var calm
   var body: some View {
     let summary = StepSummary(list), open = folds.isOpen(id), large = size.isAccessibilitySize
-    Button { folds.toggle(id) } label: {
+    Button { unfold(calm) { folds.toggle(id) } } label: {
       HStack(spacing: 6) {
         DeskIcon(summary.icon, size: 14, with: .footnote)
         let row = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 6))
@@ -160,7 +153,7 @@ private struct SettledSteps: View {
         .background(alignment: .leading) {
           Path { $0.move(to: .init(x: 4, y: 0)); $0.addLine(to: .init(x: 4, y: 20000)) }
             .stroke(look.paint("line"), style: .init(lineWidth: 4, dash: [4, 4])).frame(width: 8).clipped()
-        }
+        }.transition(.unfold)
     }
   }
 }
@@ -169,6 +162,7 @@ struct StepRow: View, Equatable {
   let step: DeskStep, folds: Folds
   @Environment(\.look) private var look
   @Environment(\.dynamicTypeSize) private var size
+  @Environment(\.accessibilityReduceMotion) private var calm
   nonisolated static func == (a: Self, b: Self) -> Bool { a.step == b.step }
   var body: some View {
     if let thought = step.thought {
@@ -176,9 +170,9 @@ struct StepRow: View, Equatable {
     } else if let output = step.output {
       let open = folds.isOpen(step)
       VStack(alignment: .leading, spacing: 0) {
-        Button { folds.toggle(step) } label: { line.frame(minHeight: 44) }.accessibilityLabel(spoken).fold(open)
-        if open { Output(text: output).padding(.leading, 14).padding(.bottom, 8) }
-      }
+        Button { unfold(calm) { folds.toggle(step) } } label: { line.frame(minHeight: 44) }.accessibilityLabel(spoken).fold(open)
+        if open { Output(text: output).padding(.leading, 14).padding(.bottom, 8).transition(.unfold) }
+      }.clipped()
     } else {
       line.frame(minHeight: 32).accessibilityElement(children: .ignore).accessibilityLabel(spoken)
     }
@@ -234,6 +228,7 @@ private struct Thought: View {
   let id: String, text: String, folds: Folds
   @State private var long = false
   @Environment(\.look) private var look
+  @Environment(\.accessibilityReduceMotion) private var calm
   var body: some View {
     let open = folds.isOpen(id)
     VStack(alignment: .leading, spacing: 0) {
@@ -246,7 +241,7 @@ private struct Thought: View {
         .padding(.leading, 11)
         .overlay(alignment: .leading) { look.paint("line").frame(width: 2) }
       if long {
-        Button { folds.toggle(id) } label: {
+        Button { unfold(calm) { folds.toggle(id) } } label: {
           Text(T(open ? "收起" : "展开全文")).font(.footnote).foregroundStyle(look.soft)
             .padding(.leading, 13).frame(minHeight: 44).contentShape(.rect)
         }.fold(open)
@@ -258,19 +253,20 @@ private struct Thought: View {
 struct LiveSteps: View {
   let id: String, list: [DeskStep], folds: Folds
   @Environment(\.look) private var look
+  @Environment(\.accessibilityReduceMotion) private var calm
   /** 正在做的只露最后四步。 */
   static func shown(_ list: [DeskStep], all: Bool) -> [DeskStep] { all ? list : Array(list.suffix(4)) }
   var body: some View {
     let open = folds.isOpen(id), more = list.count - 4
     if more > 0 {
-      Button { folds.toggle(id) } label: {
+      Button { unfold(calm) { folds.toggle(id) } } label: {
         HStack(spacing: 6) {
           Text(open ? T("收起") : counted("前面还有 {n} 步", more))
           DeskIcon(open ? "down" : "right", size: 12, with: .footnote)
         }.frame(minHeight: 44).contentShape(.rect)
       }.font(.footnote).foregroundStyle(look.soft).fold(open)
     }
-    ForEach(Self.shown(list, all: open), id: \.id) { LiveRow(step: $0).equatable() }
+    ForEach(Self.shown(list, all: open), id: \.id) { LiveRow(step: $0).equatable().transition(.asymmetric(insertion: .identity, removal: .unfold)) }
   }
 }
 
@@ -286,7 +282,10 @@ private struct LiveRow: View, Equatable {
     VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: 9) {
         DeskIcon(step.verb.icon, size: 16, with: .footnote).foregroundStyle(look.paint("faint"))
-        Text(thinking ? T("思考中") + "…" : step.line).lineLimit(size.isAccessibilitySize ? nil : 1)
+        HStack(alignment: .firstTextBaseline, spacing: 3) {
+          Text(thinking ? T("思考中") : step.line).lineLimit(size.isAccessibilitySize ? nil : 1)
+          if thinking { Mote(kind: .think).frame(width: 10, height: 2) }
+        }
         Spacer(minLength: 0)
         Group {
           if let ok = step.ok {

@@ -10,14 +10,14 @@ import { language } from "../language";
 import { IMAGE_MAX } from "../carry/link";
 import fs from "node:fs";
 import path from "node:path";
-import { validSendId, CODEX_EFFORTS, LEADS, unread, workerEffort, type AppState, type Calls, type Item, type Lang, type Member, type Push, type Step, type Talk, type ThreadPage } from "../../../product/contract";
-import { FRAME_MAX, OPEN, PAGE, type BackMsg, type CallMsg, type Desk, type DeskCalls, type DeskItem, type DeskPush, type DeskTalk, type JobCount, type OpenCall, type PushMsg } from "../../../product/desk";
+import { validSendId, codexOnly, CODEX_EFFORTS, LEADS, TALK_MOST, unread, workerEffort, type AppState, type Calls, type Item, type Lang, type Member, type Push, type Step, type Talk, type ThreadPage, type WorkerLane, type WorkerSlot } from "../../../product/contract";
+import { FRAME_MAX, OPEN, PAGE, type BackMsg, type CallMsg, type Desk, type DeskCalls, type DeskItem, type DeskLane, type DeskPush, type DeskSlot, type DeskTalk, type JobCount, type LanePick, type OpenCall, type PushMsg } from "../../../product/desk";
 import { t } from "../../../product/i18n";
 import { keysOf, nth } from "../../../product/names";
 import { cleanTerminalText } from "../../../product/prose";
 import { DeskFiles, type Uploads } from "./desk-files";
 
-type State = Pick<AppState, "members" | "projects" | "talks" | "asks" | "settings">;
+type State = Pick<AppState, "members" | "projects" | "talks" | "asks" | "settings"> & Partial<Pick<AppState, "lanes">>;
 type Power = Extract<keyof DeskCalls, "wake" | `power.${string}`>;
 type Handler<A, B> = (a: A) => B | Promise<B>;
 export interface DeskOptions {
@@ -80,6 +80,80 @@ function job(k: Talk, key: string) {
 }
 const parent = (s: State, m?: Member) => m?.agent ? s.members.find(x => x.id === m.agent!.of) : m;
 const lead = (s: State, m: Member) => !m.tool && LEADS.some(h => h === parent(s, m)?.harness);
+
+/** 手机能换的只有这两种。要分工，这段的总控得当得了总控。 */
+const divides = (s: State, mode: unknown, boss: string) => mode === "solo" || mode === "split" && lead(s, member(s, boss));
+
+/** 这一格真正用的模型：自建成员只有自己那个，没写的按头一个算。和 pool 的 modelOf 一样。 */
+const real = (m: Member, model?: string) => m.agent?.model ?? model ?? m.models[0]?.id;
+/** 这个模型声明了哪几档。 */
+function levels(s: State, m: Member, model?: string) {
+  const key = real(m, model);
+  return ((parent(s, m) ?? m).models.find(x => x.id === key) ?? m.models.find(x => x.id === key))?.efforts;
+}
+/** 这位接活时能不能用这个模型、这一档。规矩和 pool 的 supportsWorkerEffort 一样。 */
+function fits(s: State, m: Member, { model, effort }: Pick<WorkerSlot, "model" | "effort">) {
+  if (model !== undefined && m.agent?.model !== model && !m.models.some(x => x.id === model)) return false;
+  if (effort === undefined) return true;
+  const base = parent(s, m) ?? m, efforts = levels(s, m, model);
+  if (codexOnly(effort)) return base.kind === "sub" && base.harness === "codex" && !!efforts?.includes(effort);
+  // Claude 订阅有时不给能力清单，普通档照样能用。
+  return workerEffort(effort) && (efforts?.length ? efforts.includes(effort) : base.kind === "sub" && base.harness === "claude");
+}
+/** 给手机看的一格。它原样发回来必须能过 seats，所以用不了的模型和强度先去掉；工具和不在的成员不给。 */
+function seat(s: State, x: WorkerSlot): DeskSlot | undefined {
+  const m = s.members.find(m => m.id === x.who && !m.tool);
+  if (!m) return;
+  const model = (!m.agent || x.model === m.agent.model) && fits(s, m, { model: x.model }) ? x.model : undefined;
+  // 档位清单一时没取到时，存着的 Ultra、Persistent 照样给手机看，和 pool 收拾旧表的规矩一样。
+  const known = model === x.model && !levels(s, m, model)?.length;
+  const effort = known || fits(s, m, { model, effort: x.effort }) ? x.effort : undefined;
+  return { who: m.id, ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
+}
+/** 同一位同一个模型只能排一次，不写模型和写明头一个是同一格。 */
+const cell = (s: State, x: DeskSlot) => JSON.stringify([x.who, real(member(s, x.who), x.model)]);
+/** 以前存下的表里可能有重的，只给头一格，和派活时一样。手机照着发回来才过得了 seats。 */
+function table(s: State, lanes: WorkerLane[]): DeskLane[] {
+  return lanes.map(({ id, name, hint, team }) => {
+    const seen = new Set<string>();
+    const rows = team.flatMap(x => seat(s, x) ?? []).filter(x => { const key = cell(s, x), first = !seen.has(key); seen.add(key); return first; });
+    return { id, name: short(name, 60), ...(hint ? { hint: short(hint, 140) } : {}), team: rows };
+  });
+}
+/**
+ * 手机改的分工。只取 id 和成员、模型、强度，其余都是 own 里的：这些字会进给总控的说明，手机带的一个字都不能要。
+ * 有一条不对就整个不收。
+ */
+function seats(s: State, own: WorkerLane[] | undefined, picks: LanePick[]): WorkerLane[] {
+  check(own && Array.isArray(picks) && picks.length && picks.length <= own.length);
+  const teams = new Map<string, WorkerSlot[]>();
+  for (const pick of picks) {
+    shape(pick, "id team");
+    const lane = own.find(l => l.id === pick.id);
+    check(id(pick.id) && lane && !teams.has(lane.id) && Array.isArray(pick.team) && pick.team.length);
+    // 工具排进来的那几格手机看不见，替它留着。
+    const tools = lane.team.filter(x => s.members.find(m => m.id === x.who)?.tool);
+    check(pick.team.length + tools.length <= TALK_MOST);
+    const seen = new Set<string>();
+    const team = pick.team.map((x): WorkerSlot => {
+      shape(x, "who model effort");
+      const { who, model, effort } = x;
+      check((model === undefined || string(model, 256)) && id(who));
+      const key = cell(s, x);
+      check(!seen.has(key));
+      seen.add(key);
+      // 没动过的那一格整格沿用，手机上显示不全的模型和强度不会因为改了旁边一格就丢。
+      const kept = lane.team.find(y => { const z = seat(s, y); return z?.who === who && z.model === model && z.effort === effort; });
+      if (kept) return kept;
+      check(fits(s, member(s, who), x));
+      // 快慢手机不显示，同一位同一个模型就沿用电脑上定的。
+      const fast = lane.team.find(y => { const z = seat(s, y); return z?.who === who && z.model === model; })?.fast;
+      return { who, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(fast === undefined ? {} : { fast }) };
+    });
+    teams.set(lane.id, [...team, ...tools]);
+  }
+  return own.map(l => ({ ...l, team: teams.get(l.id) ?? l.team }));
+}
 const short = (x: string, n: number) => x.length <= n ? x : Array.from(x.slice(0, 2 * n)).slice(0, n).join("");
 
 function sidebar(s: State, o: DeskOptions): Desk {
@@ -93,9 +167,12 @@ function sidebar(s: State, o: DeskOptions): Desk {
     members: s.members.filter(m => !m.tool).map(m => ({
       id: m.id, name: m.name, face: parent(s, m)?.base ?? "", ready: m.state === "ready", state: m.state,
       lead: lead(s, m) || undefined, wins: m.wins,
-      models: m.models.map(({ id, name, efforts }) => ({ id, name, efforts })),
+      // 自建成员别的模型用不上，给了手机只会让人白选。
+      models: (m.agent ? [m.models.find(x => x.id === m.agent!.model) ?? { id: m.agent.model, name: m.agent.model, efforts: undefined }] : m.models)
+        .map(({ id, name, efforts }) => ({ id, name, efforts })),
     })),
     talks: [],
+    ...(s.lanes ? { lanes: table(s, s.lanes as WorkerLane[]) } : {}),
   };
 }
 
@@ -180,6 +257,9 @@ function summary(s: State, k: Talk, o: DeskOptions): DeskTalk {
   return {
     id: k.id, title: short(k.title, 120), project: k.project, who: k.boss, boss: boss?.name ?? k.boss,
     face: parent(s, boss)?.base ?? "", model: k.model, effort: k.effort, mode: k.mode, perm: k.perm,
+    ...(k.fast ? { fast: true } : {}), ...(k.ultracode ? { ultracode: true } : {}),
+    // 单独做时也带着：切回分工还是原来那一份。
+    ...(k.lanes ? { lanes: table(s, k.lanes as WorkerLane[]) } : {}),
     state, now: now && short(now, 80), since: state === "work" ? from ?? k.touched : k.touched,
     from, why: state === "cut" ? cut : undefined, count: k.jobs.length ? tally(k.jobs, waiting) : undefined,
     unread: unread(k) || undefined, gone: k.gone === "archived" ? k.gone : undefined, wait: k.quotaWait,
@@ -594,16 +674,21 @@ export class DeskSession {
     const s = this.o.state(), calls = this.o.calls;
     switch (op) {
       case "talk.send": {
-        shape(a, "project to talk mode boss model effort perm text files fast ultracode aside sid");
+        shape(a, "project to talk mode boss model effort perm text files fast ultracode aside sid lanes");
         check(a.sid === undefined || validSendId(a.sid));
         const base = this.root(s, a.project), boss = member(s, a.boss);
-        check(a.mode === "solo" || a.mode === "split" && lead(s, boss));
+        check(divides(s, a.mode, a.boss));
         model(boss, a.model);
         check(CODEX_EFFORTS.includes(a.effort) && modes.includes(a.perm) && flag(a.fast) && flag(a.ultracode) && flag(a.aside));
         check(typeof a.text === "string" && a.text.length <= 100000 && !a.text.includes("\0"));
+        // 新开一段可以先单独做，调过的分工跟着存下，切回来就用它。
+        check(a.lanes === undefined || a.mode === "split" || a.to === "new");
+        const { lanes: picks, ...rest } = a;
+        let own = s.lanes;
         if (a.to === "same") {
           const k = talk(s, a.talk);
-          check(k.project === a.project && k.mode === a.mode && k.boss === a.boss && modes.indexOf(a.perm) <= modes.indexOf(k.perm));
+          own = k.lanes ?? own;
+          check(k.project === a.project && k.boss === a.boss && modes.indexOf(a.perm) <= modes.indexOf(k.perm));
         } else check(a.to === "new" && a.talk === undefined && a.perm !== "bypass");
         check(a.files === undefined || Array.isArray(a.files) && a.files.length <= 20);
         check(a.text.trim() || a.files?.length);
@@ -611,12 +696,14 @@ export class DeskSession {
         const received = a.sid && this.o.sent?.(a.project, a.sid);
         if (received) return { talk: received };
         const files = a.files?.map(f => this.files.attachment(base, f));
-        return calls[op](files ? { ...a, files } : a);
+        const lanes = picks && seats(s, own as WorkerLane[] | undefined, picks);
+        return calls[op]({ ...rest, ...(files ? { files } : {}), ...(lanes === undefined ? {} : { lanes }) });
       }
       case "talk.plan": {
-        shape(a, "talk model effort fast ultracode jobs");
+        shape(a, "talk model effort fast ultracode mode jobs lanes");
         const k = talk(s, a.talk);
         check(flag(a.fast) && flag(a.ultracode) && (a.effort === undefined || CODEX_EFFORTS.includes(a.effort)));
+        check(a.mode === undefined || divides(s, a.mode, k.boss));
         if (a.model !== undefined) model(member(s, k.boss), a.model);
         if (a.jobs !== undefined) {
           check(Array.isArray(a.jobs) && a.jobs.length && a.jobs.length <= 12);
@@ -631,7 +718,10 @@ export class DeskSession {
           }
         }
         check(Object.keys(a).length > 1);
-        return calls[op](a);
+        const { lanes: picks, ...rest } = a;
+        check(picks === undefined || (a.mode ?? k.mode) === "split");
+        const lanes = picks && seats(s, (k.lanes ?? s.lanes) as WorkerLane[] | undefined, picks);
+        return calls[op]({ ...rest, ...(lanes === undefined ? {} : { lanes }) });
       }
       case "talk.unsay": {
         shape(a, "talk item");

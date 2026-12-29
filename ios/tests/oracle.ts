@@ -77,6 +77,18 @@ const answer = async (q: Record<string, any>): Promise<unknown> => {
     case "seal": return { data: b64(pairs.get(q.id)!.seal(q.kind, bytes(q.body))) };
     case "desk-reset": await desk.close(); desk=createDesk(q.long === true); pushes.length=0; return {methods:[...methods]};
     case "desk": return desk.call(q.msg);
+    case "lanes": {
+      // 手机交上来的分工过真的那道校验，回来的是电脑最后要用的那份。
+      let got: unknown;
+      const members = ["claude", "openai"].map(id => ({ id, base: id, kind: "sub", harness: id === "openai" ? "codex" : id, name: id, state: "ready", models: [{ id: "big", name: "Big", efforts: ["low", "medium", "high", "max"] }, { id: "mid", name: "Mid", efforts: ["low", "medium"] }] }));
+      const own = q.table.map((l: object) => ({ hint: "", how: "auto", spare: [], ...l }));
+      const one = new DeskSession({ state: () => ({ ...state, members, lanes: own, talks: [{ ...state.talks[0]!, boss: "claude", mode: "split" }] }) as unknown as ReturnType<DeskOptions["state"]>,
+        thread: () => [], home: dir, root: () => dir, calls: { "talk.plan": (a: unknown) => { got = a; return {}; } } as unknown as DeskOptions["calls"],
+        mac: { name: "Mac", os: "mac", app: "test" }, log: () => {}, now: Date.now, subscribe: () => () => {}, push: () => {} });
+      const back = await one.call(q.msg);
+      await one.close();
+      return { ok: back.ok, got };
+    }
     case "drain":
       await new Promise(r => setTimeout(r, 1));
       return {list:pushes.splice(0)};

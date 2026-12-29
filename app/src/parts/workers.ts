@@ -1,6 +1,6 @@
-import { type Effort, codexOnly } from "../../../product/contract";
+import { type Effort } from "../../../product/contract";
 import { modelsOf, type Talk, type Slot, type Sub, say, nameOfModel } from "../data";
-import { type Opt, workerBase as childBase, levels as childEfforts, fastAvailable as childSpeed } from "../pick";
+import { type Opt, unavailableEfforts, levels as childEfforts, fastAvailable as childSpeed } from "../pick";
 import { t as tr } from "../../../product/i18n";
 import { EFFORT } from "../state";
 import { call } from "../live";
@@ -8,10 +8,6 @@ import { closePop } from "../pop";
 import { go } from "./loop";
 import { openPop } from "./panels";
 import { $, ic } from "../bits";
-
-const childCodex = (who: string) => childBase(who)?.harness === "codex";
-const effortHint = (e: Effort) =>
-  codexOnly(e) ? tr("当前模型不支持 {e}，请重新选择推理强度", { e: EFFORT(e) }) : tr("此模型不支持调节");
 
 /** 分工确认中的一格可以独立于总控选择档位和速度，省略字段就继续继承。 */
 export function workerSlotMenu(
@@ -35,9 +31,6 @@ export function workerSlotMenu(
     back();
   };
   const effortRows: Opt[] = levels.map((e) => ({ label: EFFORT(e), on: s.effort === e, do: () => setEffort(e) }));
-  if (childCodex(who))
-    for (const e of ["ultra", "persistent"] as const)
-      if (!levels.includes(e)) effortRows.push({ label: EFFORT(e), hint: effortHint(e), disabled: true, do: () => {} });
   return [
     { label: tr("返回"), back: true, do: up },
     {
@@ -48,6 +41,7 @@ export function workerSlotMenu(
       do: () => setEffort(),
     },
     ...effortRows,
+    ...unavailableEfforts(who, levels),
     {
       head: tr("回复速度"),
       label: tr("沿用总控设置"),
@@ -68,7 +62,7 @@ export function workerSlotMenu(
 
 export function taskSettingsMenu(anchor: HTMLElement, t: Talk, u: Sub): Opt[] {
   const worker = u.job.worker ?? {},
-    who = u.who,
+    who = u.job.who ?? u.who,
     model = worker.model ?? u.model,
     levels = childEfforts(who, model),
     fast = childSpeed(who, model);
@@ -105,9 +99,6 @@ export function taskSettingsMenu(anchor: HTMLElement, t: Talk, u: Sub): Opt[] {
     on: worker.effort === e,
     do: () => update({ effort: e }),
   }));
-  if (childCodex(who))
-    for (const e of ["ultra", "persistent"] as const)
-      if (!levels.includes(e)) effortRows.push({ label: EFFORT(e), hint: effortHint(e), disabled: true, do: () => {} });
   return [
     {
       head: tr("任务设置"),
@@ -120,10 +111,11 @@ export function taskSettingsMenu(anchor: HTMLElement, t: Talk, u: Sub): Opt[] {
       head: tr("推理强度"),
       label: tr("由分工和总控决定"),
       hint: EFFORT(u.effort),
-      on: worker.effort === undefined,
+      on: !worker.effort || !levels.includes(worker.effort),
       do: () => update({ effort: null }),
     },
     ...effortRows,
+    ...unavailableEfforts(who, levels),
     {
       head: tr("回复速度"),
       label: tr("沿用总控设置"),

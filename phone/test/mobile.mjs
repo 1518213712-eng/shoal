@@ -1,4 +1,4 @@
-// nice -n 10 node --import tsx phone/test/mobile.mjs gateway | far | raw | notify | shots | tour | wide | perf | frames | verify | detail | layout [large] | contrast [dark|light] | gallery
+// nice -n 10 node --import tsx phone/test/mobile.mjs gateway | far | raw | notify | shots | tour | wide | perf | frames | verify | detail | layout [large] | contrast [dark|light] | gallery | flow [名字] | pages [名字…]
 // OUT 换出图的目录，DIST 换被测的构建（拿改之前的那份来比快慢）
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
@@ -216,6 +216,8 @@ try {
   if (task === "layout") await (process.argv[3]==="large"?layouts([[320,740],[402,874],[820,1180]],[16,32],["transfer","shortcuts"]):layouts());
   if (task === "detail") await detail();
   if (task === "verify") await verify();
+  if (task === "flow") await flow(process.argv[3]);
+  if (task === "pages") await pages(process.argv.slice(3));
   if (task === "frames") await frames();
   if (task === "contrast") await contrast();
   if (task === "shots")
@@ -249,7 +251,7 @@ async function gateway() {
   const job = { id: "job", model: "Actual", thread: "sub", who: "c", face: "claude", name: "C", title: "Work", state: "work" };
   const talk = { id: "main", project: "p", state: "work", title: "Main", boss: "C", face: "claude", who: "c", mode: "solo", model: "M", perm: "ask", effort: "high", since: Date.now(), jobs: [job] };
   const talks = [talk, { ...talk, id: "stop", state: "cut", title: "Other", jobs: [] }, { ...talk, id: "hold", state: "hold", title: "Wait", jobs: [] }];
-  const desk = { mac: { name: "Test", app: "", os: "" }, members: [{ id: "c", name: "C", face: "claude", ready: true, models: ["M", "N"].map(id => ({ id, name: id, efforts: ["low", "high"] })) }], projects: [{ id: "p", name: "Project", boss: "c" }], talks, lang: "zh", night: false };
+  const desk = { mac: { name: "Test", app: "", os: "" }, members: [{ id: "c", name: "C", face: "claude", ready: true, models: ["M", "N"].map(id => ({ id, name: id, efforts: ["low", "high"] })) }], projects: [{ id: "p", name: "Project", boss: "c" }], talks, lang: "zh", night: false, sendId: true };
   const at = Date.now(), items = [{ id: "a", at, t: "me", text: "a" }, { id: "b", at, t: "say", text: "b" }, { id: "c", at, t: "steps", list: [{ id: "s", at, verb: "edit", what: "test.txt", ok: true }] }, { id: "d", at, t: "team", jobs: ["job"] }];
   await metrics(390, 844, 1);
   const makeFrame = (w,h) => js(`(()=>{
@@ -311,6 +313,11 @@ async function gateway() {
       calls.push(m);
       let result = {}, delay = 0;
       const a = m.arg;
+      // before：没收到。after：收到了，回话没回成
+      if (fail === "before" && m.do === "talk.send") {
+        fail = false;
+        return send({ t: "back", n: m.n, ok: false, error: "mock failure" });
+      }
       switch (m.do) {
         case "desk.open":
           result = desk;
@@ -328,7 +335,7 @@ async function gateway() {
             push({ t: "talk", talk: talks.at(-1) });
           }
           else
-            push({ t: "item", thread: id, item: { id: "queued", t: "me", text: a.text, at, wait: true } });
+            push({ t: "item", thread: id, item: { id: "queued", t: "me", text: a.text, at, wait: true, sid: a.sid } });
           result = { talk: id };
           break;
         }
@@ -406,7 +413,7 @@ async function gateway() {
           delay = count("file.get") === 1 ? 800 : 125;
           break;
       }
-      if (fail && m.do === "talk.send") {
+      if (fail === "after" && m.do === "talk.send") {
         fail = false;
         return send({ t: "back", n: m.n, ok: false, error: "mock failure" });
       }
@@ -418,7 +425,7 @@ async function gateway() {
   const check = async (op, fn) => { if (process.env.TRACE)
     console.log(op); const before = count(op); await fn(); await waitFor(op, () => count(op) > before, 6000, 30); return calls.findLast(x => x.do === op).arg; };
   const tap = (name, op) => check(op, () => label(name));
-  const dismiss = () => click(".panel-head .tool:last-child");
+  const dismiss = () => click(".panel-head :is(.done,.shut)");
   const load = async () => { await send("Page.navigate", { url: base + "/?case=" + mode + "#" + b64(psk) }); await sleep(500); };
   try {
     await metrics(390, 844, 1);
@@ -495,16 +502,27 @@ async function gateway() {
       await tap("停止「Work」", "job.stop");
       await dismiss();
       await check("desk.file", () => click(".file"));
+      await waitFor("改动", () => js('!!document.querySelector(".source .add")'));
+      await label("更多操作");
       await label("复制");
-      assert(await js("!!window.copied"));
-      await dismiss();
+      await waitFor("复制好了", () => js("!!window.copied"), 2200, 30);
       await input(".capsule textarea", "q");
-      fail = true;
+      fail = "after";
       await tap("排队发送", "talk.send");
-      assert(await js('document.querySelector(".capsule textarea").value==="q"'));
-      await tap("排队发送", "talk.send");
+      await sleep(300);
+      assert.deepEqual(await js('[document.querySelectorAll("[data-stage]").length,document.querySelector(".capsule textarea").value]'), [0, ""], "收到了的不能再说没发出");
+      await tap("撤回", "talk.unsay");
+      await input(".capsule textarea", "q");
+      fail = "before";
+      const lost = await tap("排队发送", "talk.send");
+      await waitFor("没发出", () => js('!!document.querySelector("[data-stage=failed]")'), 2200, 30);
+      assert.equal(await js('document.querySelector(".capsule textarea").value'), "");
+      assert(lost.sid);
+      assert.equal((await tap("重发", "talk.send")).sid, lost.sid, "重发要用原来的编号");
       await tap("撤回", "talk.unsay");
       await input(".capsule textarea", "");
+      // 刚发出去的 0.8 秒里不认停止
+      await sleep(900);
       await tap("停止", "talk.stop");
       await js('document.querySelector(".capsule textarea").focus()');
       await click(".config");
@@ -598,6 +616,7 @@ async function gateway() {
     assert.equal(parts[0].arg.id, parts[1].arg.id);
     assert.equal(parts[1].arg.from, 180*1024);
     await click(".file");
+    await label("更多操作");
     await tap("存到手机", "file.pick");
     await waitFor("resume", () => js("!!window.saved"), 20000).catch(async (e) => { console.log("resume", connections, calls.slice(-9).map(m => [m.do, m.arg.from]), await js('document.querySelector(".panel-content")?.childElementCount')); throw e; });
     assert(connections >= 2);
@@ -806,7 +825,7 @@ async function tour(wide) {
   await sleep(220);
   await send("Page.startScreencast", { format: "jpeg", quality: 91, maxWidth: wide ? 1440 : 804, maxHeight: wide ? 900 : 1748 });
   const show = async (s) => { await click(s); await sleep(1150); };
-  const dismiss = async () => { await click(".panel-head .tool:last-child"); await sleep(340); };
+  const dismiss = async () => { await click(".panel-head :is(.done,.shut)"); await sleep(340); };
   if (wide) {
     await sleep(1600);
     await show(".job");
@@ -974,7 +993,7 @@ async function verify(){
   assert(await js('document.querySelector(".needle").hidden&&!document.querySelector(".job.muted")&&document.querySelector("dialog").hidden'));
   console.log("scrub OK");
   await click(".subject");await label("全部的活");assert.equal(await js('document.querySelectorAll("dialog .job").length'),5);
-  await click(".panel-head .done");
+  await label("返回");await click(".panel-head .shut");
   await click(".chat-head .tool");await sleep(700);
   const first=await js("paints");
   await sleep(20500);
@@ -1108,8 +1127,8 @@ async function contrast(){
         await sleep(330);
         // 演示那条回复比一屏长，头尾各量一次
         if(page==="reply"||page==="end"||page==="notes") await js('document.querySelector(".messages").scrollTop='+(page==="end"?99999:0));
-        // 浮着的「到最新」会压住半截秒表，那是按钮的事，这里量的是步骤和派活的字
-        if(page==="steps") await js('document.querySelector(".sum").click();document.querySelector(".latest").style.visibility="hidden";document.querySelector(".messages").scrollTop+=document.querySelector(".sum").getBoundingClientRect().top-72');
+        // 浮着的「到最新」会压住半截秒表，回总览的那颗也会，那是按钮的事，这里量的是步骤和派活的字
+        if(page==="steps") await js('document.querySelector(".sum").click();document.querySelector(".latest").style.visibility="hidden";document.querySelector(".messages").scrollTop+=document.querySelector(".sum").getBoundingClientRect().top-104');
         const ranges=await js(`(()=>{
           const host=document.querySelector('dialog[open]')||document.querySelector("#app");
           const ranges=[];
@@ -1176,4 +1195,338 @@ async function layouts(sizes=[[390,844],[900,640],[1440,900]],fonts=[16,20],more
   console.log("layouts",sizes.map(s=>s[0]).join("/"),fonts.join("/"),total,"issues",errors.length);
   await writeFile(path.join(out,more.length?"layout-large.json":"layout.json"),JSON.stringify({total,errors},null,2));
   if(errors.length)issues.push(...errors);
+}
+
+/** 总览、分工、发送过程走一遍，后台是演示的那份，?lag 让它慢，?deny 让头一次不成。 */
+async function flow(only) {
+  const count = s => js(`document.querySelectorAll(${JSON.stringify(s)}).length`), text = s => js(`document.querySelector(${JSON.stringify(s)})?.innerText??""`);
+  const type = v => js(`(()=>{const i=document.querySelector(".capsule textarea");i.focus();i.value=${JSON.stringify(v)};i.dispatchEvent(new Event("input"))})()`);
+  const draft = () => js('document.querySelector(".capsule textarea").value'), done = [];
+  const seg = i => js(`document.querySelectorAll(".lanes .pick")[${i}].click()`), pressed = () => js('[...document.querySelectorAll(".lanes .pick")].findIndex(b=>b.getAttribute("aria-pressed")==="true")');
+  const step = async (name, fn) => { if (only && !name.includes(only)) return; await fn(); done.push(name); };
+  await metrics(390, 844, 1);
+  await media("dark");
+
+  await step("点项目进总览，从对话能回来", async () => {
+    await demo("page=sidebar");
+    await click(".project:nth-of-type(2)");
+    assert.equal(await text(".subject h1"), "总览");
+    assert.deepEqual(await js('[...document.querySelectorAll(".over .section-name")].map(n=>n.textContent)'), ["等你点头的", "正在做的", "最近的对话", "额度"].slice(await count(".over") === 4 ? 0 : 1));
+    assert.equal(await js('document.querySelector("#app").dataset.page'), "0");
+    const name = await text(".over-head h2");
+    await click(".over .over-row");
+    assert.notEqual(await text(".subject h1"), "总览");
+    await click(".crumb button");
+    assert.equal(await text(".over-head h2"), name);
+  });
+  await step("空项目有说明，直接写就是在这儿开", async () => {
+    await demo("page=sidebar&lag=300");
+    await js('[...document.querySelectorAll(".project")].find(b=>b.textContent.includes("读书笔记")).click()');
+    await waitFor("说明", async () => (await text(".over-note")).includes("还没有对话"));
+    await type("列一份书单");
+    await click(".submit");
+    assert.equal(await text(".leaving .mine"), "列一份书单");
+    assert.equal(await text(".leaving .outbound"), "正在发送");
+    assert.equal(await draft(), "");
+    await waitFor("到了那一段", async () => (await text(".subject h1")).startsWith("列一份书单"));
+    await waitFor("气泡只剩一个", async () => await count(".mine") === 1 && await count(".leaving article") === 0);
+    await click(".crumb button");
+    assert.equal(await text(".over-head h2"), "读书笔记");
+  });
+  await step("没发出：重发不重复，放回输入框原样还在", async () => {
+    await demo("talk=wind&deny=talk.send");
+    await waitFor("开了", async () => await count("[data-item]") > 0);
+    const had = await count(".mine");
+    await type("再试一次");
+    await click(".submit");
+    await waitFor("没发出", async () => (await text(".outbound")).startsWith("没发出"));
+    assert.equal(await count(".mine"), had + 1);
+    await click(".outbound button:last-child");
+    assert.deepEqual([await draft(), await count(".leaving article")], ["再试一次", 0]);
+    await demo("talk=wind&deny=talk.send");
+    await type("再试一次");
+    await click(".submit");
+    await waitFor("没发出", async () => (await text(".outbound")).startsWith("没发出"));
+    await click(".outbound button");
+    await waitFor("收掉", async () => await count(".leaving article") === 0);
+    assert.equal(await js('[...document.querySelectorAll(".mine")].filter(n=>n.textContent==="再试一次").length'), 1);
+  });
+  await step("换对话：草稿、没发出的、挑的模型都不串", async () => {
+    await demo("page=sidebar&deny=talk.send");
+    const go = i => js(`document.querySelectorAll(".side-item")[${i}].click()`);
+    await go(0);
+    await sleep(150);
+    const a = await text(".subject h1"), model = await text(".config");
+    await type("没发出的一句");
+    await click(".submit");
+    await waitFor("没发出", async () => (await text(".outbound")).startsWith("没发出"));
+    await type("甲的草稿");
+    await js('[...document.querySelectorAll(".side-item")].find(b=>b.getAttribute("aria-current")!=="true").click()');
+    await sleep(150);
+    assert.notEqual(await text(".subject h1"), a);
+    assert.deepEqual([await draft(), await count(".leaving article")], ["", 0]);
+    await type("乙的草稿");
+    await js(`[...document.querySelectorAll(".side-item")].find(b=>b.querySelector("b").textContent===${JSON.stringify("")}||document.querySelector(".subject")&&b.textContent.includes(${JSON.stringify(a.slice(0, 4))})).click()`);
+    await sleep(150);
+    assert.deepEqual([await text(".subject h1"), await draft(), await text(".leaving .mine"), await text(".config")], [a, "甲的草稿", "没发出的一句", model]);
+  });
+  await step("新对话留在当前项目，换项目带着写好的", async () => {
+    await demo("page=sidebar");
+    await js('[...document.querySelectorAll(".project")].find(b=>b.textContent.includes("GEO")).click()');
+    await sleep(80);
+    await label("新对话");
+    assert((await text(".empty h2")).includes("GEO 内容"), await text(".empty h2"));
+    await type("带着走");
+    assert((await text(".pair .place")).includes("GEO 内容"));
+    await click(".pair .place");
+    await js('[...document.querySelectorAll("dialog .choice")].find(b=>b.textContent.includes("读书笔记")).click()');
+    await sleep(80);
+    assert.deepEqual([(await text(".pair .place")).trim(), await draft()], ["读书笔记", "带着走"]);
+  });
+  await step("分工和单独两头换，没存上拨回去还能再点", async () => {
+    await demo("talk=week&deny=talk.plan&lag=60");
+    await type("");
+    await click(".pair .split");
+    assert.equal(await pressed(), 0);
+    await seg(1);
+    assert.equal(await pressed(), 1);
+    await waitFor("拨回去", async () => await pressed() === 0);
+    assert((await text(".hints")).includes("没存上，再点一次"));
+    await seg(1);
+    await sleep(250);
+    assert.equal(await pressed(), 1);
+    assert((await text(".hints")).includes("总控自己做完"));
+    await seg(0);
+    await sleep(250);
+    assert.equal(await pressed(), 0);
+    await click(".panel-head .done");
+    assert.equal((await text(".pair .split")).trim(), "分工");
+  });
+  await step("改旁边的格子 Ultra 不丢，点应用才存，恢复默认", async () => {
+    await demo("talk=week");
+    await type("");
+    await click(".pair .split");
+    assert((await text('[data-key="code.0"]')).includes("Ultra"));
+    await click('[data-key="code.1"]');
+    await js('[...document.querySelectorAll(".lanes .choice")].find(b=>b.textContent==="低").click()');
+    await sleep(60);
+    await label("返回");
+    assert((await text('[data-key="code.1"]')).includes("低"));
+    assert.equal(await text(".panel-head .done"), "取消");
+    await click('[data-key="apply"]');
+    await waitFor("存好收起", async () => await count("dialog[open]") === 0);
+    await click(".pair .split");
+    assert((await text('[data-key="code.0"]')).includes("Ultra") && (await text('[data-key="code.1"]')).includes("低"));
+    await click('[data-key="reset"]');
+    await click('[data-key="apply"]');
+    await waitFor("存好收起", async () => await count("dialog[open]") === 0);
+    await click(".pair .split");
+    assert(!(await text('[data-key="code.1"]')).includes("低") && !await count(".tag"));
+  });
+  await step("老版电脑不给面板，当不了总控的置灰", async () => {
+    await demo("talk=week&old");
+    await type("");
+    assert(await js('document.querySelector(".pair .split").disabled'));
+    await demo("talk=empty");
+    await type("");
+    await click(".pair .boss");
+    await js('[...document.querySelectorAll("dialog .choice")].find(b=>b.textContent.includes("MiniMax")).click()');
+    await click(".panel-head .shut");
+    await click(".pair .split");
+    assert(await js('document.querySelector(".lanes .pick").disabled'));
+    assert((await text(".hints")).includes("MiniMax 当不了总控"));
+  });
+  await step("正在打开、没打开、重试", async () => {
+    await demo("talk=wind&lag=700&deny=desk.thread");
+    assert.equal(await text(".opening"), "正在打开");
+    await type("先写着");
+    assert(await js('document.querySelector(".submit").disabled'));
+    await waitFor("没打开", async () => (await text(".opening")).startsWith("没打开"), 4000);
+    await click(".opening button");
+    await waitFor("打开了", async () => await count("[data-item]") > 0, 4000);
+    assert(!await js('document.querySelector(".submit").disabled'));
+  });
+  await step("搜索：等的时候旧结果还在，能清掉", async () => {
+    await demo("page=sidebar&lag=350");
+    await label("搜索");
+    assert(await js('document.activeElement.matches(".finder input")'));
+    const find = v => js(`(()=>{const i=document.querySelector(".finder input");i.value=${JSON.stringify(v)};i.dispatchEvent(new Event("input"))})()`);
+    await find("天");
+    assert.equal(await text(".finding"), "正在搜索");
+    await waitFor("有结果", async () => await count(".panel-content .choice") > 0, 3000);
+    const had = await count(".panel-content .choice");
+    await find("天zzz");
+    await sleep(300);
+    assert.equal(await count(".panel-content .choice"), had);
+    await waitFor("没有", async () => (await text(".panel-content .empty")).includes("没有找到对话"), 3000);
+    await label("清除");
+    assert.deepEqual([await count(".panel-content .choice"), await js('document.querySelector(".finder input").value')], [0, ""]);
+  });
+  await step("文件：先看改动，一次退一层", async () => {
+    await demo("talk=week");
+    await click(".subject");
+    await label("改过的文件");
+    await click(".panel-content .file");
+    await waitFor("改动", async () => await count(".source .add") > 0);
+    assert.equal(await count(".panel-head .done"), 0);
+    await js('document.querySelectorAll(".file-tools .pick")[1].click()');
+    await waitFor("原文", async () => await count(".source span") > 0);
+    await label("返回");
+    assert(await count(".panel-content .file") > 0);
+  });
+  await step("打字时来了待确认：点那一条收键盘露出卡片，草稿还在", async () => {
+    await demo("talk=week&asks=1");
+    await type("写到一半");
+    await waitFor("那一条", () => js('document.querySelector("#ask-peek").offsetHeight>=44&&!document.querySelector(".ask-track").offsetHeight'));
+    await js('document.querySelector("#ask-peek").dispatchEvent(new MouseEvent("click"))');
+    await waitFor("卡片", () => js('!document.querySelector("#ask-peek").offsetHeight&&document.querySelector(".ask-track").offsetHeight>0'));
+    assert.equal(await draft(), "写到一半");
+  });
+  await step("附件传到一半新对话建好了：跟着去那一段", async () => {
+    await demo("page=sidebar&lag=500");
+    await js('[...document.querySelectorAll(".project")].find(b=>b.textContent.includes("读书笔记")).click()');
+    await sleep(80);
+    await label("新对话");
+    await type("列一份书单");
+    // 读文件卡住，等回话到了再放行
+    await js('{const read=Blob.prototype.arrayBuffer,gate=new Promise(r=>window.release=r);Blob.prototype.arrayBuffer=async function(){await gate;return read.call(this)}}');
+    await click(".submit");
+    await js('(()=>{const d=new DataTransfer();d.items.add(new File(["x"],"late.txt"));document.querySelector("#chat").dispatchEvent(new DragEvent("drop",{dataTransfer:d,bubbles:true,cancelable:true}))})()');
+    // 传输页盖着，后面的字用 innerText 读不到
+    await waitFor("先到了那一段", () => js('document.querySelector(".subject h1").textContent.startsWith("列一份书单")'));
+    assert.equal(await count(".attachments>div"), 0);
+    await js("release()");
+    await waitFor("附件到了", async () => await count(".attachments>div") === 1, 4000);
+    assert((await text(".subject h1")).startsWith("列一份书单"));
+    await js('[...document.querySelectorAll(".project")].find(b=>b.textContent.includes("读书笔记")).click()');
+    await sleep(80);
+    await label("新对话");
+    assert.equal(await count(".attachments>div"), 0);
+  });
+  await step("鱼游到正文后面，不能把字压到 7 以下", async () => {
+    const { identifier } = await send("Page.addScriptToEvaluateOnNewDocument", { source: `{
+      const P=WebGLRenderingContext.prototype,find=P.getUniformLocation,put=P.uniform1f;let clock,fade,fish;
+      P.getUniformLocation=function(p,n){const at=find.call(this,p,n);if(n==="uT")clock=at;if(n==="fishAlpha")fade=at;if(n==="fish")fish=at;return at;};
+      const three=P.uniform3fv;P.uniform3fv=function(at,v){if(at===fish)window.fishes=[...v];return three.call(this,at,v);};
+      P.uniform1f=function(at,v){if(at===fade)window.fade=v;return put.call(this,at,at===clock&&window.phase!==undefined?phase:at===fade&&window.none?0:v);};
+    }` });
+    const lit = () => js(`(()=>{
+      const c=document.querySelector(".sea canvas"),g=c.getContext("webgl"),top=62,low=106,rows=Math.floor(low/6)-Math.ceil(top/6),px=new Uint8Array(c.width*rows*4);
+      g.readPixels(0,c.height-Math.floor(low/6),c.width,rows,g.RGBA,g.UNSIGNED_BYTE,px);
+      const f=v=>(v/=255)<=.04045?v/12.92:((v+.055)/1.055)**2.4,lum=(r,g,b)=>f(r)*.2126+f(g)*.7152+f(b)*.0722;
+      let most=0;for(let i=0;i<px.length;i+=4)most=Math.max(most,lum(px[i],px[i+1],px[i+2]));
+      return (lum(...getComputedStyle(document.querySelector(".answer")).color.match(/\\d+/g).map(Number))+.05)/(most+.05)})()`);
+    await media("dark", false);
+    try {
+      for (const hue of ["abyss", "dawn", "reef", "ember", "ink"]) {
+        await demo("talk=switch&water=" + hue);
+        await js('document.querySelector(".messages").scrollTop=99999');
+        await sleep(200);
+        const [fade, top] = await js("[fade,Math.max(...fishes)]"), seen = [];
+        // 五条鱼 30 秒游完一圈，每条都从每个字后面过一遍
+        for (let i = 0; i < 15; i++) {
+          const pair = [];
+          for (const none of [false, true]) { await js(`phase=${100 + i * 2.05};none=${none}`); await sleep(80); pair.push(await lit()); }
+          seen.push(pair);
+        }
+        assert(new Set(seen.map(p => p[1].toFixed(3))).size > 3, "水没在动，等于没量");
+        const worst = seen.filter(([fish, bare]) => fish < Math.min(7, bare) - .01);
+        assert.deepEqual(worst.map(p => p.map(n => +n.toFixed(2))), [], hue + " 鱼把字压暗了");
+        assert(Math.abs(fade - .16) < 1e-6);
+        if (hue === "ink") assert(top > .8, "墨色不用动");
+      }
+      await media("light", false);
+      await demo("talk=switch&water=reef&theme=light");
+      await js('document.querySelector(".messages").scrollTop=99999');
+      await sleep(200);
+      assert(await js("Math.abs(fade-.16)<1e-6&&Math.max(...fishes)>.8"), "浅色不用动");
+    } finally { await send("Page.removeScriptToEvaluateOnNewDocument", { identifier }); await media("dark"); }
+  });
+  await step("水：没活时画完就停，有活才接着动，切到后台不画", async () => {
+    await media("dark", false);
+    // 逼它走不认折射的那条路，玻璃由水自己画；记下最后一次交上去的框
+    const { identifier } = await send("Page.addScriptToEvaluateOnNewDocument", { source: `window.paints=0;CSS.supports=()=>false;
+      const p=WebGLRenderingContext.prototype,name=new WeakMap,at=p.getUniformLocation,put=p.uniform4fv,draw=p.drawArrays;
+      p.getUniformLocation=function(g,k){const l=at.call(this,g,k);if(l)name.set(l,k);return l};
+      p.uniform4fv=function(l,v){if(this.canvas.closest(".sea")&&name.get(l)==="box")window.boxes=[...v];return put.call(this,l,v)};
+      p.drawArrays=function(...a){if(this.canvas.closest(".sea"))paints++;return draw.apply(this,a)}` });
+    await demo("talks=0");
+    await sleep(2500);
+    const quiet = await js("paints");
+    await sleep(1500);
+    assert.equal(await js("paints"), quiet, "没活时还在画");
+    await demo("talk=week");
+    await sleep(1200);
+    const busy = await js("paints");
+    await sleep(700);
+    assert(await js("paints") > busy, "有活时水要动");
+    await js('Object.defineProperty(document,"hidden",{configurable:true,get:()=>true});document.dispatchEvent(new Event("visibilitychange"))');
+    await sleep(100);
+    const away = await js("paints");
+    await sleep(700);
+    assert.equal(await js("paints"), away, "切到后台还在画");
+    await send("Page.removeScriptToEvaluateOnNewDocument", { identifier }).catch(() => {});
+    // 留着上面那份脚本的话后面的页也会记，框的核对就接着用它
+    const off = () => js(`(()=>{const real=[...document.querySelectorAll("#sidebar,.pane")].filter(n=>n.offsetWidth).map(n=>n.getBoundingClientRect()),bad=[];
+      for(let i=0;i<8;i++){const [x,y,w,h]=boxes.slice(i*4,i*4+4);if(w&&!real.some(r=>Math.abs(r.x+r.width/2-x)<.6&&Math.abs(r.y+r.height/2-y)<.6&&Math.abs(r.width/2-w)<.6&&Math.abs(r.height/2-h)<.6))bad.push([x-w,y-h,w*2,h*2].map(Math.round))}
+      return {n:boxes.filter((_,i)=>i%4===2&&boxes[i]).length,bad}})()`);
+    for (const calm of [false, true]) {
+      await media("dark", calm);
+      const { identifier: again } = await send("Page.addScriptToEvaluateOnNewDocument", { source: `CSS.supports=()=>false;(()=>{const p=WebGLRenderingContext.prototype,name=new WeakMap,at=p.getUniformLocation,put=p.uniform4fv;
+        p.getUniformLocation=function(g,k){const l=at.call(this,g,k);if(l)name.set(l,k);return l};
+        p.uniform4fv=function(l,v){if(this.canvas.closest(".sea")&&name.get(l)==="box")window.boxes=[...v];return put.call(this,l,v)}})()` });
+      await demo("talks=0");
+      const moves = [["开左边栏", () => js('document.querySelector(".chat-head .tool").click()')], ["收回来", () => js('document.querySelector("#shade").onclick()')],
+        ["打字，输入框长高", () => type("一行\n两行\n三行\n四行")], ["写短", () => type("一")], ["收键盘", () => js("document.activeElement.blur()")],
+        ["看屏幕", () => js('document.querySelector(".preview").click()')], ["回对话", () => js('document.querySelector("#topbar .extra").click()')], ["转横屏", () => metrics(844, 390, 1)], ["转回来", () => metrics(390, 844, 1)],
+        ["慢过渡，比醒着的那半秒长", () => js('document.querySelector(".compose").animate([{transform:"none"},{transform:"translateY(-60px)"}],{duration:1100,fill:"forwards"});document.querySelector(".compose").dispatchEvent(new Event("animationstart",{bubbles:true}))')]];
+      for (const [name, go] of moves) {
+        await go();
+        await sleep(1500);
+        const { n, bad } = await off();
+        assert(n && !bad.length, `${name}${calm ? "（减弱动态）" : ""}：玻璃停在旧位置 ${JSON.stringify(bad)}`);
+      }
+      await send("Page.removeScriptToEvaluateOnNewDocument", { identifier: again });
+    }
+  });
+  console.log("flow " + done.length + "\n" + done.map(x => "过 " + x).join("\n"));
+}
+/** 这几页的样子：深浅、中英、大字、窄、横，每张都量一遍出界、触区、对比、漏翻。 */
+async function pages(only) {
+  const type = v => js(`(()=>{const i=document.querySelector(".capsule textarea");i.focus();i.value=${JSON.stringify(v)};i.dispatchEvent(new Event("input"))})()`);
+  const word = (zh, en) => lang === "en" ? en : zh;
+  let lang = "zh";
+  const project = i => js(`document.querySelectorAll(".project")[${i}].click()`);
+  const scenes = {
+    overview: ["page=sidebar", () => project(1)],
+    blank: ["page=sidebar", () => js('[...document.querySelectorAll(".project")].find(b=>/读书笔记|Reading|Book/.test(b.textContent)).click()')],
+    fresh: ["talk=empty", () => type(word("写一份周报", "Write a weekly report"))],
+    team: ["talk=week", async () => { await type(""); await click(".pair .split"); }],
+    solo: ["talk=week", async () => { await type(""); await click(".pair .split"); await js('document.querySelectorAll(".lanes .pick")[1].click()'); }],
+    unsaved: ["talk=week&deny=talk.plan", async () => { await type(""); await click(".pair .split"); await js('document.querySelectorAll(".lanes .pick")[1].click()'); }],
+    seat: ["talk=week", async () => { await type(""); await click(".pair .split"); await click('[data-key="code.0"]'); }],
+    sending: ["talk=wind&lag=900", async () => { await waitFor("开了", () => js('!!document.querySelector("[data-item]")')); await type(word("风向箭头再大一点", "Make the wind arrow larger")); await click(".submit"); }],
+    failed: ["talk=wind&deny=talk.send", async () => { await type(word("风向箭头再大一点", "Make the wind arrow larger")); await click(".submit"); }],
+    diff: ["talk=week", async () => { await click(".messages .file"); await waitFor("改动", () => js('!!document.querySelector(".source")')); }],
+    files: ["talk=week", async () => { await click(".subject"); await js('[...document.querySelectorAll("dialog .choice")][1].click()'); }],
+    search: ["page=sidebar", async () => { await js('document.querySelector(".side-top .tool:last-child").click()'); await js(`(()=>{const i=document.querySelector(".finder input");i.value=${JSON.stringify(word("天", "week"))};i.dispatchEvent(new Event("input"))})()`); await sleep(400); }],
+    opening: ["talk=wind&lag=5000", () => {}],
+  };
+  const looks = [["390-zh-dark", 390, 844, "zh", "dark", 16], ["390-en-light", 390, 844, "en", "light", 16], ["360-zh-light", 360, 740, "zh", "light", 16], ["360-en-dark-32", 360, 740, "en", "dark", 32], ["844-zh-dark", 844, 390, "zh", "dark", 16], ["1180-zh-light", 1180, 820, "zh", "light", 16]];
+  for (const [name, w, h, l, theme, px] of looks) for (const [scene, [q, act]] of Object.entries(scenes)) {
+    if (only.length && !only.some(x => (scene + "-" + name).startsWith(x))) continue;
+    lang = l;
+    await metrics(w, h, 1);
+    await media(theme);
+    const query = "demo&lang=" + l + "&theme=" + theme + "&" + q;
+    await navigate(query);
+    await waitFor("demo", () => js('location.search==="?' + query + '" && !!document.querySelector(".chat-head")').catch(() => false), 9000, 40);
+    if (px !== 16) await js(`document.documentElement.style.fontSize="${px}px"`);
+    await sleep(160);
+    await act();
+    await sleep(260);
+    const bad = await js("(" + audit.toString() + ")('" + l + "')");
+    if (bad.length) { console.log(scene + "-" + name, bad.slice(0, 8)); issues.push(scene); }
+    await writeFile(path.join(out, scene + "-" + name + ".jpg"), await shot());
+  }
 }

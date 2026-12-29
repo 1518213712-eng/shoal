@@ -3,6 +3,7 @@ import path from "node:path";
 import { total, type Effort, type Member, type Mode } from "../../../../product/contract";
 import { t } from "../../../../product/i18n";
 import { modelArg } from "../../accounts/quota";
+import { codexComputerUse } from "../../engine/computerUse";
 import { firstLine, showPath, str } from "../../engine/text";
 import { none, plus, type Run, type RunEnd, type RunOpts } from "../../engine/types";
 import { READ_SKILL } from "../prompts";
@@ -31,7 +32,9 @@ type Round = {
   ultracode?: boolean;
   perm: Mode;
   system: string;
-  prompt: string;
+  prompt: string | ((computerUse?: string) => string);
+  accepted?(): void;
+  compact?(): void;
   nat: Native;
   tools: RunOpts["tools"];
   scribe: Scribe;
@@ -132,11 +135,16 @@ async function attempt(ctx: PoolState, s: Saved, o: Round): Promise<Result> {
       void opening.then(x => x.close()).catch(() => undefined);
       return { ok: false, stopped: true, why: "you" };
     }
+    // 订阅账号沿用自己的 MCP 配置，API 账号由引擎隔离。
+    const userMcp = userMcpFor(of);
+    const computerUse = userMcp && launch.harness === "codex"
+      ? await Promise.race([codexComputerUse(launch.env, !!job || o.perm === "plan"), cancelled.then(() => null)])
+      : undefined;
     const files = o.skillFiles ?? [];
     // 账号准备完成和停止可能在同一轮事件循环里发生。
     const live = lively(ctx, s);
     const stopped = plan ? live.stop.get(plan.job.id) : live.halt;
-    if (ctx.closing || stopped || !ctx.store.talks.has(s.talk.id)) {
+    if (computerUse === null || ctx.closing || stopped || !ctx.store.talks.has(s.talk.id)) {
       launch.close();
       return { ok: false, stopped: true, why: stopped ?? "quit" };
     }
@@ -148,8 +156,6 @@ async function attempt(ctx: PoolState, s: Saved, o: Round): Promise<Result> {
       launch.close();
       return { ok: false, why: "error", error: t("分工表中没有其他可用成员") };
     }
-    // 订阅账号沿用自己的 MCP 配置，API 账号由引擎隔离。
-    const userMcp = userMcpFor(of);
     const initial = new Set(s.back.sent);
     const acknowledge = (ids: Set<string>) => {
       if (job || ctx.closing || lifetime.signal.aborted || !s.back.sent?.some(id => ids.has(id))) return;
@@ -158,11 +164,12 @@ async function attempt(ctx: PoolState, s: Saved, o: Round): Promise<Result> {
     };
     const r = ctx.o.start({
       userMcp,
+      ...(computerUse ? { computerUse } : {}),
       skillRoots: files.map((f) => path.dirname(f)),
       launch,
       name: o.m.name,
       cwd: o.cwd,
-      prompt: o.prompt,
+      prompt: typeof o.prompt === "string" ? o.prompt : o.prompt(computerUse?.instructions),
       system: o.system,
       ...(engineEffort ? { effort: engineEffort } : {}),
       ...(of?.kind === "sub" && ["claude", "codex"].includes(of.harness) ? { fast: o.fast === true } : {}),
@@ -182,6 +189,7 @@ async function attempt(ctx: PoolState, s: Saved, o: Round): Promise<Result> {
         },
         notice: (text) => ctx.o.push({ t: "oops", text }),
         session: (id) => {
+          if (!job && nat.id && nat.id !== id) delete nat.solo;
           nat.id = id;
           if (!job && nat === s.back.boss && subscription(ctx, o.m)) {
             if (s.talk.native !== id) s.back.beforeTurn = { pos: 0 };
@@ -233,6 +241,7 @@ async function attempt(ctx: PoolState, s: Saved, o: Round): Promise<Result> {
         },
         compact: (before) => {
           beat();
+          o.compact?.();
           if (head) flushTitle(true);
           scribe.boundary();
           addNote(ctx, scribe.thread, { k: "compact", before });
@@ -243,7 +252,10 @@ async function attempt(ctx: PoolState, s: Saved, o: Round): Promise<Result> {
             ctx.store.saveTalk(s);
           }
         },
-        accepted: () => acknowledge(initial),
+        accepted: () => {
+          o.accepted?.();
+          acknowledge(initial);
+        },
         heard: (id = live.unheard[0]) => {
           if (job || !id || lifetime.signal.aborted || !live.unheard.includes(id)) return;
           live.unheard = live.unheard.filter(x => x !== id);

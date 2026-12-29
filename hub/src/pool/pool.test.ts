@@ -9,6 +9,8 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Item, Lane, Member, Push, Why } from "../../../product/contract";
 import type { Run, RunEnd, RunOpts } from "../engine/types";
+import * as desktopUse from "../engine/computerUse";
+import { codexArgs, codexAsk } from "../engine/codex";
 import { Pool, type Members } from "./pool";
 import * as historyApi from "../outside/history";
 import * as desktopApi from "../outside/desktop";
@@ -284,6 +286,184 @@ describe("一段对话", () => {
   it("只让一个做：没有派活的工具，第一句里也没有分工表", async () => {
     tell(project(), "a", { mode: "solo", boss: "codex" }); await wait(5);
     expect(turns[0]!.o.tools.map((x) => x.name)).toEqual(["ask_user", "remember"]); expect(turns[0]!.o.prompt).not.toContain("<lanes>");
+  });
+});
+
+function desktopFixture() {
+  const command = path.join(dir, "cua_node/bin/node_repl");
+  fs.mkdirSync(path.dirname(command), { recursive: true });
+  fs.writeFileSync(command, "", { mode: 0o700 });
+  fs.mkdirSync(path.join(dir, ".codex"), { recursive: true });
+  fs.writeFileSync(path.join(dir, ".codex/config.toml"), `[mcp_servers.mac]\ncommand = "${command}"`);
+  return vi.spyOn(accounts, "launch").mockImplementation(async id => ({
+    harness: id === "claude" ? "claude" : "codex", bin: "/bin/false", env: { HOME: dir }, close() {},
+  }));
+}
+
+it("Codex 单独执行时显示 Computer Use 应用确认卡，拒绝后回绝请求，派出的工人关闭入口", async () => {
+  const launch = desktopFixture();
+  try {
+    const p = project();
+    tell(p, "a", { mode: "solo", boss: "codex", model: "codex-1", perm: "ask" });
+    await vi.waitFor(() => expect(turns[0]?.o.computerUse).toEqual({ servers: ["mac"], instructions: expect.stringContaining('"mac js"') }));
+    expect(turns[0]!.o.prompt).toContain(turns[0]!.o.computerUse!.instructions!);
+    // @oai/sky 的 targets/mac/computer-use-policy.js 传 message 和 meta，app-server 展开表单。
+    const request = codexAsk("mcpServer/elicitation/request", {
+      threadId: "t", turnId: "u", serverName: "mac", mode: "form", requestedSchema: { type: "object", properties: {} },
+      message: 'Allow Computer Use to use "Notes"?',
+      _meta: { codex_approval_kind: "mcp_tool_call", connector_id: "computer-use", connector_name: "Computer Use",
+        persist: ["session"], riskLevel: "low", tool_name: "get_app_state", tool_params: { app: "com.apple.Notes" },
+        tool_params_display: [{ name: "app", display_name: "App", value: "Notes" }] },
+    }, undefined, work)!;
+    const answer = turns[0]!.o.on.ask(request.req);
+    expect(pool.asks[0]).toMatchObject({ kind: "tool", title: 'mac: Allow Computer Use to use "Notes"?' });
+    expect(pool.asks[0]!.detail).toContain("com.apple.Notes");
+    pool.answer({ id: pool.asks[0]!.id, do: "no" });
+    expect(request.reply(await answer)).toEqual({ action: "decline", content: null, _meta: null });
+    await turns[0]!.say("done");
+    tell(p, "b");
+    await vi.waitFor(() => expect(turns[1]).toBeDefined());
+    expect(turns[1]!.o.computerUse).toBeUndefined();
+    expect(turns[1]!.o.prompt).not.toContain("@oai/sky");
+    await turns[1]!.call("dispatch", { jobs: [job("甲")] });
+    await vi.waitFor(() => expect(turns[2]?.o.computerUse).toEqual({ servers: ["mac"] }));
+    expect(turns[2]!.o.prompt).not.toContain("@oai/sky");
+    expect(desktopArgs(turns[2]!)).toContain("mcp_servers.mac.enabled=false");
+  } finally { launch.mockRestore(); }
+});
+
+function desktopArgs(turn: Turn) {
+  return codexArgs(turn.o, { server: "pool", command: "fake", args: [], env: {}, close() {} });
+}
+
+describe("Computer Use 随会话增量送达", () => {
+  const lead = { boss: "codex", model: "codex-1" };
+  let launch: ReturnType<typeof desktopFixture>;
+  beforeEach(() => { launch = desktopFixture(); });
+  afterEach(() => { launch.mockRestore(); });
+
+  async function checkTurn(index: number, included: boolean) {
+    await vi.waitFor(() => expect(turns.length).toBe(index + 1), { interval: 5 });
+    const turn = turns[index]!;
+    expect(turn.o.prompt.match(/@oai\/sky/g)?.length ?? 0).toBe(included ? 1 : 0);
+    expect(turn.o.system).not.toContain("@oai/sky");
+    return turn;
+  }
+  function follow(talk: string, perm = "ask") {
+    tell(talkOf(talk).project, "next", { ...lead, to: "same", talk, perm });
+  }
+
+  it("首轮一次，旧数据补一次，说明变化或压缩后再发", async () => {
+    const k = tell(project(), "first", lead);
+    await (await checkTurn(0, true)).say("ok");
+    follow(k);
+    await (await checkTurn(1, false)).say("ok");
+    const nat = pool.store.talks.get(k)!.back.boss!;
+    delete nat.told!.computerUse;
+    follow(k);
+    const old = await checkTurn(2, true);
+    expect(old.o.session).toBe("native-1");
+    await old.say("ok");
+    follow(k);
+    await (await checkTurn(3, false)).say("ok");
+    nat.told!.computerUse = "previous version";
+    follow(k);
+    const changed = await checkTurn(4, true);
+    changed.o.on.accepted?.();
+    changed.o.on.compact?.();
+    await changed.say("ok");
+    follow(k);
+    await (await checkTurn(5, true)).say("ok");
+    follow(k);
+    await checkTurn(6, false);
+  });
+
+  it("恢复的总控换人再换回，新会话重发", async () => {
+    const p = project(), k = tell(p, "first", lead);
+    await (await checkTurn(0, true)).say("ok");
+    // 发送接口不允许原地换总控，模拟载入时总控与上次记录不同。
+    talkOf(k).boss = "claude";
+    tell(p, "second", { to: "same", talk: k });
+    await (await checkTurn(1, false)).say("ok");
+    talkOf(k).boss = "codex";
+    follow(k);
+    expect((await checkTurn(2, true)).o.session).toBeUndefined();
+  });
+
+  it("旧线程未送达，自动重试仍带，重试失败后手动续接再带", async () => {
+    const k = tell(project(), "first", lead);
+    await (await checkTurn(0, true)).say("ok");
+    delete pool.store.talks.get(k)!.back.boss!.told!.computerUse;
+    follow(k);
+    (await checkTurn(1, true)).finish({ ok: false, why: "error", error: "no session" });
+    const retry = await checkTurn(2, true);
+    expect(retry.o.session).toBeUndefined();
+    retry.o.on.session("retry");
+    retry.finish({ ok: false, why: "error", rejected: true });
+    await vi.waitFor(() => expect(talkOf(k).state).toBe("done"));
+    pool.resume(k);
+    const resumed = await checkTurn(3, true);
+    expect(resumed.o.session).toBe("retry");
+    await resumed.say("ok");
+    follow(k);
+    await checkTurn(4, false);
+  });
+
+  it("只出方案关闭服务，切回时只补未说过的说明", async () => {
+    const k = tell(project(), "first", { ...lead, perm: "plan" });
+    for (const [i, perm] of ["plan", "ask", "plan", "bypass"].entries()) {
+      if (i) follow(k, perm);
+      const turn = await checkTurn(i, i === 1);
+      expect(desktopArgs(turn).includes("mcp_servers.mac.enabled=false")).toBe(perm === "plan");
+      await turn.say("ok");
+    }
+  });
+
+  it("API 总控不加载用户入口", async () => {
+    members.push(member("api-test", { kind: "api", harness: "codex" }));
+    tell(project(), "api", { boss: "api-test", model: "api-test-1" });
+    const turn = await checkTurn(0, false);
+    expect(turn.o.computerUse).toBeUndefined();
+    expect(desktopArgs(turn)).toContain("mcp_servers={}");
+  });
+
+  it.each(["停止", "删除", "排队"])("等待配置时%s，不重复启动或吞掉排队消息", async action => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const read = desktopUse.codexComputerUse;
+    const lookup = vi.spyOn(desktopUse, "codexComputerUse").mockImplementationOnce(async (...args) => {
+      const result = await read(...args);
+      await gate;
+      return result;
+    });
+    try {
+      const p = project(), k = tell(p, "first", lead);
+      await vi.waitFor(() => expect(lookup).toHaveBeenCalledOnce());
+      if (action === "停止") pool.stop(k);
+      else if (action === "删除") pool.setTalk({ id: k, gone: "deleted" });
+      else tell(p, "queued-only", { ...lead, to: "same", talk: k, perm: "plan" });
+      expect(launch).toHaveBeenCalledOnce();
+      expect(turns).toHaveLength(0);
+      release();
+      if (action === "排队") {
+        const first = await checkTurn(0, true);
+        expect(first.o.mode).toBe("ask");
+        expect(first.o.prompt).not.toContain("queued-only");
+        await first.say("ok");
+        const next = await checkTurn(1, false);
+        expect(next.o.mode).toBe("plan");
+        expect(next.o.prompt).toBe("queued-only");
+        expect(desktopArgs(next)).toContain("mcp_servers.mac.enabled=false");
+        await next.say("ok");
+        expect(turns).toHaveLength(2);
+      } else {
+        await vi.waitFor(() => expect(talkOf(k).state).toBe("done"));
+        expect(turns).toHaveLength(0);
+      }
+    } finally {
+      release();
+      lookup.mockRestore();
+    }
   });
 });
 
@@ -2121,20 +2301,186 @@ it("同负载有近期会话时只记录候选，自动派单仍用用户的首�
   expect(turns).toHaveLength(3);
 });
 
+describe("发布回归", () => {
+  it("发送编号写进我说的那条，重启后仍在", async () => {
+    const sid = "client1234567890", k = tell(project(), "开始", { sid });
+    await wait(8); await turns[0]!.say("完成");
+    const check = () => expect(items(k).filter(i => i.t === "me")).toMatchObject([{ sid }]);
+    check();
+    pool.store.flush(); pool.shut(false); pool = make();
+    check();
+  });
+  it("切换和分工一起写盘失败回滚，当前总控仍能派活", async () => {
+    const k = tell(project(), "开始"); await wait(8);
+    const before = structuredClone(talkOf(k));
+    vi.spyOn(pool.store, "commit").mockReturnValueOnce(false);
+    expect(() => pool.plan({ talk:k, mode:"solo", effort:"high", lanes:[{ ...lanes[0]!, team:[{who:"grok"}] }] })).toThrow("未保存");
+    expect(talkOf(k)).toEqual(before);
+    expect(pool.store.talks.get(k)!.back.lastMode).toBeUndefined();
+    await turns[0]!.call("dispatch", {jobs:[job("检查")]});
+    expect(talkOf(k).jobs).toHaveLength(1);
+  });
+  it("发布回归 对话文件换名失败后延迟重试和重启都只见原配置", async () => {
+    const k = tell(project(), "开始"); await wait(8);
+    await turns[0]!.call("dispatch", { jobs:[job("检查")] }); await wait(8);
+    const saved = pool.store.talks.get(k)!, j = saved.talk.jobs[0]!;
+    const before = structuredClone(saved);
+    const rename = fs.renameSync;
+    const fail = vi.spyOn(fs, "renameSync").mockImplementation((a,b) => {
+      if (path.dirname(String(b)) === path.join(dir, "talks")) throw new Error("disk");
+      rename(a,b);
+    });
+    try {
+      expect(() => pool.plan({talk:k, mode:"solo", jobs:[{job:j.id, effort:"high"}]})).toThrow("未保存");
+      expect(saved).toEqual(before);
+    } finally {
+      fail.mockRestore();
+    }
+    pool.store.flush(); pool.shut(false); turns = []; pool = make();
+    expect(talkOf(k).mode).toBe("split");
+    expect(talkOf(k).jobs[0]!.worker).toEqual(before.talk.jobs[0]!.worker);
+  });
+  it("只改模型和强度也要确认写盘", async () => {
+    members[0]!.models.push({id:"other",name:"Other"});
+    const k = tell(project(), "开始"); await wait(8);
+    vi.spyOn(pool.store, "commit").mockReturnValueOnce(false);
+    expect(() => pool.plan({ talk:k, model:"other", effort:"high" })).toThrow("未保存");
+    expect(talkOf(k)).toMatchObject({model:"claude-1",effort:"medium"});
+  });
+  const duplicate = { ...lanes[0]!, how:"all" as const,
+    team:[{who:"codex"}, {who:"codex", model:"codex-1"}], spare:[{who:"codex", model:"codex-1"}] };
+  it("全局和本段的默认模型与写明第一档模型是同一格", () => {
+    pool.setLanes([duplicate]);
+    expect(pool.lanes()[0]).toMatchObject({ team:[{who:"codex"}], spare:[] });
+    pool.setLanes(lanes);
+    const k = tell(project(), "开始", {lanes:[duplicate]});
+    expect(talkOf(k).lanes![0]).toMatchObject({ team:[{who:"codex"}], spare:[] });
+  });
+  it("旧表全派不会重复派给同一模型，也不额外补位", async () => {
+    const k = tell(project(), "开始"); await wait(8);
+    talkOf(k).lanes = [{...duplicate, spare:[{who:"gemini"}]}];
+    await turns[0]!.call("dispatch", { jobs:[job("检查")] });
+    expect(talkOf(k).jobs.map(j=>j.who)).toEqual(["codex"]);
+  });
+  it("任务改速度时能力清单暂缺，已指定的强度不会被抹掉", async () => {
+    members[1]!.models[0]!.efforts = ["medium","persistent"];
+    const k = tell(project(),"开始"); await wait(8);
+    await turns[0]!.call("dispatch", {jobs:[job("检查",{effort:"persistent"})]}); await wait(8);
+    const j = talkOf(k).jobs[0]!;
+    delete members[1]!.models[0]!.efforts;
+    pool.plan({talk:k,jobs:[{job:j.id,fast:false}]});
+    expect(j.worker?.effort).toBe("persistent");
+  });
+  it("能力未知或原模型暂缺时保留两档，派活时不启用", async () => {
+    const team = [{who:"codex", model:"codex-1", effort:"ultra" as const}, {who:"codex",model:"absent",effort:"persistent" as const}];
+    pool.setLanes([{...lanes[0]!,team}]);
+    pool.store.flush(); pool.shut(false);
+    pool = new Pool({dir, env: { HOME:dir, SHARK_HOME:dir }, accounts, start, push() {}});
+    expect(pool.lanes()[0]!.team).toEqual(team);
+    const k = tell(project(), "开始"); await wait(8);
+    await turns[0]!.call("dispatch", { jobs:[job("检查")] }); await wait(8);
+    expect(talkOf(k).ses[0]).not.toHaveProperty("codexEffort");
+    expect(turns[1]!.o.effort).not.toBe("ultra");
+  });
+});
+
+describe("对话中切换分工", () => {
+  it("空闲时双向切换，续用会话只在生效时留一行，压缩后重发规则", async () => {
+    const p = project(), k = tell(p, "开始"), same = { talk: k, to: "same" };
+    await wait(8);
+    await turns[0]!.say("完成");
+    pool.plan({ talk: k, mode: "solo" });
+    expect(talkOf(k).mode).toBe("solo");
+    tell(p, "继续", { ...same, mode: "solo" }); await wait(8);
+    expect(turns[1]!.o.prompt).toContain("Do not dispatch");
+    expect(turns[1]!.o.session).toBe("native-1");
+    await turns[1]!.say("完成");
+    pool.plan({ talk: k, mode: "split" });
+    tell(p, "继续", same); await wait(8);
+    expect(turns[2]!.o.prompt).toContain("lead a team");
+    turns[2]!.o.on.compact?.(100);
+    await turns[2]!.say("完成");
+    pool.plan({ talk: k, mode: "solo" });
+    pool.plan({ talk: k, mode: "split" });
+    tell(p, "继续", same); await wait(8);
+    expect(turns[3]!.o.prompt).toContain("lead a team");
+    expect(turns[3]!.o.prompt).toContain("codex = CODEX");
+    expect(items(k).filter(i => i.t === "note" && "mode" in i.note)).toMatchObject([
+      { note: { mode: "solo" } }, { note: { mode: "split" } },
+    ]);
+  });
+  it("已派的继续交回，切到单独后拒绝新任务", async () => {
+    const k = tell(project(), "开始"); await wait(8);
+    const lead = turns[0]!;
+    await lead.call("dispatch", { jobs: [job("已有任务")] });
+    pool.plan({ talk: k, mode: "solo" });
+    await expect(lead.call("dispatch", { jobs: [job("新任务")] })).rejects.toThrow("solo mode");
+    await lead.say("已派");
+    await turns[1]!.say("已完成原任务"); await wait(8);
+    expect(turns[2]!.o.prompt).toContain("已完成原任务");
+    expect(turns[2]!.o.prompt).toContain("Do not dispatch");
+    expect(turns[2]!.o.tools.map(t => t.name)).not.toContain("dispatch");
+    expect(talkOf(k).jobs).toHaveLength(1);
+  });
+  it("不能当总控的成员拒绝切换，写盘失败同时回退模式和消息", async () => {
+    members.push(member("kimi"));
+    const p = project(), solo = tell(p, "开始", { boss:"kimi", mode:"solo" });
+    expect(() => pool.plan({ talk: solo, mode:"split" })).toThrow("总控仅支持");
+    expect(talkOf(solo).mode).toBe("solo");
+    const k = tell(p, "开始"); await wait(8);
+    const before = items(k).length;
+    vi.spyOn(pool.store, "commitSend").mockReturnValueOnce(false);
+    expect(() => tell(p, "改用单独", { talk:k, to:"same", mode:"solo" })).toThrow("草稿");
+    expect(talkOf(k).mode).toBe("split");
+    expect(items(k)).toHaveLength(before);
+    expect(pool.store.talks.get(k)!.back.lastMode).toBeUndefined();
+  });
+  it("对话分工跟随切换和重启，旧表和自定义备选中的专属档只清强度", async () => {
+    const p = project(), k = tell(p, "开始"); await wait(8);
+    await turns[0]!.say("完成");
+    members[1]!.models[0]!.efforts = ["medium"];
+    const slot = { who: "codex", effort: "persistent" as const, fast: false };
+    pool.plan({ talk:k, mode:"solo", lanes:[{ ...lanes[0]!, team:[{who:"grok"}], spare:[slot] }] });
+    expect(talkOf(k).lanes![0]!.spare).toEqual([{who:"codex", fast:false}]);
+    Object.assign(talkOf(k).lanes![0]!.spare[0]!, slot);
+    Object.assign(pool.lanes()[0]!.team[0]!, slot);
+    pool.store.saveBase(); pool.store.saveTalk(pool.store.talks.get(k)!);
+    pool.store.flush(); pool.shut(false); turns = [];
+    pool = new Pool({dir, env: { HOME:dir, SHARK_HOME:dir }, accounts, start, push() {}});
+    expect(pool.lanes()[0]!.team).toEqual([{who:"codex", fast:false}]);
+    expect(talkOf(k).lanes![0]!.spare).toEqual([{who:"codex", fast:false}]);
+    expect(talkOf(k).mode).toBe("solo");
+    pool.setLanes(lanes);
+    pool.plan({ talk:k, mode:"split" });
+    tell(p, "继续", {talk:k, to:"same"}); await wait(8);
+    await turns[0]!.call("dispatch", {jobs:[job("任务")]});
+    expect(talkOf(k).jobs[0]!.who).toBe("grok");
+    expect(talkOf(tell(p, "新开")).lanes).toBeUndefined();
+  });
+});
+
 describe("发送时的选择只属于这一条消息", () => {
   const solo = { boss: "codex", mode: "solo", model: "gpt", effort: "persistent" };
   beforeEach(() => {
     members[1]!.models = [{ id: "gpt", name: "GPT", efforts: ["medium","persistent"], fast: "fast" }, { id:"plain", name:"Standard" }];
   });
-  it("壁纸生成单独交给 Codex，旧的分工请求不能改变这段对话或派给 WorkBuddy", async () => {
+  it("单独对话保存分工，切到分工后下一轮才开放派活", async () => {
     members.push(member("workbuddy"));
     const p = project(), k = tell(p,"壁纸生成",solo); await wait(8);
-    expect(() => tell(p, "换道", { ...solo, mode: "split", talk:k, to:"same" })).toThrow("分工模式已固定");
-    expect(() => pool.plan({talk:k,lanes})).toThrow("没有分工表");
+    pool.plan({talk:k, lanes});
+    expect(tell(p, "换道", { ...solo, mode: "split", talk:k, to:"same" })).toBe(k);
     expect(() => tell(p, "格式错误", { ...solo, mode:"broken" })).toThrow("请选择单独或分工");
     expect(turns[0]!.o.tools.map(t=>t.name)).not.toContain("dispatch");
-    expect(talkOf(k)).toMatchObject({mode:"solo",boss:"codex",jobs:[]});
-    expect(turns).toHaveLength(1);
+    expect(talkOf(k)).toMatchObject({mode:"split",boss:"codex",jobs:[]});
+    await expect(turns[0]!.call("dispatch", {jobs:[job("待派")]})).rejects.toThrow("next turn");
+    turns[0]!.o.on.step("step", "read", "a");
+    expect(turns[0]!.heard).toEqual([]);
+    await turns[0]!.say("已处理");
+    expect(turns[1]!.o.prompt).toContain("lead a team");
+    expect(turns[1]!.o.session).toBe("native-1");
+    expect(turns[1]!.o.tools.map(t=>t.name)).toContain("dispatch");
+    await turns[1]!.call("dispatch", {jobs:[job("待派")]});
+    expect(talkOf(k).jobs).toHaveLength(1);
   });
   it("快速与 Persistent 独立生效，切换速度和权限时分轮，按顺序送达", async () => {
     const p = project(), k = tell(p,"先读目录",solo); await wait(8);
@@ -2276,12 +2622,13 @@ describe("子任务同步总控的思考强度和速度", () => {
     expect(turns[3]!.o).toMatchObject({ effort: "high", fast: true, session: expect.any(String) });
     expect(talkOf(k).ses[0]).toMatchObject({ effort: "high", fast: true });
   });
-  it.each(["persistent", "ultra"] as const)("Codex 专属档位 %s 只在子模型声明支持时继承", async effort => {
+  it.each(["persistent", "ultra"] as const)("Codex 专属档位 %s 即使子模型声明支持也不继承", async effort => {
     codex(["low", "medium", "high", "xhigh", "max", effort]);
     const p = project(), k = tell(p, "开始", { boss: "codex", model: "gpt", effort, mode: "split" }); await wait(8);
     await turns[0]!.call("dispatch", { jobs: [job("第一件")] }); await turns[0]!.say("已派出"); await wait(8);
-    expect(turns[1]!.o.effort).toBe(effort);
-    expect(talkOf(k).ses[0]).toMatchObject({ effort: "medium", codexEffort: effort });
+    expect(turns[0]!.o.effort).toBe(effort);
+    expect(turns[1]!.o.effort).toBe("medium");
+    expect(talkOf(k).ses[0]).not.toHaveProperty("codexEffort");
   });
   it("Codex 专属档位在子模型未声明时回到公共档，不扩大总控权限", async () => {
     codex(); const p = project(), k = tell(p, "开始", { boss: "codex", model: "gpt", effort: "persistent", mode: "split" }); await wait(8);
@@ -2289,15 +2636,65 @@ describe("子任务同步总控的思考强度和速度", () => {
     expect(turns[1]!.o.effort).toBe("medium");
     expect(talkOf(k).ses[0]).toMatchObject({ effort: "medium" }); expect(talkOf(k).ses[0]).not.toHaveProperty("codexEffort");
   });
-  it("分工格可以覆盖总控，Codex 专属档位和快速模式传给 worker 并保存", async () => {
-    codex(["low", "medium", "high", "xhigh", "max", "persistent", "ultra"]);
-    const configured = { who: "codex", effort: "persistent", fast: true } as unknown as Lane["team"][number];
-    pool.setLanes([{ ...lanes[0]!, team: [configured], spare: [] }, lanes[1]!]);
-    const p = project(), k = tell(p, "开始", { ...leadClaude(false) }); await wait(8);
-    await turns[0]!.call("dispatch", { jobs: [job("第一件")] }); await turns[0]!.say("已派出"); await wait(8);
-    expect(turns[1]!.o).toMatchObject({ effort: "persistent", fast: true });
-    expect(talkOf(k).jobs[0]).toMatchObject({ worker: { effort: "persistent", fast: true } });
-    expect(talkOf(k).ses[0]).toMatchObject({ effort: "medium", codexEffort: "persistent", fast: true });
+  it.each(["persistent", "ultra"] as const)("分工表的 %s 重启后保留，覆盖派活参数并传给执行器", async effort => {
+    codex(["medium", "high", effort]);
+    const configured = { who: "codex", model: "gpt", effort, fast: true };
+    pool.setLanes([{ ...lanes[0]!, team: [configured], spare: [] }]);
+    pool.store.flush(); pool.shut(false);
+    pool = new Pool({dir, env: { HOME:dir, SHARK_HOME:dir }, accounts, start, push() {}});
+    expect(pool.lanes()[0]!.team).toEqual([configured]);
+    const k = tell(project(), "开始", leadClaude(false)); await wait(8);
+    await turns[0]!.call("dispatch", { jobs: [job("第一件", { effort: "low" })] }); await wait(8);
+    expect(turns[1]!.o).toMatchObject({ effort, fast: true });
+    expect(talkOf(k).jobs[0]!.worker).toMatchObject({ effort, fast: true });
+    expect(talkOf(k).ses[0]).toMatchObject({ codexEffort: effort, fast: true });
+  });
+  it("派活明确指定 Ultra 且订阅模型支持时原样送给执行器", async () => {
+    codex(["medium", "ultra"]);
+    const k = tell(project(), "开始"); await wait(8);
+    await turns[0]!.call("dispatch", { jobs: [job("第一件", { effort: "ultra" })] }); await wait(8);
+    expect(turns[1]!.o.effort).toBe("ultra");
+    expect(talkOf(k).jobs[0]!.worker?.effort).toBe("ultra");
+  });
+  it("API 即使声明 Persistent 也不能使用订阅专属档", async () => {
+    codex(["medium", "persistent"]);
+    members[1]!.kind = "api";
+    pool.setLanes([{ ...lanes[0]!, team: [{ who: "codex", effort: "persistent" }], spare: [] }]);
+    expect(pool.lanes()[0]!.team).toEqual([{ who: "codex" }]);
+    tell(project(), "开始"); await wait(8);
+    await turns[0]!.call("dispatch", { jobs: [job("第一件", { effort: "persistent" })] }); await wait(8);
+    expect(turns[1]!.o.effort).toBe("medium");
+  });
+  it("原模型退场不把 Persistent 转交给默认模型", async () => {
+    codex(["medium", "persistent"]);
+    pool.setLanes([{ ...lanes[0]!, team: [{ who: "codex", model: "gpt", effort: "persistent" }], spare: [] }]);
+    members[1]!.models[0]!.id = "replacement";
+    tell(project(), "开始"); await wait(8);
+    await turns[0]!.call("dispatch", { jobs: [job("第一件")] }); await wait(8);
+    expect(turns[1]!.o.effort).toBe("medium");
+  });
+  it("已存档位不再支持时派活退到可用的普通档", async () => {
+    codex(["low", "persistent"]);
+    pool.setLanes([{ ...lanes[0]!, team: [{ who: "codex", effort: "persistent" }], spare: [] }]);
+    members[1]!.models[0]!.efforts = ["low"];
+    const k = tell(project(), "开始", leadClaude(false)); await wait(8);
+    await turns[0]!.call("dispatch", { jobs: [job("第一件")] }); await wait(8);
+    expect(turns[1]!.o.effort).toBe("low");
+    expect(talkOf(k).ses[0]).not.toHaveProperty("codexEffort");
+  });
+  it("模型清单未到时重启保留本段和全局表的强度、顺序及暂缺成员", async () => {
+    codex(["medium", "persistent"]);
+    const team = [{ who: "codex", model: "gpt", effort: "persistent" as const }, { who: "grok" }];
+    const custom = [{ ...lanes[0]!, team, spare: [] }];
+    pool.setLanes(custom);
+    const k = tell(project(), "开始", { lanes: [{ ...custom[0]!, team: team.toReversed() }] }); await wait(8);
+    await turns[0]!.say("完成");
+    pool.store.flush(); pool.shut(false);
+    members[1]!.models = [];
+    members = members.filter(m => m.id !== "grok");
+    pool = new Pool({dir, env: { HOME:dir, SHARK_HOME:dir }, accounts, start, push() {}});
+    expect(pool.lanes()[0]!.team).toEqual(team);
+    expect(talkOf(k).lanes![0]!.team).toEqual(team.toReversed());
   });
   it("Claude 分工格按模型能力传递普通档位和快速模式", async () => {
     members[2] = member("gemini", { harness: "claude", models: [{ id: "claude-opus-5-5", name: "Opus", efforts: ["low", "medium", "high", "xhigh", "max"], fast: "fast" }] });
@@ -2308,16 +2705,29 @@ describe("子任务同步总控的思考强度和速度", () => {
     expect(turns[1]!.o).toMatchObject({ effort: "xhigh", fast: true });
     expect(talkOf(k).jobs[0]).toMatchObject({ worker: { model: "claude-opus-5-5", effort: "xhigh", fast: true } });
   });
-  it("任务详情设置可以覆盖并恢复继承，总控选择不被改动", async () => {
+  it("执行中改成 Persistent，当前进程不变，重试时使用新档位", async () => {
+    codex(["medium", "persistent"]);
+    const k = tell(project(), "开始"); await wait(8);
+    await turns[0]!.call("dispatch", { jobs: [job("第一件")] }); await wait(8);
+    const id = talkOf(k).jobs[0]!.id;
+    pool.plan({ talk: k, jobs: [{ job: id, effort: "persistent" }] });
+    expect(turns[1]!.o.effort).toBe("medium");
+    expect(talkOf(k).ses[0]).not.toHaveProperty("codexEffort");
+    turns[1]!.finish({ ok: false, why: "error", error: "启动失败" }); await wait(8);
+    pool.answer({ id: pool.asks[0]!.id, do: "choose", picks: ["继续由 CODEX 执行"] }); await wait(8);
+    expect(turns[2]!.o.effort).toBe("persistent");
+    expect(talkOf(k).ses[0]!.codexEffort).toBe("persistent");
+  });
+  it.each(["low", "persistent"] as const)("任务详情设置 %s 可以覆盖并恢复继承，总控选择不被改动", async effort => {
     codex(["low", "medium", "high", "xhigh", "max", "persistent"]); pool.setLanes([{ ...lanes[0]!, team: [{ who: "codex" }], spare: [] }, lanes[1]!]);
     const p = project(), k = tell(p, "开始", { ...leadClaude(false) }); await wait(8);
     await turns[0]!.call("dispatch", { jobs: [job("第一件")] }); await turns[1]!.finish({ ok: false, why: "error", error: "启动失败" }); await wait(8);
     const id = talkOf(k).jobs[0]!.id;
-    pool.plan({ talk: k, jobs: [{ job: id, effort: "persistent", fast: true }] }); await wait(8);
-    expect(talkOf(k).jobs[0]).toMatchObject({ blocked: { effort: "persistent", fast: true }, worker: { effort: "persistent", fast: true } });
+    pool.plan({ talk: k, jobs: [{ job: id, effort, fast: true }] }); await wait(8);
+    expect(talkOf(k).jobs[0]).toMatchObject({ blocked: { effort, fast: true }, worker: { effort, fast: true } });
     pool.answer({ id: pool.asks[0]!.id, do: "choose", picks: ["继续由 CODEX 执行"] }); await wait(8);
-    expect(turns[2]!.o).toMatchObject({ effort: "persistent", fast: true });
-    expect(talkOf(k).jobs[0]).toMatchObject({ worker: { effort: "persistent", fast: true } });
+    expect(turns[2]!.o).toMatchObject({ effort, fast: true });
+    expect(talkOf(k).jobs[0]).toMatchObject({ worker: { effort, fast: true } });
     pool.plan({ talk: k, jobs: [{ job: id, effort: null, fast: null }] });
     expect(talkOf(k).jobs[0]).not.toHaveProperty("worker.effort");
     expect(talkOf(k).jobs[0]).not.toHaveProperty("worker.fast");
@@ -2331,11 +2741,11 @@ describe("子任务同步总控的思考强度和速度", () => {
     const p = project(), k = tell(p, "开始", { ...leadClaude(false) }); await wait(8);
     await turns[0]!.call("dispatch", { jobs: [job("第一件")] }); await turns[1]!.finish({ ok: false, why: "error", error: "启动失败" }); await wait(8);
     const id = talkOf(k).jobs[0]!.id;
-    pool.plan({ talk: k, jobs: [{ job: id, model: "gpt-next", effort: "persistent", fast: true }] }); await wait(8);
-    expect(talkOf(k).jobs[0]).toMatchObject({ blocked: { model: "gpt-next", effort: "persistent", fast: true }, worker: { model: "gpt-next" } });
+    pool.plan({ talk: k, jobs: [{ job: id, model: "gpt-next", effort: "low", fast: true }] }); await wait(8);
+    expect(talkOf(k).jobs[0]).toMatchObject({ blocked: { model: "gpt-next", effort: "low", fast: true }, worker: { model: "gpt-next" } });
     pool.answer({ id: pool.asks[0]!.id, do: "choose", picks: ["继续由 CODEX 执行"] }); await wait(8);
     expect(turns[2]!.o.launch).toMatchObject({ model: "gpt-next" });
-    expect(turns[2]!.o).toMatchObject({ effort: "persistent", fast: true });
+    expect(turns[2]!.o).toMatchObject({ effort: "low", fast: true });
   });
   it("Claude 的普通强度继承，快速档按模型能力降级", async () => {
     members[0] = member("claude", { models: [{ id: "claude-opus-5-5", name: "Opus", efforts: ["low", "medium", "high", "xhigh", "max"], fast: "fast" }] });
@@ -2345,6 +2755,21 @@ describe("子任务同步总控的思考强度和速度", () => {
     await turns[0]!.call("dispatch", { jobs: [job("第一件")] }); await turns[0]!.say("已派出"); await wait(8);
     expect(turns[1]!.o).toMatchObject({ effort: "high", fast: false });
     expect(talkOf(k).ses[0]).toMatchObject({ effort: "high", fast: false });
+  });
+  it.each(["继承", "明确", "未知"])("发布回归 旧任务恢复识别 Ultra 来源 %s", async origin => {
+    codex(["medium","ultra"]);
+    const k = tell(project(), "开始", { boss:"codex", model:"gpt", effort:"ultra" }); await wait(8);
+    await turns[0]!.call("dispatch", {jobs:[job("检查", origin === "明确" ? {effort:"ultra"} : {})]});
+    await turns[0]!.say("已派"); await wait(8);
+    turns[1]!.finish({ok:false, why:"error", error:"启动失败"}); await wait(10);
+    const saved = pool.store.talks.get(k)!, j = saved.talk.jobs[0]!;
+    saved.talk.ses[0]!.codexEffort = "ultra";
+    j.blocked!.effort = "ultra";
+    if (origin === "未知") delete saved.back.briefs;
+    else saved.back.briefs![j.id]!.effort = "ultra";
+    pool.store.commit(saved); pool.shut(false); turns = []; pool = make();
+    pool.answer({ id: pool.asks[0]!.id, do:"choose", picks:["继续由 CODEX 执行"] }); await wait(8);
+    expect(turns[0]!.o.effort).toBe(origin === "继承" ? "medium" : "ultra");
   });
   it("Codex 子任务失败后停住，重启恢复选择并保留原档位", async () => {
     codex(); pool.setLanes([{ ...lanes[0]!, team: [{ who: "codex" }], spare: [{ who: "gemini" }] }, lanes[1]!]); const p = project(), k = tell(p, "开始", { ...leadClaude(true) }); await wait(8);
@@ -2361,30 +2786,30 @@ describe("子任务同步总控的思考强度和速度", () => {
     pool.answer({ id: pool.asks[0]!.id, do: "choose", picks: ["继续由 CODEX 执行"] }); await wait(8);
     expect(turns[0]!.o).toMatchObject({ session: "native-child", effort: "high", fast: true });
   });
-  it("Codex Persistent 失败后重启仍保留专属档位和快速模式", async () => {
+  it("Codex 失败后重启仍保留指定普通档位和快速模式", async () => {
     codex(["low", "medium", "high", "xhigh", "max", "persistent"]);
-    const configured = { who: "codex", effort: "persistent", fast: true } as unknown as Lane["team"][number];
+    const configured = { who: "codex", effort: "low", fast: true } as unknown as Lane["team"][number];
     pool.setLanes([{ ...lanes[0]!, team: [configured], spare: [{ who: "gemini" }] }, lanes[1]!]);
     const p = project(), k = tell(p, "开始", { ...leadClaude(false) }); await wait(8);
     await turns[0]!.call("dispatch", { jobs: [job("第一件")] }); await turns[0]!.say("已派出"); await wait(8);
     turns[1]!.o.on.session("native-child"); turns[1]!.finish({ ok: false, why: "error", error: "启动失败" }); await wait(8);
-    expect(talkOf(k).jobs[0]).toMatchObject({ blocked: { effort: "persistent", fast: true }, worker: { effort: "persistent", fast: true } });
+    expect(talkOf(k).jobs[0]).toMatchObject({ blocked: { effort: "low", fast: true }, worker: { effort: "low", fast: true } });
     pool.store.flush(); pool.shut(false); turns = []; pool = make();
     pool.answer({ id: pool.asks[0]!.id, do: "choose", picks: ["继续由 CODEX 执行"] }); await wait(8);
-    expect(turns[0]!.o).toMatchObject({ session: "native-child", effort: "persistent", fast: true });
+    expect(turns[0]!.o).toMatchObject({ session: "native-child", effort: "low", fast: true });
   });
   it("手动停止对话后显式继续沿用子任务原 session、模型和设置", async () => {
     codex(["low", "medium", "high", "xhigh", "max", "persistent"]);
-    pool.setLanes([{ ...lanes[0]!, team: [{ who: "codex", effort: "persistent", fast: true }], spare: [] }, lanes[1]!]);
+    pool.setLanes([{ ...lanes[0]!, team: [{ who: "codex", effort: "low", fast: true }], spare: [] }, lanes[1]!]);
     const p = project(), k = tell(p, "开始", { ...leadClaude(false) }); await wait(8);
     await turns[0]!.call("dispatch", { jobs: [job("第一件")] }); await turns[0]!.say("已派出"); await wait(8);
     const child = turns[1]!; child.o.on.session("native-stopped");
     pool.stop(k); await wait(8);
-    expect(talkOf(k).jobs[0]).toMatchObject({ state: "done", cut: "you", worker: { effort: "persistent", fast: true } });
+    expect(talkOf(k).jobs[0]).toMatchObject({ state: "done", cut: "you", worker: { effort: "low", fast: true } });
     pool.setLanes([{ ...lanes[0]!, team: [{ who: "gemini" }], spare: [] }, lanes[1]!]);
     pool.resume(k); await wait(10);
     const resumed = turns.find((x, i) => i > 1 && x.o.session === "native-stopped");
-    expect(resumed?.o).toMatchObject({ session: "native-stopped", effort: "persistent", fast: true, launch: { model: "gpt" } });
+    expect(resumed?.o).toMatchObject({ session: "native-stopped", effort: "low", fast: true, launch: { model: "gpt" } });
     expect(resumed?.o.prompt).toContain("Continue from what is already done");
   });
 });

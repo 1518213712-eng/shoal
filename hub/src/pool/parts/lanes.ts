@@ -3,10 +3,12 @@ import { syncRules } from "../../spread";
 import { dispatchText, writeDispatch } from "../dispatch";
 import {
   codexOnly,
+  savedWorkerEffort,
   MOST,
   TALK_MOST,
   type Calls,
   type Lane,
+  type Member,
   type Slot,
   type Talk,
   type WorkerLane,
@@ -28,11 +30,12 @@ import {
   lively,
   PoolState,
 } from "./state";
-import { getMember, leadEffort, leadFast, leadUltra, workerEffort, workerFast, modelOf } from "./models";
+import { getMember, leadEffort, leadFast, leadUltra, supportsWorkerEffort, workerEffort, workerFast, modelOf } from "./models";
+import { checkLead } from "./projects";
 import { refresh } from "./settle";
 import { openSession } from "./jobs";
 import { prepareHandoff } from "./pause";
-import { keep } from "./quota";
+import { rememberPlan } from "./quota";
 
 export function defaultLanes(ctx: PoolState): Lane[] {
   if (ctx.store.base.lanes) return ctx.store.base.lanes;
@@ -84,32 +87,61 @@ export function defaultLanes(ctx: PoolState): Lane[] {
   ];
 }
 
+// 读旧记录只清理档位，不重新排表，避免把暂未登录的成员和用户的顺序一起丢掉。
+function cleanEffort(members: Map<string, Member>, slot: LooseSlot) {
+  const m = members.get(slot.who);
+  const base = m?.agent ? members.get(m.agent.of) : m;
+  const model = m?.agent?.model ?? (slot.model || base?.models[0]?.id || "");
+  const e = savedWorkerEffort(base, model, slotEffort(slot));
+  delete slot.codexEffort;
+  if (e) slot.effort = e;
+  else delete slot.effort;
+}
+
+export function restoreLanes(ctx: PoolState, members: Map<string, Member>) {
+  const clean = (lanes?: Lane[]) => {
+    for (const l of lanes ?? []) for (const slot of [...l.team, ...l.spare]) cleanEffort(members, slot);
+  };
+  clean(ctx.store.base.lanes);
+  for (const s of ctx.store.talks.values()) clean(s.talk.lanes);
+}
+
 /** 一份分工表收拾干净：不认识的成员、重复的去掉，各项截到上限。 */
 function tidy(ctx: PoolState, lanes: Lane[], most = MOST): Lane[] {
   // 出图工具里只有 Stitch 接上了派活的路，能排进车道；别的出图工具照旧排不进
-  const ids = new Set(
+  const ids = new Map(
       ctx.o.accounts
         .members()
         .filter((m) => !m.tool || isStitch(m))
-        .map((m) => m.id),
+        .map((m) => [m.id, m]),
     ),
     seen = new Set<string>();
   return (Array.isArray(lanes) ? lanes : []).slice(0, 20).map((l) => {
     if (!str(l?.id) || seen.has(l.id) || !str(l.name?.trim())) return bad(t("该任务分类尚未命名"));
     seen.add(l.id);
+    const had = new Set<string>();
     const slots = (v: Slot[], max: number) => {
-      const had = new Set<string>();
-      return (Array.isArray(v) ? v : [])
-        .filter((x) => ids.has(x?.who) && !had.has(`${x.who}/${x.model ?? ""}`) && had.add(`${x.who}/${x.model ?? ""}`))
-        .slice(0, max)
-        .map((x): Slot => {
-          const raw = looseSlot(x),
-            e = slotEffort(raw),
-            out: LooseSlot = { who: x.who, ...(str(x.model) ? { model: x.model } : {}) };
-          if (e && validEffort(e)) out.effort = e;
-          if (typeof raw.fast === "boolean") out.fast = raw.fast;
-          return out as Slot;
-        });
+      const accepted: Slot[] = [];
+      for (const x of Array.isArray(v) ? v : []) {
+        const m = ids.get(x?.who);
+        if (!m) continue;
+        const key = JSON.stringify([x.who, m.agent?.model ?? (x.model || m.models[0]?.id || "")]);
+        if (had.has(key)) continue;
+        had.add(key);
+        accepted.push(x);
+        if (accepted.length === max) break;
+      }
+      return accepted.map((x): Slot => {
+        const raw = looseSlot(x),
+          e = slotEffort(raw),
+          out: LooseSlot = { who: x.who, ...(str(x.model) ? { model: x.model } : {}) };
+        if (e) {
+          out.effort = e;
+          cleanEffort(ids, out);
+        }
+        if (typeof raw.fast === "boolean") out.fast = raw.fast;
+        return out as Slot;
+      });
     };
     return {
       id: l.id,
@@ -117,7 +149,7 @@ function tidy(ctx: PoolState, lanes: Lane[], most = MOST): Lane[] {
       hint: clip(String(l.hint ?? "").trim(), 80),
       how: l.how === "all" ? "all" : "auto",
       team: slots(l.team, most),
-      spare: slots(l.spare, 6).filter((x) => !slots(l.team, most).some((y) => y.who === x.who && y.model === x.model)),
+      spare: slots(l.spare, 6),
     };
   });
 }
@@ -172,15 +204,23 @@ export function led(k: Talk) {
 }
 
 /** 任务确认页和任务详情都走同一条路径，改动保存到 job.worker，重启后仍能重建同一份执行配置。 */
-function workerChanges(ctx: PoolState, s: Saved, changes: Calls["talk.plan"][0]["jobs"]) {
-  if (!changes?.length) return;
+function workerChanges(ctx: PoolState, s: Saved, changes: Calls["talk.plan"][0]["jobs"], backup: (value: object) => void) {
+  const threads: string[] = [];
+  if (!changes?.length) return threads;
   const k = s.talk;
+  k.ses.forEach(backup);
+  k.ses = k.ses.slice();
+  s.back.held = { ...s.back.held };
   for (const change of changes.slice(0, 12)) {
     const job = k.jobs.find((x) => x.id === change.job && !x.ext && !isDone(x));
     if (!job) continue;
     const plan = ctx.plans.get(job.id);
     if (!plan) continue;
     const m = getMember(ctx, job.who) ?? bad(t("未找到该 agent"));
+    backup(job);
+    backup(plan);
+    const brief = s.back.briefs?.[job.id];
+    if (brief) backup(brief);
     const next = { ...(job.worker ?? {}) };
     if (change.model !== undefined) {
       if (change.model === null) delete next.model;
@@ -191,25 +231,33 @@ function workerChanges(ctx: PoolState, s: Saved, changes: Calls["talk.plan"][0][
       }
     }
     if (change.effort !== undefined) {
-      if (change.effort === null) delete next.effort;
+      if (!validEffort(change.effort)) delete next.effort;
       else next.effort = change.effort;
     }
     if (change.fast !== undefined) {
       if (change.fast === null) delete next.fast;
       else next.fast = change.fast;
     }
+    const slot = looseSlot(plan.slot),
+      wanted = next.model ?? slot.model,
+      model = modelOf(m, wanted),
+      selected = m.agent?.model ?? (wanted || model);
+    if (next.effort) {
+      const base = m.agent ? getMember(ctx, m.agent.of) : m;
+      if (!savedWorkerEffort(base, selected, next.effort)) delete next.effort;
+    }
     if (Object.keys(next).length) job.worker = next;
     else delete job.worker;
-    const slot = looseSlot(plan.slot),
-      model = modelOf(m, next.model ?? slot.model),
-      fixed = next.effort ?? slotEffort(slot),
+    const fixed = next.effort ?? slotEffort(slot),
       fastFixed = next.fast ?? slot.fast;
     plan.fixed = Object.keys(next).length > 0 || slot.model !== undefined || fixed !== undefined || fastFixed !== undefined;
-    const effort = workerEffort(ctx, m, model, fixed, k.effort),
+    const supported = fixed && supportsWorkerEffort(ctx, m, selected, fixed);
+    const effort = workerEffort(ctx, m, model, supported ? fixed : undefined, k.effort),
       fast = workerFast(ctx, m, model, fastFixed, k.fast);
     // 已经在执行的进程继续使用当前参数，新的设置从下一次续跑或重试开始。
     const old = job.ses;
     if (!lively(ctx, s).jobs.has(job.id) || job.blocked) openSession(ctx, s, job, m, model, effort, fast);
+    else if (change.effort !== undefined && brief) brief.effort = effort;
     if (job.blocked) {
       if (job.ses !== old) prepareHandoff(ctx, plan, { ...job, ses: old });
       const block = { ...job.blocked, who: job.who, model, session: s.back.ses[job.ses]?.id ?? job.ses, effort };
@@ -217,14 +265,52 @@ function workerChanges(ctx: PoolState, s: Saved, changes: Calls["talk.plan"][0][
       else delete block.fast;
       job.blocked = block;
     }
-    keep(ctx, plan);
+    rememberPlan(plan);
+    threads.push(job.ses);
   }
+  return threads;
+}
+
+export function changeMode(s: Saved, mode: Talk["mode"]) {
+  if (mode === s.talk.mode) return;
+  s.back.lastMode ??= s.talk.mode;
+  s.talk.mode = mode;
+}
+
+// 本轮关闭过派活就不再开放，等下一轮重新挂载工具。发送路径在写盘后才调用。
+export function restrictTurn(ctx: PoolState, s: Saved) {
+  const live = lively(ctx, s);
+  if (live.active && s.talk.mode === "solo") live.dispatchOff = true;
 }
 
 export function applyPlan(ctx: PoolState, c: Calls["talk.plan"][0]) {
   const s = getSaved(ctx, c.talk),
     k = s.talk;
-  if (k.mode === "solo" && c.lanes != null) bad(t("单独对话没有分工表"));
+  if (c.mode !== undefined && c.mode !== "solo" && c.mode !== "split") bad(t("请选择单独或分工"));
+  if (c.mode === "split") checkLead(ctx, k.boss);
+  // 运行中的回调持有这些对象。失败时原地还原，延迟重试也只能写回旧值。
+  const snapshots = new Map<object, object>();
+  const backup = (value: object) => {
+    if (!snapshots.has(value)) snapshots.set(value, { ...value });
+  };
+  backup(k);
+  backup(s.back);
+  try {
+    const threads = updatePlan(ctx, s, c, backup);
+    if (!ctx.store.commit(s, ...threads)) bad(t("设置未保存，请检查磁盘空间后重试"));
+  } catch (error) {
+    for (const [value, before] of snapshots) {
+      for (const key of Object.keys(value)) if (!(key in before)) Reflect.deleteProperty(value, key);
+      Object.assign(value, before);
+    }
+    throw error;
+  }
+  if (c.mode) restrictTurn(ctx, s);
+  refresh(ctx, s);
+}
+
+function updatePlan(ctx: PoolState, s: Saved, c: Calls["talk.plan"][0], backup: (value: object) => void) {
+  const k = s.talk;
   if (c.model !== undefined || c.effort !== undefined || c.fast !== undefined || c.ultracode !== undefined) {
     const m = getMember(ctx, k.boss) ?? bad(t("未找到该 agent"));
     const wanted = c.model ?? k.model,
@@ -243,6 +329,7 @@ export function applyPlan(ctx: PoolState, c: Calls["talk.plan"][0]) {
       !live.starting &&
       (live.halt || ctx.store.thread(k.id).some((x) => x.t === "cut" && !x.done))
     ) {
+      backup(deliveries);
       for (const id of queue) {
         const d = deliveries[id];
         if (!d || !sameDelivery(d, first)) break;
@@ -253,7 +340,6 @@ export function applyPlan(ctx: PoolState, c: Calls["talk.plan"][0]) {
     Object.assign(k, { model, effort, fast, ultracode });
   }
   if (c.lanes !== undefined) setTalkLanes(ctx, k, c.lanes as unknown as Lane[]);
-  workerChanges(ctx, s, c.jobs);
-  ctx.store.saveTalk(s, true);
-  refresh(ctx, s);
+  if (c.mode) changeMode(s, c.mode);
+  return workerChanges(ctx, s, c.jobs, backup);
 }

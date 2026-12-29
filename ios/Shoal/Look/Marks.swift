@@ -1,10 +1,7 @@
 import SwiftUI
 
 typealias Work = DeskTalk.Work
-func stamp(_ ms: Double) -> String {
-  let sec = Int(min(1e10, max(0, ms / 1000)))
-  return String(format: "%02d:%02d", sec / 60, sec % 60)
-}
+func stamp(_ ms: Double) -> String { Progress.duration(0, now: min(1e13, max(0, ms))) }
 func serif(_ reading: String, heavy: Bool = false) -> Font {
   reading == "serif"
     ? .custom(
@@ -16,22 +13,13 @@ func serif(_ reading: String, heavy: Bool = false) -> Font {
         relativeTo: .body)
       : .body.weight(heavy ? .semibold : .regular)
 }
+/** 桌面的 em.work：正在做的那一行。 */
 struct Activity: View {
-  var diamonds = false
-  @Environment(\.accessibilityReduceMotion) var calm
-  var body: some View {
-    TimelineView(.animation(minimumInterval: 1 / 15, paused: calm)) { t in
-      let phase =
-        calm ? 0 : t.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.4) / 1.4
-      HStack(spacing: 1) {
-        ForEach(0..<(diamonds ? 2 : 3), id: \.self) { i in
-          Rectangle().frame(width: 4, height: diamonds ? 4 : 6)
-            .rotationEffect(.degrees(diamonds ? 45 + phase * 180 : 0))
-            .opacity(diamonds ? 1 : 0.6 + 0.4 * cos(phase * 6.28 - Double(i) * 2))
-        }
-      }
-    }.accessibilityHidden(true)
-  }
+  var body: some View { Mote(kind: .work).frame(width: 14, height: 6) }
+}
+/** 桌面的 .run-dots：总控图标后面那一串点，等人交回时用。 */
+struct RunDots: View {
+  var body: some View { Mote(kind: .march).frame(width: 33, height: 3) }
 }
 struct Kin: View {
   let jobs: [Work]
@@ -39,10 +27,11 @@ struct Kin: View {
   var body: some View {
     HStack(spacing: CGFloat(Mobile.look.kin.gap)) {
       ForEach(jobs.prefix(10), id: \.id) { j in
-        RoundedRectangle(cornerRadius: 2).fill(look.member(j.face)).opacity(
-          j.state == .done ? 0.43 : 1
-        ).frame(
-          width: CGFloat(Mobile.look.kin.size), height: CGFloat(Mobile.look.kin.size))
+        // 在做的一明一暗，等你点头的是琥珀色，也一明一暗
+        Mote(kind: .cell, busy: j.running || j.state == .ask)
+          .foregroundStyle(j.state == .ask ? look.paint("amber") : look.member(j.face))
+          .clipShape(.rect(cornerRadius: 2)).opacity(j.state == .done ? 0.43 : 1)
+          .frame(width: CGFloat(Mobile.look.kin.size), height: CGFloat(Mobile.look.kin.size))
       }
     }.accessibilityHidden(true)
   }
@@ -162,7 +151,7 @@ struct Course: View {
   }
   private func maker(_ job: Work) -> some View {
     HStack(spacing: 6) {
-      FaceIcon(face: job.face, size: 17)
+      FaceIcon(face: job.face, size: 17, busy: job.running, order: jobs.filter(\.running).firstIndex { $0.id == job.id })
       Text(job.name).fontWeight(.semibold)
       if let model = members.model(job.model, job.who), model != job.name { Text("· " + model).foregroundStyle(look.soft) }
     }

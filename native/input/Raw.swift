@@ -42,7 +42,7 @@ private var caps: Bool { remoteCaps ?? (!dry && CGEventSource.flagsState(.combin
 private let padKeys = Set(rawCodes.compactMap { name, code in name.hasPrefix("Numpad") || name == "NumLock" ? code : nil })
 private var simulatedTime = 0.0
 private var lastInput = 0.0
-private var clock: Double { dry ? simulatedTime : ProcessInfo.processInfo.systemUptime }
+var inputClock: Double { dry ? simulatedTime : ProcessInfo.processInfo.systemUptime }
 private let timeout: DispatchSourceTimer = {
     let timer = DispatchSource.makeTimerSource(queue: .main)
     timer.setEventHandler { checkIdle() }
@@ -52,15 +52,18 @@ private let timeout: DispatchSourceTimer = {
 
 func inputActivity() {
     guard !keys.isEmpty else { return }
-    lastInput = clock
+    lastInput = inputClock
     if !dry {
         timeout.schedule(deadline: .now() + 60)
     }
 }
 
 func checkIdle(advance: Double = 0) {
-    if dry { simulatedTime += advance }
-    if !keys.isEmpty && clock - lastInput >= 60 { releaseAll() }
+    if dry {
+        simulatedTime += advance
+        keyGuard.check()
+    }
+    if !keys.isEmpty && inputClock - lastInput >= 60 { releaseAll() }
 }
 
 private func sendKey(_ key: CGKeyCode, down: Bool, again: Bool = false) {
@@ -96,6 +99,7 @@ func rawKey(_ msg: Message) {
         guard !again, let i = keys.firstIndex(of:key) else { return }
         keys.remove(at:i)
     }
+    keyGuard.beforeKey()
     sendKey(key, down:down, again:again)
     inputActivity()
 }

@@ -85,6 +85,8 @@ iPhone App、桌面小组件，和手机浏览器里的触控板。
 
 用 API 跑编程任务，仍要装一个匹配的命令行，可选的有 Claude Code、Codex、OpenCode、千问和 Antigravity，随协议和服务商变化。能不能当总控，看用的是哪个命令行。Google Stitch 是单独的出图工具，不需要命令行，也不能当总控。
 
+用订阅账号当总控的 Codex 可以通过 ChatGPT 桌面端的 Computer Use 操作 Mac 应用。请先在 ChatGPT 桌面端设置里安装并打开 Computer Use，再到 Mac 系统设置里给「Codex Computer Use」开启屏幕录制和辅助功能权限，无需给群游授权。派出去的 Codex 和「只出方案」模式下的总控都不能使用这项功能。
+
 ## 怎么开始
 
 先准备一个能当总控的账号：Claude Code、Codex、Antigravity、Grok 任意一家的订阅，或者 API 密钥。费用由服务商收取。
@@ -93,7 +95,7 @@ iPhone App、桌面小组件，和手机浏览器里的触控板。
 
 [Releases](https://github.com/1518213712-eng/shoal/releases/latest) 里有 Mac 和 iPhone 两份安装包。
 
-**Mac：`Shoal-0.3.4-arm64.dmg`**
+**Mac：`Shoal-0.3.5-arm64.dmg`**
 
 1. 需要 Apple 芯片的 Mac，macOS 13 或更新版本。
 2. 打开它，把「群游」拖进「Applications」。
@@ -101,11 +103,11 @@ iPhone App、桌面小组件，和手机浏览器里的触控板。
 
 介意未公证的安装包，可以自己从源码编译。
 
-**iPhone：`Shoal-0.3.4-unsigned.ipa`**
+**iPhone：`Shoal-0.3.5-unsigned.ipa`**
 
 1. 需要 iOS 26 或更新版本。只用浏览器的话，不用装。
 2. 这个包没有签名，不能直接装，要先用自己的签名工具签名。
-3. 签不上，就换 `Shoal-0.3.4-no-widget-unsigned.ipa`，它只少了桌面小组件。
+3. 签不上，就换 `Shoal-0.3.5-no-widget-unsigned.ipa`，它只少了桌面小组件。
 
 也可以用 Xcode 从 [ios](ios/README.md) 编译。App 没有上架 App Store。
 

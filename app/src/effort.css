@@ -1,9 +1,14 @@
-#pop[data-key="who"] .in:has(.plan) { width: 572px; }
-@media (min-width: 561px) {
-  .plan > div > div > .plan-member { grid-template-columns: minmax(0, 1fr) 270px; }
+#pop[data-key="who"] .in:has(.plan) { width: 622px; }
+@media (min-width: 641px) {
+  .plan > div > div > .plan-member { grid-template-columns: minmax(0, 1fr) 318px; }
 }
-.plan-member .plan-controls { grid-template-columns: minmax(0, 1fr) 118px 60px; }
-.plan-effort-name small { display: block; color: var(--w-accent); font-size: 11px; }
+@media (max-width: 640px) {
+  .plan > div > div > .plan-member { grid-template-columns: minmax(0, 1fr); gap: 3px; padding-bottom: 6px; }
+}
+.plan-member .plan-controls { grid-template-columns: minmax(76px, 1fr) minmax(96px, 142px) 64px; }
+.plan-controls .plan-effort { width: 100%; }
+.plan-effort-name, .plan-effort-note { white-space: normal; line-height: 1.35; }
+.plan-effort-name small, .plan-effort-note small { display: block; color: var(--w-accent); font-size: 11px; }
 #pop .plan-effort {
   --pad: 11px;
   --gap: max(24px, (100% - 2 * var(--pad)) * 1.35 / var(--top));

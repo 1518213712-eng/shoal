@@ -68,8 +68,9 @@ struct Live: View {
             }
             if board.mounted {
                 Group {
-                    BoardView().environment(board)
-                }.padding(f.insets).padding(8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    // 底下是电脑画面，光靠玻璃字会和画面叠在一起
+                    BoardView(thick: true).environment(board).frame(maxWidth: f.side && !size.isAccessibilitySize ? 360 : .infinity)
+                }.padding(f.insets).padding(8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: f.side ? .bottomTrailing : .bottom)
             }
 
         }
@@ -201,7 +202,10 @@ struct Live: View {
             Tool(icon: "bolt", name: T("快捷动作"), labelled: labels) { m.panel = .shortcuts }.disabled(held).accessibilityIdentifier("shortcuts")
         }
         Tool(icon: "keyboard", name: L("live.keyboard"), labelled: labels, on: m.typing) { m.toggleKeys() }.disabled(held || !m.snap.inputAllowed).accessibilityIdentifier("keyboard")
-        Tool(icon: m.mode == .trackpad ? "pad" : "bend", name: L(m.mode == .trackpad ? "live.trackpad" : "live.touch"), hint: L(m.mode == .trackpad ? "live.toTouch" : "live.toTrackpad"), labelled: labels) { m.toggleMode() }.accessibilityIdentifier("mode")
+        // 和旁边几个一样，写的是按下去会怎样
+        let pad = m.mode == .trackpad
+        Tool(icon: pad ? "bend" : "pad", name: T(pad ? "换触屏" : "换触控板"), voice: L(pad ? "live.toTouch" : "live.toTrackpad"), labelled: labels) { m.toggleMode() }
+            .accessibilityValue(L(pad ? "live.trackpad" : "live.touch")).accessibilityIdentifier("mode")
         if m.snap.displays.count > 1 {
             Tool(icon: "display", name: L("live.display"), labelled: labels) { m.nextDisplay() }.accessibilityIdentifier("display")
         }
@@ -290,7 +294,8 @@ struct Live: View {
 /** 底栏里的一格。 */
 private struct Tool: View {
     let icon: String, name: String
-    var hint = "", labelled = true, on = false, dot = false, count = 0
+    /** 读屏念的，空着就念 name。 */
+    var voice = "", labelled = true, on = false, dot = false, count = 0
     let run: () -> Void
     @Environment(\.look) private var look
     @Environment(\.isEnabled) private var enabled
@@ -304,7 +309,7 @@ private struct Tool: View {
                         else if count > 0 && !size.isAccessibilitySize { Text(String(count)).font(.caption2.bold()).foregroundStyle(look.onMain).frame(minWidth: 16, minHeight: 16).background(look.main, in: .capsule).offset(x: 12, y: -6) }
                     }
                 if labelled && !size.isAccessibilitySize {
-                    ViewThatFits { Text(name).font(.footnote.weight(.medium)).fixedSize(); Color.clear.frame(height: 0) }
+                    ViewThatFits { Text(name).font(.footnote.weight(.medium)).fixedSize(); Text(name).font(.caption2.weight(.medium)).fixedSize(); Color.clear.frame(height: 0) }
                 }
             }
             .foregroundStyle(on ? look.onMain : look.ink).opacity(enabled ? 1 : 0.4)
@@ -312,7 +317,7 @@ private struct Tool: View {
             .background { if on { Selection() } }
             .contentShape(.rect)
         }
-        .buttonStyle(.plain).accessibilityLabel(name).accessibilityHint(hint)
+        .buttonStyle(.plain).accessibilityLabel(voice.isEmpty ? name : voice)
         .accessibilityShowsLargeContentViewer { HStack { DeskIcon(icon); Text(name) } }
     }
 }
@@ -338,7 +343,7 @@ struct KeyStrip: View {
                     }.padding(.horizontal, 5)
                 }
                 .scrollIndicators(.hidden).frame(height:max(LiveFrame.strip,capHeight+12)).clipShape(.rect(cornerRadius:20)).pane(20, small: true)
-                Button { m.closeKeys() } label: { DeskIcon("down").font(.system(size: 18, weight: .semibold)).foregroundStyle(look.ink).frame(width: LiveFrame.strip, height: LiveFrame.strip).contentShape(.circle) }
+                Button { m.closeKeys() } label: { DeskIcon("down").font(.system(size: 18, weight: .semibold)).foregroundStyle(look.ink).frame(width: LiveFrame.strip, height: LiveFrame.strip).contentShape(.rect) }
                     .buttonStyle(.plain).pane(15,small:true).accessibilityLabel(L("keys.hide")).accessibilityIdentifier("hidekeys")
             }
         }

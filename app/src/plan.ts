@@ -1,7 +1,7 @@
 import { t as tr } from "../../product/i18n";
 import { target } from "./act";
 import { esc, ic, logo } from "./bits";
-import { ai, down, members, modelsOf, nameOfModel, rawLanes, say, TABLE, whyDown, type Lane, type Slot } from "./data";
+import { ai, down, members, modelsOf, nameOfModel, rawLanes, say, slotLevel, TABLE, whyDown, type Lane, type Slot } from "./data";
 import { TALK_MOST } from "../../shared/contract";
 import { call } from "./live";
 import { chief, EFFORT, project, S } from "./state";
@@ -24,7 +24,7 @@ export function cycleSpeed(slot: Slot) {
 }
 const equal = (a: Lane[], b: Lane[]) => a === b || signature(a) === signature(b);
 const adjusted = ({ boss, lanes }: ReturnType<typeof current>) =>
-  (target().kind !== "same" && boss !== chief()) || !equal(lanes, TABLE);
+  !!target().of?.lanes || (target().kind !== "same" && boss !== chief()) || !equal(lanes, TABLE);
 export function planButton() {
   const p = current(),
     custom = adjusted(p),
@@ -51,16 +51,13 @@ export function planHtml(p: Plan, leads: string) {
           const out = down(s.who);
           const model = s.model || modelsOf(s.who)[0] || "",
             choices = levels(s.who, model);
-          const at = s.effort ? choices.indexOf(s.effort) + 1 : 0;
+          const effortLevel = slotLevel(s);
+          const at = effortLevel ? choices.indexOf(effortLevel) + 1 : 0;
           const labels = [tr("由总控决定"), ...choices.map(EFFORT)],
-            label = esc(labels[at]!);
-          const fromTable =
-            at &&
-            saved.lanes === TABLE &&
-            TABLE.find((x) => x.id === l.id)?.team.some(
-              (x) => x.who === s.who && x.model === model && x.effort === s.effort,
-            );
-          const origin = fromTable ? `<small>${tr("来自分工表")}</small>` : "";
+            label = esc(effortLevel ? EFFORT(effortLevel) : labels[0]!);
+          const original = TABLE.find((x) => x.id === l.id)?.team[j];
+          const fromTable = original && JSON.stringify(selection(original)) === JSON.stringify(selection(s));
+          const origin = `<small>${fromTable ? tr("来自分工表") : tr("本段调整")}</small>`;
           const cells = choices.map((_, n) => `<b class="${n < at ? "y" : ""}"></b>`).join("");
           const effort = choices.length
             ? `<span class="plan-effort-name">${label}${origin}</span>
@@ -70,7 +67,7 @@ export function planHtml(p: Plan, leads: string) {
           aria-valuenow="${at}" aria-valuetext="${label}" data-names="${esc(labels.join("|"))}"
           style="--k:${at};--top:${choices.length};--who:${ai(s.who).color}">
           <div class="cells">${cells}</div><i class="knob"></i></div>`
-            : `<span class="plan-effort-note" title="${tr("此模型不支持调节")}">${label}</span>`;
+            : `<span class="plan-effort-note" title="${tr("此模型不支持调节")}">${label}${origin}</span>`;
           const speed = s.fast === undefined ? tr("沿用总控设置") : s.fast ? tr("快速模式") : tr("标准速度");
           const speedButton = fastAvailable(s.who, model)
             ? `<button type="button" class="plan-speed${s.fast ? " on" : ""}"
@@ -92,7 +89,7 @@ export function planHtml(p: Plan, leads: string) {
     target().kind === "same"
       ? `<div class="fixedLead">${logo(saved.boss, 16)}<b>${esc(ai(saved.boss).name)}</b><small>${tr("总控")}</small><small>${tr("主对话的总控固定，更换请新建主对话")}</small></div>`
       : `<h4>${tr("总控")}</h4>${leads}`;
-  return `${head}<h4>${tr("分工")}<small>${tr("仅影响当前对话")}</small></h4>
+  return `${head}<h4>${tr("分工")}<small>${adjusted(p) ? tr("仅影响当前对话") : tr("来自分工表")}</small></h4>
     <div class="plan" role="group" aria-label="${tr("当前分工")}">${rows}</div>
     <footer><button type="button" data-act="page" data-id="table">${tr("编辑分工表")}</button><button type="button" data-act="resetPlan"${p.saving || (!adjusted(saved) && !adjusted(p)) ? " disabled" : ""}>${tr("恢复默认")}</button><button type="button" class="btn ink" data-act="applyPlan"${p.saving || same ? " disabled" : ""}>${tr("应用")}</button></footer>`;
 }
@@ -170,7 +167,7 @@ export async function applyPlan(p: Plan, reset: boolean) {
     // 新对话默认是项目的总控，选了别的才记下。
     const change = boss !== (to.of?.boss ?? chief());
     S.draft =
-      reset || (!change && !lanes) ? null : { key: "new", ...(change ? { boss } : {}), ...(lanes ? { lanes } : {}) };
+      reset || (!change && !lanes) ? null : { key: [project().id, S.talk].join("/"), ...(change ? { boss } : {}), ...(lanes ? { lanes } : {}) };
   }
   return true;
 }

@@ -8,6 +8,12 @@ import { threadWords } from "./en-thread";
 import { turnWords } from "./en-turn";
 import { idleWords } from "./en-idle";
 export const desktop: Record<string, string> = {
+  "模式未切换，请重试": "Couldn’t switch modes. Try again.",
+  "设置未保存，请检查磁盘空间后重试": "Settings weren’t saved. Check disk space and try again.",
+  "本段调整": "Customized here",
+  "已切换到单独": "Switched to Solo",
+  "已切换到分工": "Switched to Team",
+  "切到单独后不再派新活，已派的照常交回，切到分工从下一轮开始。": "Solo stops new assignments. Existing jobs still report back. Team starts next turn.",
   "未读到 ZCode 配置，请在 ZCode 中检查登录": "Couldn’t read ZCode settings. Check your sign-in in ZCode.",
   "命令行超时，稍后会自动重试": "CLI timed out. Retrying automatically.",
   "命令行未能启动，请检查安装": "Couldn’t start the CLI. Check its installation.",

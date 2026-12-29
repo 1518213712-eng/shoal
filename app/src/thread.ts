@@ -162,6 +162,8 @@ function note(n: Note, was?: Lead): string {
     case "older": return t("更早的 {n} 条没有读进来", { n: n.n });
     case "swap": return t("{a} {why}，已由 {b} 接替", { a: ai(n.from).name, b: ai(n.to).name, why: whyText(n.why) });
     case "lead": {
+      if ("mode" in n && (n.mode === "solo" || n.mode === "split"))
+        return n.mode === "solo" ? t("已切换到单独") : t("已切换到分工");
       const m = nameOfModel(n.to, n.model), can = (effortsOf(n.to, n.model)?.length ?? 0) > 1, to = can ? t("{name} · {model}，推理强度{e}", { name: ai(n.to).name, model: m, e: EFFORT(n.effort) }) : t("{name} · {model}", { name: ai(n.to).name, model: m });
       // 只拨了开关的，说开关就够；连模型都没换还写一遍「调整为」，看不出改了什么
       const same = !!was && was.who === n.to && was.model === n.model && was.effort === n.effort;

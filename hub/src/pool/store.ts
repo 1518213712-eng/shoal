@@ -29,7 +29,7 @@ export interface Native {
   id?: string;
   who: string;
   model: string;
-  told?: { lanes: string; memo: string[]; skills?: string; revision?: string; project?: string };
+  told?: { lanes: string; memo: string[]; skills?: string; revision?: string; project?: string; computerUse?: string };
   solo?: boolean;
 }
 /** 一段对话里不给界面看的部分。 */
@@ -37,6 +37,8 @@ export type Delivery = Pick<Talk, "model" | "perm" | "effort" | "fast" | "ultrac
 export interface Back {
   /** 按发送当时的选项排队。新消息换速度或权限，不能把旧消息一起改掉。 */
   deliveries?: Record<string, Delivery>;
+  /** 上一次开口时的模式，独立于厂商会话，来回切换不写多余的记录。 */
+  lastMode?: Talk["mode"];
   rich?: boolean;
   cursor?: Cursor;
   /** 本地回合会清空文字游标，保留用量基准，防止中断重启后误判为未补算。 */

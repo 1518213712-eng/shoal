@@ -47,6 +47,8 @@ export interface RunOpts {
   strictMcp?: boolean;
   /** 订阅账号让各家命令行读用户自己的 MCP 配置，API 账号隔离。 */
   userMcp?: boolean;
+  /** 有服务但无说明时，启动时禁用这些服务。 */
+  computerUse?: { servers: string[]; instructions?: string };
   skillRoots?: string[];
   launch: Launch; name: string; cwd: string; prompt: string;
   /** 接着哪段说；不给就新开。 */

@@ -17,6 +17,12 @@ struct Place: Codable, Equatable {
     var anchor: String?
     var attempts: SendAttempts?, draftBoss: String?
     var drafts: [String: String] = [:], files: [String: [String]] = [:]
+    /** 停在项目总览。以前存的没有这一项。 */
+    var home: Bool?
+    /** 点了发送、还没在对话里看见的。 */
+    var unsent: [Outgoing]?
+    /** 新对话还没发第一句时挑的：分工还是单独，调过的分工。 */
+    var split: Bool?, lanes: LanePlan?
 }
 struct Recent: Codable {
     var desk: Desktop?
@@ -51,6 +57,7 @@ struct Recent: Codable {
             if let night = p.night { desk?.night = night }
             if let members = p.members { desk?.members = members }
             if let projects = p.projects { desk?.projects = projects }
+            if let lanes = p.lanes { desk?.lanes = lanes }
         case .talk:
             guard let row = p.talk else { return }
             if let i = desk?.talks.firstIndex(where: { $0.id == row.id }) { desk?.talks[i] = row }
@@ -84,10 +91,18 @@ struct Recent: Codable {
     }
 }
 
-// 只保留最近一台。钥匙来自这次配对，忘记电脑、换码后不能沿用。
+// 每台电脑各一份，换来换去都留着自己的草稿。钥匙来自这次配对，忘记电脑、换码后不能沿用。
 struct RecentCache {
-    let file: URL
-    static var local: Self { Self(file: URL.cachesDirectory.appending(path:"recent.bin")) }
+    let folder: URL
+    static var local: Self { Self(folder: URL.cachesDirectory.appending(path:"recent")) }
+    /** 最多留几台，再多就丢掉最久没用的。 */
+    static let most = 8
+    /** 文件名里看不出是哪台电脑。 */
+    private func name(_ origin: String) -> URL { folder.appending(path: String(SHA256.hash(data:Data(origin.utf8)).hex.prefix(32))) }
+    func file(_ origin: String) -> URL { name(origin).appendingPathExtension("bin") }
+    private func picture(_ origin: String) -> URL { name(origin).appendingPathExtension("frame") }
+    /** 以前只留一台时的那份，认得出是这台的就接着用。 */
+    private var old: URL { folder.appendingPathExtension("bin") }
     private func key(_ secret: [UInt8], _ origin: String) -> SymmetricKey {
         HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data:secret), salt: Data("shoal.recent.v1".utf8), info: Data(origin.utf8), outputByteCount:32)
     }
@@ -98,24 +113,40 @@ struct RecentCache {
         let keep = min(200, max(40, copy.items.count - from + 4))
         if copy.items.count > keep { copy.items = Array(copy.items.suffix(keep)); copy.boundary = nil; copy.more = true }
         let box = try AES.GCM.seal(JSONEncoder().encode(copy), using:key(secret,origin))
-        try box.combined?.write(to:file,options:[.atomic,.completeFileProtection])
+        try write(box, file(origin))
+        trim()
+        if FileManager.default.fileExists(atPath:old.path), read(old,origin,secret) != nil { drop([old, folder.appendingPathExtension("frame")]) }
+    }
+    private func write(_ box: AES.GCM.SealedBox, _ to: URL) throws {
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+        try box.combined?.write(to:to,options:[.atomic,.completeFileProtection])
+    }
+    private func read(_ from: URL, _ origin: String, _ secret: [UInt8]) -> Data? {
+        guard let box = try? AES.GCM.SealedBox(combined:Data(contentsOf:from)) else { return nil }
+        return try? AES.GCM.open(box,using:key(secret,origin))
     }
     func load(origin: String, secret: [UInt8]) -> Recent? {
-        guard let box = try? AES.GCM.SealedBox(combined:Data(contentsOf:file)),
-              let data = try? AES.GCM.open(box,using:key(secret,origin)) else { return nil }
-        return try? JSONDecoder().decode(Recent.self,from:data)
+        (read(file(origin),origin,secret) ?? read(old,origin,secret)).flatMap { try? JSONDecoder().decode(Recent.self,from:$0) }
     }
-    private var picture: URL { file.deletingPathExtension().appendingPathExtension("frame") }
+    private func trim() {
+        let all = (try? FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:[.contentModificationDateKey])) ?? []
+        let kept = all.filter { $0.pathExtension == "bin" }
+        guard kept.count > Self.most else { return }
+        func age(_ url: URL) -> Date { (try? url.resourceValues(forKeys:[.contentModificationDateKey]))?.contentModificationDate ?? .distantPast }
+        let ages = kept.map { (url: $0, at: age($0)) }.sorted { $0.at > $1.at }
+        for one in ages.dropFirst(Self.most) { drop([one.url, one.url.deletingPathExtension().appendingPathExtension("frame")]) }
+    }
+    private func drop(_ urls: [URL]) { for url in urls { try? FileManager.default.removeItem(at:url) } }
     /** 最后一帧画面，和内容用同一把钥匙。 */
     func save(frame: Data, origin: String, secret: [UInt8]) {
         guard let box = try? AES.GCM.seal(frame, using:key(secret,origin)) else { return }
-        try? box.combined?.write(to:picture,options:[.atomic,.completeFileProtection])
+        try? write(box, picture(origin))
     }
-    func frame(origin: String, secret: [UInt8]) -> Data? {
-        guard let box = try? AES.GCM.SealedBox(combined:Data(contentsOf:picture)) else { return nil }
-        return try? AES.GCM.open(box,using:key(secret,origin))
-    }
-    func erase() { for url in [file,picture] { try? FileManager.default.removeItem(at:url) } }
+    func frame(origin: String, secret: [UInt8]) -> Data? { read(picture(origin),origin,secret) }
+    func erase(_ origin: String) { drop([file(origin),picture(origin)]); eraseOld() }
+    func erase() { drop([folder]); eraseOld() }
+    /** 旧的那份看不出是哪台的，一起清掉。 */
+    private func eraseOld() { drop([old, folder.appendingPathExtension("frame")]) }
 }
 
 @MainActor @Observable final class DeskLink {
@@ -139,10 +170,12 @@ struct RecentCache {
     }
     private var generation = 0
     private var pageID = 0
-    @ObservationIgnored private var loadingThread: String?
+    private var loadingThread: String?
     @ObservationIgnored private var pagePushes = [DeskPush]()
     /** 人点了要去、还没取回来的那段。刚接上时别的回执也会要一遍正看着的，不能把这一次挤掉。 */
-    private var wanted: String?
+    private(set) var wanted: String?
+    /** 要去的那段没取到，也没在取了。 */
+    var stalled: Bool { wanted != nil && loadingThread == nil }
     private var openID = 0
     private(set) var recent = Recent()
     private(set) var jobPage: Recent?
@@ -385,6 +418,12 @@ struct RecentCache {
             } catch { lastError = error }
         }
     }
+    /** 电脑说存上了，推送还在后面。先照新的画，不然会闪回去一下。 */
+    func turned(_ id: String, _ mode: Division) {
+        guard let i = recent.desk?.talks.firstIndex(where: { $0.id == id }) else { return }
+        recent.desk?.talks[i].mode = mode
+        dirty()
+    }
     func page(_ thread: String, older: Bool = false, restoring: Bool = false) {
         let before = older ? recent.cursor : nil
         if older && (before == nil || wanted != nil || thread != recent.thread || !recent.more) { return }
@@ -425,8 +464,15 @@ struct RecentCache {
                 lastError = nil; dirty(false)
             } catch {
                 lastError = error
-                // 断线不算，接上了接着去；电脑说没有这一段就算了
-                if case DeskError.disconnected = error {} else { wanted = nil }
+                // 那段真没了才算了。没接上、没等到、一时没读出来都还要去，不能把人悄悄放回上一段，字会发错地方。
+                if older { return }
+                if case DeskError.disconnected = error { return }
+                let gone = recent.desk?.talks.contains { $0.id == thread } == false
+                if case DeskError.remote = error, gone {} else if recent.thread != thread { return }
+                wanted = nil
+                if case DeskError.remote = error, recent.thread == thread, gone {
+                    recent.thread = nil; recent.items = []; recent.boundary = nil; recent.more = false
+                }
             }
         }
     }

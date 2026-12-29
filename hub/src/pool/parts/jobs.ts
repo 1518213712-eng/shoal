@@ -20,11 +20,12 @@ import {
   type Plan,
   type QuotaChoice,
   isDone,
+  slotEffort,
   skillUpdate,
   lively,
   PoolState,
 } from "./state";
-import { getMember, modelCap } from "./models";
+import { getMember, modelCap, workerEffort } from "./models";
 import { holdForDisk, progress } from "./control";
 import { checkpointText, cleanHandoff, park, reconnect } from "./pause";
 import { refresh, settle } from "./settle";
@@ -53,6 +54,12 @@ export function reusable(ctx: PoolState, s: Saved, job: Job, m: Member, model: s
     .sort((a, b) => b.at - a.at)[0];
 }
 
+function setSessionEffort(ses: Ses, effort: Effort) {
+  ses.effort = codexOnly(effort) ? "medium" : effort;
+  if (codexOnly(effort)) ses.codexEffort = effort;
+  else delete ses.codexEffort;
+}
+
 /** 给这件活找一段对话：能续就续，装满了或者凉透了就带着结论新开。 */
 export function openSession(ctx: PoolState, s: Saved, job: Job, m: Member, model: string, effort: Effort, fast: boolean, source?: Job) {
   const k = s.talk,
@@ -65,14 +72,12 @@ export function openSession(ctx: PoolState, s: Saved, job: Job, m: Member, model
     }
   // 旧会话中可能还留着工具结果和技能正文，只有派单范围相同才续用。
   const free = reusable(ctx, s, job, m, model, source);
-  const plain = codexOnly(effort) ? "medium" : effort;
   const ses: Ses = free ?? {
     id: newId("s"),
     who: m.id,
     n: k.ses.filter((x) => x.who === m.id).length + 1,
     model,
-    effort: plain,
-    ...(codexOnly(effort) ? { codexEffort: effort } : {}),
+    effort: "medium",
     fast,
     used: 0,
     cap,
@@ -82,9 +87,7 @@ export function openSession(ctx: PoolState, s: Saved, job: Job, m: Member, model
   if (!free) k.ses.push(ses);
   ses.at = now;
   ses.cap = cap;
-  ses.effort = plain;
-  if (codexOnly(effort)) ses.codexEffort = effort;
-  else delete ses.codexEffort;
+  setSessionEffort(ses, effort);
   ses.fast = fast;
   job.ses = ses.id;
   job.who = m.id;
@@ -281,13 +284,22 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
         .some((x) => x.t === "say" && x.by && x.at >= job.from && x.text === job.task && job.who === ses.who && !fresh)
     )
       ctx.store.item(ses.id, { id: newId("i"), at: Date.now(), t: "say", text: job.task, by: k.boss });
+    // 运行中改档只影响下一次启动，排队或重试期间模型能力也可能变化。
+    const brief = s.back.briefs?.[job.id];
+    // 0.3.4 把继承档也写进了任务摘要，但只有明确指定才写进 worker 或原分工格。
+    const chosen = brief?.effort ?? ses.codexEffort ?? ses.effort;
+    const inherited = brief && codexOnly(chosen) && !job.worker?.effort && !slotEffort(plan.slot);
+    const effort = inherited
+      ? workerEffort(ctx, m, ses.model, undefined, chosen)
+      : workerEffort(ctx, m, ses.model, chosen, k.effort);
+    setSessionEffort(ses, effort);
     scribe = new Scribe(ctx.store, ses.id);
     const ran = await run(ctx, s, {
       m,
       lean: ctx.settings.lean,
       skillFiles: files,
       model: ses.model,
-      effort: ses.codexEffort ?? ses.effort,
+      effort,
       fast: ses.fast,
       perm: look ? "plan" : (plan.perm ?? k.perm),
       system: `${WORKER}${m.agent ? `\n\n${m.agent.job}` : ""}`,

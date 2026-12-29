@@ -9,7 +9,7 @@ from fontTools.varLib.instancer import instantiateVariableFont
 site = Path(__file__).resolve().parents[1]
 src = site.parent / "dist/fonts-src"
 dest = site / "fonts"
-files = [site / "index.html", site / "release.json", *site.glob("src/*.ts"), *site.glob("src/page/*.ts"),
+files = [site / "index.html", site / "release.json", site / "changelog.json", site / "src/page/changelog.mjs", *site.glob("src/*.ts"), *site.glob("src/page/*.ts"),
          *site.glob("src/*.css"), *site.glob("media/film/*.vtt")]
 chars = set(range(32, 127))
 for path in files:

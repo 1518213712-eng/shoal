@@ -38,11 +38,6 @@ final class LensMarker: UIView {
         outline.append(UIBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset),
                                     cornerRadius: max(0, radius - inset)).reversing())
         layer.shadowPath = outline.cgPath
-        light?.basin?.refresh()
-    }
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        light?.basin?.refresh()
     }
 }
 
@@ -73,11 +68,9 @@ struct Lens: UIViewRepresentable {
         marker.setNeedsLayout()
         marker.amount = amount
         marker.pale = pale
-        lamp.basin?.refresh()
     }
     static func dismantleUIView(_ marker: LensMarker, coordinator: ()) {
         marker.light?.panes.remove(marker)
-        marker.light?.basin?.refresh()
     }
 }
 
@@ -97,25 +90,88 @@ struct Sea: UIViewRepresentable {
         v.config?.lamp.motion.stopDeviceMotionUpdates()
     }
 }
+enum SeaMotion {
+    static func fps(active: Bool, still: Bool, idle: Double, transition: Bool, maximum: Int, fish: Bool) -> Int {
+        guard active, !still else { return 0 }
+        if transition || idle < 0.9 { return maximum }
+        guard idle < 5 else { return 0 }
+        return min(maximum, fish ? 15 : 8)
+    }
+}
+
 final class Basin: MTKView {
     var config: Sea?
     private var queue: MTLCommandQueue?, pipeline: MTLRenderPipelineState?
     private var lensPipeline: MTLRenderPipelineState?
     private var water: MTLTexture?
-    private var until = 0.0
-    private var heldTime: Float?
+    private var lastBoxes = [SIMD4<Float>]()
+    /** 上次看的时候，玻璃框都要去哪儿。 */
+    private var goal = [SIMD4<Float>]()
+    private var watch: CFRunLoopObserver?
+    private var chase: CADisplayLink?
+    private var movedAt = 0.0
+    /** 水自己的钟。停着就不走，补画一帧和重新动起来时浪都不会跳。 */
+    private var tide = CACurrentMediaTime().truncatingRemainder(dividingBy: 3600)
+    private var drawnAt = 0.0
     private var gap = SIMD4<Float>.zero
-    func refresh() {
-        guard config?.phase == .active else { return }
-        until = CACurrentMediaTime() + 0.5
+    /** 最后一帧画着的玻璃和它们此刻真正的位置，测试用来对。 */
+    var glass: (drawn: [SIMD4<Float>], real: [SIMD4<Float>]) { (lastBoxes, config.map { lenses($0.lamp) } ?? []) }
+    var chasing: Bool { chase != nil }
+
+    // 水停着时玻璃照样会动：位移和淡入淡出常常只改外层，玻璃框自己不排版，动画又交给了合成层，应用收不到一帧一帧的通知。
+    // 主循环每转完一圈比一次它们要去哪儿，变了才跟着屏幕刷新追。没有事做时主循环不转，不花电。
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if let watch { CFRunLoopRemoveObserver(CFRunLoopGetMain(), watch, .commonModes) }
+        watch = nil
+        rest()
+        guard window != nil else { return }
+        // 排在界面提交（2000000）之后，这一圈的排版已经落定。
+        watch = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 2_000_001) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.glance() }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), watch, .commonModes)
+    }
+    private func glance() {
+        guard isPaused, let s = config, s.phase == .active else { return }
+        let next = lenses(s.lamp, settled: true)
+        guard next != goal else { return }
+        goal = next
+        movedAt = CACurrentMediaTime()
+        guard chase == nil else { return }
+        chase = CADisplayLink(target: self, selector: #selector(follow))
+        chase?.add(to: .main, forMode: .common)
+    }
+    @objc private func follow() {
+        guard isPaused, let s = config, s.phase == .active else { return rest() }
+        if lenses(s.lamp) != lastBoxes {
+            let old = draws
+            draw()
+            // 系统没给画布、没画成的不算，免得一直追下去。
+            if draws != old { movedAt = CACurrentMediaTime() }
+        }
+        if CACurrentMediaTime() - movedAt > 0.5 { rest() }
+    }
+    private func rest() {
+        chase?.invalidate()
+        chase = nil
+    }
+    private func wake() {
+        guard let s = config, s.phase == .active, !s.calm, !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
+        preferredFramesPerSecond = window?.screen.maximumFramesPerSecond ?? 60
         if isPaused { isPaused = false }
     }
-    private func lenses(_ lamp: Light) -> [SIMD4<Float>] {
+    @objc private func powerChanged() {
+        guard config?.phase == .active else { return }
+        draw()
+    }
+    /** settled 是动画走完以后的位置，不带就是此刻屏幕上的。 */
+    private func lenses(_ lamp: Light, settled: Bool = false) -> [SIMD4<Float>] {
         var result = [gap]
-        let root = layer.presentation() ?? layer
+        let root = settled ? layer : layer.presentation() ?? layer
         for marker in lamp.panes.allObjects {
             guard marker.window === window, marker.amount > 0 else { continue }
-            let surface = marker.layer.presentation() ?? marker.layer
+            let surface = settled ? marker.layer : marker.layer.presentation() ?? marker.layer
             let box = surface.convert(surface.bounds, to: root)
             guard box.intersects(bounds), box.width > 1, box.height > 1 else { continue }
             var opacity = Float(marker.amount)
@@ -141,6 +197,8 @@ final class Basin: MTKView {
     override init(frame: CGRect, device: MTLDevice?) {
         super.init(frame: frame, device: device)
         isPaused = true
+        NotificationCenter.default.addObserver(self, selector: #selector(powerChanged),
+                                               name: .NSProcessInfoPowerStateDidChange, object: nil)
         autoResizeDrawable = false
         isUserInteractionEnabled = false
         guard let device else { return }
@@ -178,9 +236,7 @@ final class Basin: MTKView {
         config = s
         if s.lamp.basin !== self {
             s.lamp.basin = self
-            s.lamp.wake = { [weak self] in
-                if self?.isPaused == true { self?.refresh() }
-            }
+            s.lamp.wake = { [weak self] in self?.wake() }
         }
         if !changed && (s.calm || lastTouch == s.lamp.touched) { return }
         lastTouch = s.lamp.touched
@@ -204,9 +260,7 @@ final class Basin: MTKView {
         if s.phase == .active {
             // 滑动时只更新下一帧的参数，避免在显示回调之外又同步提交一遍水面。
             if isPaused { draw() }
-            else if !s.calm && !ProcessInfo.processInfo.isLowPowerModeEnabled {
-                preferredFramesPerSecond = window?.screen.maximumFramesPerSecond ?? 60
-            }
+            else if old?.look != l { wake() }
         } else {
             isPaused = true
             s.lamp.motion.stopDeviceMotionUpdates()
@@ -221,16 +275,21 @@ final class Basin: MTKView {
         let lamp = s.lamp
         let now = CACurrentMediaTime()
         let idle = now - lamp.touched
-        let change = min(1, (now - flood) / 0.7)
         let still = s.calm || ProcessInfo.processInfo.isLowPowerModeEnabled
-        if !still { heldTime = nil }
-        let time = heldTime ?? Float(now.truncatingRemainder(dividingBy: 3600))
-        if still { heldTime = time }
-        let stop = s.phase != .active || ((still || (idle >= 20 && change >= 1)) && now >= until)
-        if stop != isPaused { isPaused = stop }
-        let rate = now < until || idle < 0.9 || change < 1 ? (window?.screen.maximumFramesPerSecond ?? 60) : s.faces.isEmpty ? 8 : 15
-        if rate != preferredFramesPerSecond { preferredFramesPerSecond = rate }
-        if stop || still {
+        let change = still ? 1 : min(1, (now - flood) / 0.7)
+        if !still, !isPaused { tide = (tide + min(0.1, now - drawnAt)).truncatingRemainder(dividingBy: 3600) }
+        drawnAt = now
+        let time = Float(tide)
+        let rate = SeaMotion.fps(active: s.phase == .active, still: still, idle: idle, transition: change < 1,
+                                 maximum: window?.screen.maximumFramesPerSecond ?? 60, fish: !s.faces.isEmpty)
+        let stop = rate == 0
+        if stop != isPaused {
+            isPaused = stop
+            // 可能正停在玻璃动到一半的时候，停下以后重新比一遍。
+            goal = []
+        }
+        if !stop && rate != preferredFramesPerSecond { preferredFramesPerSecond = rate }
+        if stop {
             lamp.motion.stopDeviceMotionUpdates()
         } else if lamp.motion.isDeviceMotionAvailable {
             if !lamp.motion.isDeviceMotionActive {
@@ -255,6 +314,7 @@ final class Basin: MTKView {
         let fraction = Float(change * change * (3 - 2 * change))
         let fade = SIMD4<Float>(fraction, Float(palette.count), s.dimFish ? 0.2 : 1, 0)
         let boxes = lenses(lamp)
+        lastBoxes = boxes
         var values = header + [fade] + palette + (change < 1 ? before : [])
         values[4].w = Float(boxes.count / 2)
         // 光网只算一次每格，玻璃按点采样，保留弯过来的格缝。

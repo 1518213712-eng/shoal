@@ -1,7 +1,7 @@
 // 界面看的样子。后台存的是时间戳和记录，这里换算成画面要的：谁、什么颜色、在时间轴的哪儿、还剩多少。
 import { askJobs } from "../../product/asks";
 import { keysOf, nth } from "../../product/names";
-import { codexOnly, total, type WorkerSlot, type Effort, type Item, type Job, type WorkerLane as RawLane, type Lead, type Member, type Memo as RawMemo, type Project as RawProject, type Talk as RawTalk, type Why, type Win } from "../../product/contract";
+import { savedWorkerEffort, codexOnly, total, type WorkerSlot, type Effort, type Item, type Job, type WorkerLane as RawLane, type Lead, type Member, type Memo as RawMemo, type Project as RawProject, type Talk as RawTalk, type Why, type Win } from "../../product/contract";
 import { lang, t } from "../../product/i18n";
 import type { SharkKind } from "./ascii-sharks/world";
 import { A, call, rev } from "./live";
@@ -82,6 +82,15 @@ export const effortsOf = (who: string, model: string) => {
   const m = member(who), list = m && real(m).models.find((x) => x.id === model)?.efforts;
   return m?.kind === "sub" && m.harness === "codex" ? list : list?.filter(x => !codexOnly(x));
 };
+export const workerBase = (who: string) => {
+  const m = member(who);
+  return m?.agent ? member(m.agent.of) : m;
+};
+export const workerLevels = (who: string, model: string): Effort[] => {
+  const base = workerBase(who);
+  return base ? effortsOf(base.id, model) ?? [] : [];
+};
+export const slotLevel = (s: Slot) => savedWorkerEffort(workerBase(s.who), s.model || modelsOf(s.who)[0] || "", s.effort);
 /** 子 agent 在界面上怎么叫：一律叫它那一家的名字（自建 agent 叫它自己的名字）；同一位同时开着第二个对话，后面带序号。用的哪个模型另外写，不拿模型名当名字。 */
 export const whoName = (key: string) => ai(whoOf(key)).name + nth(key);
 /** 归到哪一家：自建 agent 算它底下那一家的，API 各算各的。 */
@@ -165,11 +174,16 @@ export type Slot = WorkerSlot & { model: string };
 export interface Lane extends Omit<RawLane, "team" | "spare"> { team: Slot[]; spare: Slot[] }
 export const MOST = 3;
 export const TABLE: Lane[] = [];
-const fill = (s: WorkerSlot): Slot => ({ who: s.who, model: s.model || modelsOf(s.who)[0] || "", ...(s.effort ? { effort: s.effort } : {}), ...(typeof s.fast === "boolean" ? { fast: s.fast } : {}) });
+const fill = (s: WorkerSlot): Slot => {
+  const model = s.model || modelsOf(s.who)[0] || "";
+  const effort = savedWorkerEffort(workerBase(s.who), model, s.effort);
+  return { who: s.who, model, ...(effort ? { effort } : {}), ...(typeof s.fast === "boolean" ? { fast: s.fast } : {}) };
+};
 /** 后台来的一份分工，换成画面用的：类名翻成当前语言，每一格补上模型。 */
 const dress = (l: RawLane): Lane => ({ ...l, name: t(l.name), hint: t(l.hint), team: l.team.map(fill), spare: l.spare.map(fill) });
 export const slot = (who: string, model?: string): Slot => fill({ who, ...(model ? { model } : {}) });
 let saving = 0, revision = 0;
+let writing = Promise.resolve();
 /** 名字在屏幕上是翻过的，存回去要还成原文。 */
 const plain = (l: Lane) => { const o = A.lanes.find((x) => x.id === l.id); return o ? { name: o.name, hint: o.hint } : {}; };
 /** 后台推来新的分工表。自己刚改、还没存完的时候不接，免得手里的活跳回去。 */
@@ -191,7 +205,11 @@ export function saveLanes() {
   setTimeout(async () => {
     if (me !== saving) return;
     try {
-      await call("lanes.set", { lanes: rawLanes(TABLE) });
+      // 同一时间只送一份，慢请求不能在新设置之后才落盘。
+      writing = writing.catch(() => {}).then(async () => {
+        if (me === saving) await call("lanes.set", { lanes: rawLanes(TABLE) });
+      });
+      await writing;
     } catch (error) {
       if (me !== saving) return;
       // 保存失败时后台没有新推送，原始快照没换引用也需要还原。

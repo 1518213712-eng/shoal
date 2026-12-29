@@ -1,23 +1,146 @@
 import SwiftUI
 
-struct PageBody<Content: View>: View {
-  let title: String
-  let done: () -> Void
-  @ViewBuilder let content: () -> Content
-  @Environment(\.look) var look
-  @Environment(\.dynamicTypeSize) var size
+/** 一层层叠着的页。从哪层来就退回哪层，底下那层一直留着，滚到哪儿还在哪儿。
+ 从屏幕左缘往右滑退一层，和左上角的返回、右上角的完成是一回事。 */
+struct Layers<ID: Hashable, Page: View>: View {
+  let stack: [ID]
+  let back: () -> Void
+  @ViewBuilder let page: (ID) -> Page
+  /** 手指把最上面那层推开了多少。 */
+  @State private var drag: CGFloat = 0
+  @State private var width: CGFloat = 400
+  @State private var leaving = false
+  /** 盖住的那几层挪出屏幕，里面会动的小记号才会停。 */
+  @State private var parked = false
+  @Environment(\.accessibilityReduceMotion) private var calm
+  private var motion: Animation { calm ? .easeOut(duration: 0.16) : .spring(response: 0.35, dampingFraction: 0.86) }
   var body: some View {
+    ZStack {
+      ForEach(stack, id: \.self) { id in
+        let top = id == stack.last, next = drag > 0 && stack.dropLast().last == id
+        page(id)
+          .animation(nil) { $0.offset(x: top ? 0 : parked && !next ? -4 * width : 0) }
+          .offset(x: top ? drag : 0)
+          // 页是透的，两层的字不能叠在一起：底下那层只露出推开的那一条。
+          .clipShape(Uncovered(width: next ? drag : nil))
+          .opacity(top || next ? 1 : 0)
+          .allowsHitTesting(top && !leaving)
+          .accessibilityHidden(!top)
+          .zIndex(top ? 1 : 0)
+          .transition(calm ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+      }
+    }
+    .environment(\.layered, true)
+    .animation(motion, value: stack)
+    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max(1, $0) }
+    .contentShape(Beyond())
+    .gesture(EdgePan(moved: { if !calm, !leaving { drag = max(0, $0) } }, ended: { settle($0, $1) }))
+    .accessibilityAction(.escape) { back() }
+    .onChange(of: stack) { UIAccessibility.post(notification: .screenChanged, argument: nil) }
+    .task(id: stack) {
+      parked = false
+      try? await Task.sleep(for: .milliseconds(450))
+      if !Task.isCancelled { parked = true }
+    }
+  }
+  private func settle(_ x: CGFloat, _ speed: CGFloat) {
+    guard !leaving else { return }
+    guard Self.leaves(x, speed, width) else { return withAnimation(motion) { drag = 0 } }
+    guard !calm else { return back() }
+    leaving = true
+    let inner = stack.count > 1
+    withAnimation(.easeOut(duration: 0.18), completionCriteria: .logicallyComplete) { drag = width } completion: {
+      // 已经推到头了，换层时不再放一遍动画。
+      var still = Transaction()
+      still.disablesAnimations = inner
+      withTransaction(still) {
+        back()
+        if inner { drag = 0 }
+        leaving = false
+      }
+    }
+  }
+  /** 推过三分之一，或者甩了一下，就算要退。 */
+  static func leaves(_ x: CGFloat, _ speed: CGFloat, _ width: CGFloat) -> Bool { x > 0 && x + speed * 0.2 > width * 0.34 }
+}
+private struct Uncovered: Shape {
+  let width: CGFloat?
+  func path(in rect: CGRect) -> Path {
+    // 没在推就不裁，阴影和贴边的底色照常露出来。
+    guard let width else { return Path(rect.insetBy(dx: -2000, dy: -2000)) }
+    return Path(CGRect(x: rect.minX - 200, y: rect.minY - 200, width: 200 + width, height: rect.height + 400))
+  }
+}
+/** 横屏时页的左边让出了刘海，手指却是从屏幕边上来的。 */
+private struct Beyond: Shape {
+  func path(in rect: CGRect) -> Path { Path(CGRect(x: rect.minX - 120, y: rect.minY, width: rect.width + 120, height: rect.height)) }
+}
+/** 系统自己的左缘手势：不挡底下的点按，上下滚动和代码横滑都让着它。 */
+private struct EdgePan: UIGestureRecognizerRepresentable {
+  let moved: (CGFloat) -> Void
+  let ended: (CGFloat, CGFloat) -> Void
+  func makeCoordinator(converter: CoordinateSpaceConverter) -> Judge { Judge() }
+  func makeUIGestureRecognizer(context: Context) -> UIScreenEdgePanGestureRecognizer {
+    let pan = UIScreenEdgePanGestureRecognizer()
+    pan.edges = .left
+    pan.delegate = context.coordinator
+    return pan
+  }
+  func handleUIGestureRecognizerAction(_ pan: UIScreenEdgePanGestureRecognizer, context: Context) {
+    switch pan.state {
+    case .began, .changed: moved(pan.translation(in: pan.view).x)
+    case .ended: ended(pan.translation(in: pan.view).x, pan.velocity(in: pan.view).x)
+    case .cancelled, .failed: ended(0, 0)
+    default: break
+    }
+  }
+  final class Judge: NSObject, UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ pan: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool { other is UIPanGestureRecognizer }
+  }
+}
+extension EnvironmentValues {
+  /** 外面已经有人管返回手势了。 */
+  @Entry var layered = false
+}
+
+struct PageBody<Side: View, Content: View>: View {
+  let title: String
+  /** 里面那几层左上角是返回，头一层右上角是完成。 */
+  let back: Bool
+  let done: () -> Void
+  let side: () -> Side
+  let content: () -> Content
+  @Environment(\.look) var look
+  @Environment(\.layered) private var layered
+  @Environment(\.dynamicTypeSize) var size
+  init(title: String, back: Bool = false, done: @escaping () -> Void, @ViewBuilder side: @escaping () -> Side, @ViewBuilder content: @escaping () -> Content) {
+    self.title = title
+    self.back = back
+    self.done = done
+    self.side = side
+    self.content = content
+  }
+  var body: some View {
+    if layered { page } else { Layers(stack: [0], back: done) { _ in page } }
+  }
+  private var page: some View {
     VStack(spacing: 12) {
-      HStack(alignment: .center) {
-        if !size.isAccessibilitySize { Headline(text: title) }
-        Spacer()
-        Button(T("完成"), action: done).font(.headline).fixedSize().frame(minHeight: 44)
-          .accessibilityIdentifier(
-            "done")
-      }.padding(.horizontal, 20).padding(.top, 59)
+      HStack(alignment: .center, spacing: back ? 4 : 8) {
+        if back {
+          Button(action: done) { DeskIcon("left").frame(width: 44, height: 44) }
+            .accessibilityLabel(T("返回")).accessibilityIdentifier("back")
+          if !size.isAccessibilitySize { name }
+        } else if !size.isAccessibilitySize { name }
+        Spacer(minLength: 0)
+        side()
+        if !back {
+          Button(T("完成"), action: done).font(.headline).fixedSize().frame(minWidth: 44, minHeight: 44)
+            .accessibilityIdentifier("done")
+        }
+      }.padding(.leading, back ? 8 : 20).padding(.trailing, 20).padding(.top, 59)
       ScrollView {
         VStack(alignment: .leading, spacing: 13) {
-          if size.isAccessibilitySize { Headline(text: title) }
+          if size.isAccessibilitySize { name }
           content()
         }.padding(.horizontal, 20).padding(.bottom, 24).frame(
           maxWidth: .infinity, alignment: .leading)
@@ -25,6 +148,72 @@ struct PageBody<Content: View>: View {
         // 截图时看得到长页的下半截
         .defaultScrollAnchor(MoreDemo.scene == "bottom" ? UnitPoint(x: 0.5, y: 0.72) : nil)
     }.foregroundStyle(look.ink).buttonStyle(DeskPress()).toggleStyle(SwitchStyle())
+  }
+  /** 里层常拿文件名当标题，字小一号，长了从中间省。 */
+  @ViewBuilder private var name: some View {
+    if back {
+      Text(title).font(.title3.weight(.semibold)).lineLimit(size.isAccessibilitySize ? nil : 2).truncationMode(.middle)
+        .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+    } else { Headline(text: title) }
+  }
+}
+extension PageBody where Side == EmptyView {
+  init(title: String, back: Bool = false, done: @escaping () -> Void, @ViewBuilder content: @escaping () -> Content) {
+    self.init(title: title, back: back, done: done, side: { EmptyView() }, content: content)
+  }
+}
+
+/** 取一样东西走到哪儿了。 */
+enum Fetched: Equatable { case going, done, failed(String) }
+/** 取得慢就说一声，没取到就在原地给重试。300 毫秒内回来的不提，免得闪一下。 */
+struct FetchLine: View {
+  let state: Fetched
+  let retry: () -> Void
+  @State private var late = false
+  @Environment(\.look) private var look
+  @Environment(\.dynamicTypeSize) private var size
+  var body: some View {
+    switch state {
+    case .done: EmptyView()
+    case .going:
+      HStack(spacing: 9) {
+        if late {
+          ProgressView().controlSize(.small).tint(look.soft)
+          Text(T("正在读取")).foregroundStyle(look.soft)
+        }
+      }.font(.footnote).frame(minHeight: 44).accessibilityElement(children: .combine).accessibilityIdentifier("loading")
+        .task {
+          try? await Task.sleep(for: .milliseconds(300))
+          if !Task.isCancelled { late = true }
+        }
+        .onDisappear { late = false }
+    case .failed(let why):
+      let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
+      layout {
+        Text(why).font(.footnote).foregroundStyle(look.soft).fixedSize(horizontal: false, vertical: true)
+        ActButton(T("重试"), main: true, run: retry).accessibilityIdentifier("retry")
+      }.onAppear { UIAccessibility.post(notification: .announcement, argument: why) }
+    }
+  }
+}
+/** 一行里的动作。主要的有底、用强调色，次要的只描边，都够 44 点高。 */
+struct ActButton: View {
+  let title: String, main: Bool, run: () -> Void
+  @Environment(\.look) private var look
+  @Environment(\.isEnabled) private var on
+  init(_ title: String, main: Bool = false, run: @escaping () -> Void) {
+    self.title = title
+    self.main = main
+    self.run = run
+  }
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: CGFloat(Mobile.look.radius.button))
+    Button(action: run) {
+      Text(title).font(.callout.weight(.semibold)).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+        .foregroundStyle(main ? look.accent : look.ink).padding(.horizontal, 14).padding(.vertical, 6).frame(minHeight: 44)
+        .background(main ? look.paint("on") : .clear, in: shape)
+        .overlay { if !main { shape.strokeBorder(look.paint("line")) } }
+    }.buttonStyle(DeskPress()).opacity(on ? 1 : 0.4)
   }
 }
 struct Rule: View {

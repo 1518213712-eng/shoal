@@ -105,6 +105,7 @@ function clearTurn(ctx: PoolState, s: Saved) {
   const l = lively(ctx, s);
   l.starting = false;
   delete l.active;
+  delete l.dispatchOff;
   delete l.priorJobs;
   delete s.back.turning;
 }
@@ -125,6 +126,7 @@ async function speak(ctx: PoolState, s: Saved, again: boolean, back: { undo?: ()
   refresh(ctx, s);
   const solo = k.mode === "solo",
     m = getMember(ctx, k.boss);
+  if (solo) l.dispatchOff = true;
   if (!m) {
     cutTurn(ctx, s, "error", t("{name} 已被移除，请更换总控后继续", { name: k.boss }));
     return;
@@ -205,6 +207,11 @@ async function speak(ctx: PoolState, s: Saved, again: boolean, back: { undo?: ()
         ultracode: active.ultracode,
       });
   }
+  if (b.lastMode && b.lastMode !== k.mode) {
+    const note = { k: "lead" as const, from: k.boss, to: k.boss, model: active.model, effort: active.effort, mode: k.mode };
+    addNote(ctx, k.id, note);
+  }
+  delete b.lastMode;
   const lanesForTurn = solo ? [] : lanesOf(ctx, k),
     jobsBefore = k.jobs.length,
     previousSteps = l.ownSteps ?? 0;
@@ -261,14 +268,21 @@ async function speak(ctx: PoolState, s: Saved, again: boolean, back: { undo?: ()
           said[0]?.at,
         );
     } else {
-      if (nat.solo !== solo)
-        parts.push(solo ? "From now on do all the work yourself. Do not dispatch." : `From now on you lead a team. Only you talk to the user.\n\n${TEAM}`);
+      if (!prior || nat.solo !== solo)
+        parts.push(solo ? "From now on do all the work yourself. Do not dispatch. Already assigned jobs will report back. Do not redo them." : `From now on you lead a team. Only you talk to the user.\n\n${TEAM}`);
       if (prior?.project && prior.project !== info) parts.push(info);
-      if (!solo) parts.push(laneUpdate(prior?.lanes, lanes));
+      if (!solo) parts.push(laneUpdate(nat.solo === solo ? prior?.lanes : undefined, lanes));
       parts.push(skillUpdate(prior, skills), memory.text);
     }
     nat.solo = solo;
-    nat.told = { lanes, skills: skills.text, revision: skills.revision, memo: memory.keys, project: info };
+    const told = nat.told = { lanes, skills: skills.text, revision: skills.revision, memo: memory.keys, project: info,
+      computerUse: prior?.computerUse };
+    // 要等拿到本轮启动环境才能决定入口，给它留在用户消息之前。重试复用同一位置。
+    const desktop = parts.push("") - 1;
+    let pending: string | undefined, compacted = false;
+    const delivered = () => {
+      if (pending) told.computerUse = pending;
+    };
     const done = [...got, ...hush].map((id) => k.jobs.find((j) => j.id === id)).filter((j): j is Job => !!j);
     if (done.length)
       parts.push(
@@ -317,7 +331,20 @@ async function speak(ctx: PoolState, s: Saved, again: boolean, back: { undo?: ()
       skillFiles: skills.refs.map((x) => x.file),
       ...active,
       system: `${solo ? SOLO : LEAD}${m.agent ? `\n\n${m.agent.job}` : ""}`,
-      prompt: parts.filter(Boolean).join("\n\n"),
+      prompt: (instructions) => {
+        pending = instructions !== prior?.computerUse ? instructions : undefined;
+        parts[desktop] = pending ?? "";
+        return parts.filter(Boolean).join("\n\n");
+      },
+      accepted: delivered,
+      compact: () => {
+        // 即使这一轮随后中断，回滚时也不能恢复压缩前的记录。
+        compacted = true;
+        delete nat.solo;
+        pending = undefined;
+        told.computerUse = undefined;
+        if (prior) delete prior.computerUse;
+      },
       nat,
       tools,
       scribe,
@@ -345,8 +372,8 @@ async function speak(ctx: PoolState, s: Saved, again: boolean, back: { undo?: ()
     // 没有送达就不能把增量记成已读，下次重试还要带上。
     if (!end.ok && !scribe.any) {
       nat.told = prior;
-      nat.solo = beforeSolo;
-    }
+      if (!compacted) nat.solo = beforeSolo;
+    } else delivered();
     l.run = undefined;
     l.starting = true;
     for (const f of scribe.files) l.files.add(f);

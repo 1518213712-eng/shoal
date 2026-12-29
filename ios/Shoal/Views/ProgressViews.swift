@@ -6,7 +6,7 @@ private struct TalkTop: View {
     @Environment(\.look) private var look
     var body: some View {
         HStack(spacing: 8) {
-            FaceIcon(face: talk.face, size: 20)
+            FaceIcon(face: talk.face, size: 20, busy: talk.state == .work)
             Text(talk.project).font(.footnote.weight(.medium)).foregroundStyle(look.soft)
             Spacer(minLength: 8)
             Text(talk.state == .work ? Progress.duration(talk.since, now: now) : Progress.ago(talk.since, now: now)).font(.footnote).monospacedDigit().foregroundStyle(look.soft)
@@ -20,7 +20,7 @@ private struct Mark: View {
     var body: some View {
         Group {
             switch state {
-            case .work: Circle().strokeBorder(look.accent, lineWidth: 2.5).frame(width: 11, height: 11)
+            case .work: Spin(size: 11).foregroundStyle(look.accent)
             case .ask: Circle().fill(Color.waiting).stroke(.black.opacity(look.night ? 0 : 0.45), lineWidth: 1).frame(width: 10, height: 10)
             case .unknown: EmptyView()
             case .done: DeskIcon("check").font(.caption.weight(.bold)).foregroundStyle(look.soft)
@@ -35,7 +35,7 @@ private struct JobLine: View {
     @Environment(\.look) private var look
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 9) {
-            FaceIcon(face: job.face, size: brief ? 15 : 18).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
+            FaceIcon(face: job.face, size: brief ? 15 : 18, busy: job.state == .work).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
             VStack(alignment: .leading, spacing: 4) {
                 Text(job.title).font(brief ? .footnote : .subheadline).lineLimit(brief ? 1 : nil)
                 if !brief, job.state == .done, let r = job.result, !r.isEmpty { Reply(text: r) }

@@ -5,7 +5,7 @@ import type { RoutingNote } from "../../hub/src/pool/pool";
 import { unread, total, type Effort, type Outside } from "../../product/contract";
 import { EFFORT, project, runs, S, stateOf } from "./state";
 import { t as tr } from "../../product/i18n";
-import { ago, refresh, say, ai, apis, baseOf, cutOf, down, dry, dryWhy, effortsOf, family, here, leadAt, left, leftText, moment, nameOfModel, percent, provOf, resetOf, sessions, uses, whyDown, whyText, type Mark, type Project, type Sub, type Talk } from "./data";
+import { ago, refresh, say, ai, apis, baseOf, cutOf, down, dry, dryWhy, effortsOf, workerLevels, family, here, leadAt, left, leftText, moment, nameOfModel, percent, provOf, resetOf, sessions, uses, whyDown, whyText, type Mark, type Project, type Sub, type Talk } from "./data";
 import { A, call, link } from "./live";
 import { dayName, kilo } from "./charts";
 import { fold } from "./bits";
@@ -52,8 +52,8 @@ export function leaveHome() { if (!built && !current) return; clearTimeout(owed)
 
 // ---------- 总览 ----------
 /** 模型和推理强度：「Opus 5.5 ▮▮▮▯▯ 高」。格子和输入栏里选强度的是同一种；强度调不了的模型只写名字。 */
-function mix(who: string, model: string, effort: Effort): string {
-  const can = effortsOf(who, model) ?? [], at = can.indexOf(effort);
+function mix(who: string, model: string, effort: Effort, child = false): string {
+  const can = child ? workerLevels(who, model) : effortsOf(who, model) ?? [], at = can.indexOf(effort);
   return `<span class="mx"><b>${esc(nameOfModel(who, model))}</b>${can.length > 1 ? `<span class="ef" title="${tr("推理强度{e}", { e: EFFORT(effort) })}">${at < 0 ? "" : `<i class="lv" aria-hidden="true">${can.map((_, i) => `<b class="${i <= at ? "y" : ""}"></b>`).join("")}</i>`}${EFFORT(effort)}</span>` : ""}</span>`;
 }
 /** 这个项目里每一家用了多少。自建 agent 算它底下那一家的。 */
@@ -150,7 +150,7 @@ function task(t: Talk, u: Sub, asks: [Mark, number][], same: boolean): string {
   const st = ask ? `<em class="st ask">${tr("待确认")}</em>` : busy ? `<em class="st run"><i class="spin" style="--who:${colorOf(u.who)}"></i>${esc(runs().find((r) => r.sub === u.id)?.now || tr("正在做"))}</em>`
     : u.cut ? `<em class="st halt">${tr("中断")} · ${esc(whyText(u.cut))}</em>` : `<em class="st back">${tr("已交回")}</em>`;
   const tipText = busy || !u.result ? "" : ` title="${esc(u.result)}"`, q = quiz(asks);
-  return `<li><button type="button" class="task${same ? " same" : ""}" data-sub="${u.id}" data-t="${t.id}"${tipText}><span class="tw">${logo(u.who, 16)}<b>${esc(ai(u.job.who).name)}${n ? ` ${n}` : ""}</b></span>${mix(u.job.who, u.model, u.effort)}<span class="td">${esc(u.title)}</span>${st}</button>${q.length ? `<ul class="asks">${q.join("")}</ul>` : ""}</li>`;
+  return `<li><button type="button" class="task${same ? " same" : ""}" data-sub="${u.id}" data-t="${t.id}"${tipText}><span class="tw">${logo(u.who, 16)}<b>${esc(ai(u.job.who).name)}${n ? ` ${n}` : ""}</b></span>${mix(u.job.who, u.model, u.effort, true)}<span class="td">${esc(u.title)}</span>${st}</button>${q.length ? `<ul class="asks">${q.join("")}</ul>` : ""}</li>`;
 }
 /** 连续派活按第一件派出时的模型和强度合并显示；哪件活问的仍挂在那件活底下。 */
 function route(t: Talk): string {

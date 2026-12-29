@@ -1,7 +1,7 @@
-import type { DeskItem, DeskJob, DeskTalk, DeskPush } from "../../../product/desk";
+import type { DeskCalls, DeskItem, DeskJob, DeskTalk, DeskPush } from "../../../product/desk";
 import { dye } from "../fish";
 import { button, close, el, face, icon, menu, option, panel, row, small, t, toast } from "./base";
-import { call, run, can, present, offline } from "./api";
+import { call, run, can, fetching, present, offline } from "./api";
 import { diff } from "./file";
 import { reply, type Reply } from "./prose";
 import { clock, tick, timeline } from "../look/marks";
@@ -38,16 +38,16 @@ export function moveButton(s: DeskTalk, task: DeskJob) {
   b.disabled = moving.has(task.id);
   return b;
 }
-/** target 是搜到的那一条：往前翻到它，亮一下。 */
-export function job(s: DeskTalk, task: DeskJob, target?: string) {
-  const d = panel(t("过程")), id = task.thread;
+/** target 是搜到的那一条：往前翻到它，亮一下。from 是从哪一页点进来的，返回时回那儿。 */
+export function job(s: DeskTalk, task: DeskJob, target?: string, from?: () => void) {
+  const d = panel(t("过程"), from), id = task.thread;
   d.dataset.job = id ?? "";
   d.dataset.talk = s.id;
   const head = row(), now = small("");
   d.append(head, el("h2", "heading", task.title), now);
   function top() {
     const kind = stand(task), model = modelOf(task.who, task.model);
-    head.replaceChildren(face(task.face), task.name, ...(model ? [small(model)] : []), mark(task));
+    head.replaceChildren(face(task.face, kind === "work"), task.name, ...(model ? [small(model)] : []), mark(task));
     if (kind === "work" || kind === "ask" || kind === "held")
       head.append(button(t("停止「{title}」", { title: task.title }), () => run(() => call("job.stop", { talk: s.id, job: task.id })), "action", t("停止")));
     const move = moveButton(s, task);
@@ -57,7 +57,7 @@ export function job(s: DeskTalk, task: DeskJob, target?: string) {
   }
   top();
   const content = el("div", "flow"), older = button(t("读取更早的内容"), () => load(items[0]?.id)), items: DeskItem[] = [];
-  const back = () => job(s, task), replies = new Map<string, Reply>(), flows = new Map<string, Steps>(), opened = new Set<string>(), look = present(s.project);
+  const back = () => job(s, task, undefined, from), replies = new Map<string, Reply>(), flows = new Map<string, Steps>(), opened = new Set<string>(), look = present(s.project);
   let files: string[] = [], timer = 0, version = 0;
   /** 改过的不用问就能点，名单和对话页是同一份。 */
   const names = () => { if (can("files")) void call("desk.files", { talk: s.id }).then(got => { files = got.files.map(f => f.path); replies.forEach(r => r.files(files)); }).catch(() => undefined); };
@@ -174,8 +174,8 @@ export function job(s: DeskTalk, task: DeskJob, target?: string) {
     load();
   }
   function load(before?: string) {
-    const mine = ++version;
-    run(async () => {
+    const work = async () => {
+      const mine = ++version;
       older.disabled = true;
       try {
         const page = await call("desk.thread", { id: id!, before });
@@ -200,7 +200,10 @@ export function job(s: DeskTalk, task: DeskJob, target?: string) {
       finally {
         older.disabled = false;
       }
-    });
+    };
+    // 头一页还没来：不留一片空白
+    if (!items.length) content.replaceChildren(fetching(work));
+    else run(work);
   }
   if (!id) return;
   names();
@@ -353,32 +356,55 @@ export async function findJob(s: DeskTalk, sub: string, alive: () => boolean) {
 export function talkMenu(s:DeskTalk, archive:()=>void) {
   const d = menu(s.title);
   const back = () => talkMenu(s,archive);
-  d.append(option("全部的活","bars",() => run(async () => {
+  /** 点进一件再退回来，还停在刚才那一行。 */
+  function all(top = 0) {
     const view = panel(t("全部的活"),back);
-    watchPanel(s.id, view, tasks => view.replaceChildren(tasks.length
-      ? jobs({...s, jobs:tasks, more:0, count:countJobs(tasks)},tasks) : small(t("暂无任务"))));
-  })));
-  if (can("files")) d.append(option("改过的文件","file",() => run(async () => {
+    let drawn = false;
+    view.addEventListener("scroll", () => { if (view.isConnected) top = view.scrollTop; }, { passive: true });
+    watchPanel(s.id, view, tasks => {
+      const at = top;
+      view.replaceChildren(tasks.length ? jobs({...s, jobs:tasks, more:0, count:countJobs(tasks)},tasks,undefined,true,undefined,()=>all(top)) : small(t("暂无任务")));
+      drawn = true;
+      view.scrollTop = at;
+    });
+    if (!drawn) view.append(fetching(async () => {
+      if (!await allJobs(s.id, () => view.isConnected) && view.isConnected) throw Error(t("稍后再试"));
+    }));
+  }
+  d.append(option("全部的活","bars",() => all()));
+  function changed(kept?: DeskCalls["desk.files"][1], top = 0) {
     const view = panel(t("改过的文件"),back);
-    const {files,more} = await call("desk.files",{talk:s.id});
-    if (!view.isConnected) return;
-    if (!files.length) view.append(small(t("没有改过的文件")));
-    for (const f of files) {
-      const b = file(s,f.path,true,back);
-      b.lastChild!.before(small([f.gone?t("已删除"):"", f.add!=null?"+"+f.add:"",f.del!=null?"−"+f.del:""].filter(Boolean).join(" ")));
-      view.append(b);
+    function draw({files,more}: DeskCalls["desk.files"][1]) {
+      if (!files.length) view.append(small(t("没有改过的文件")));
+      for (const f of files) {
+        const b = file(s,f.path,true,() => changed({files,more},top));
+        b.addEventListener("click",()=>{ top=view.scrollTop; },true);
+        b.lastChild!.before(small([f.gone?t("已删除"):"", f.add!=null?"+"+f.add:"",f.del!=null?"−"+f.del:""].filter(Boolean).join(" ")));
+        view.append(b);
+      }
+      if (more) view.append(small(t("仅显示最近改过的 500 个文件")));
+      view.scrollTop = top;
     }
-    if (more) view.append(small(t("仅显示最近改过的 500 个文件")));
-  })));
+    if (kept) return draw(kept);
+    view.append(fetching(async () => {
+      const got = await call("desk.files",{talk:s.id});
+      if (view.isConnected) draw(got);
+    }));
+  }
+  if (can("files")) d.append(option("改过的文件","file",() => changed()));
   d.append(option("改名","edit",() => {
     const view = panel(t("改名"),back), input=el("input");
     input.value=s.title;
     input.setAttribute("aria-label",t("对话"));
-    view.append(input,button(t("保存"),()=>run(async()=>{
+    const keep=()=>run(async()=>{
       if (!input.value.trim()) return toast(t("请输入名称"));
       await call("talk.set",{id:s.id,title:input.value.trim()});
       if(view.isConnected) close();
-    }),"primary"));
+    });
+    input.enterKeyHint="done";
+    input.onkeydown=e=>{ if(e.key==="Enter"&&!e.isComposing) keep(); };
+    view.append(input,button(t("保存"),keep,"primary"));
+    input.focus();
     input.select();
   }),option("归档","archive",()=>{close();archive();}));
   if (stoppable(s)) d.append(option("停止","stop",()=>run(async()=>{await call("talk.stop",{talk:s.id});if(d.isConnected) close();})));
@@ -401,7 +427,7 @@ export function mark(task: DeskJob) {
  * 派出去的一批活。ids 是这一批派出去的顺序，拿它排，不拿电脑给的先后排；没给就是「全部的活」那一页，照给的来。
  * open 有值时只先露四件，点了 more 再全露。
  */
-export function jobs(s: DeskTalk, tasks = s.jobs, ids?: string[], open = true, more?: () => void) {
+export function jobs(s: DeskTalk, tasks = s.jobs, ids?: string[], open = true, more?: () => void, from?: () => void) {
   const box = el("div", "jobs"), order = [...new Set(ids ?? tasks.map(j => j.id))];
   const all = order.map(id => tasks.find(j => j.id === id)).filter((j): j is DeskJob => !!j);
   const twins = (j: DeskJob) => j.pair ? all.filter(x => x.pair === j.pair) : [j];
@@ -414,8 +440,8 @@ export function jobs(s: DeskTalk, tasks = s.jobs, ids?: string[], open = true, m
   list.forEach((task, i) => {
     const kind = stand(task), many = twins(task).length > 1, model = modelOf(task.who, task.model), now = jobNow(task);
     if (many && list[i - 1]?.pair !== task.pair) box.append(el("h4", "twins", task.title, small(t("{n} 个并行处理", { n: twins(task).length }))));
-    const b = button([task.name, task.title, jobText(task)].filter(Boolean).join(" "), () => job(s, task), many ? "job twin" : "job",
-      row(face(task.face), el("b", "", task.name), small(model && model !== task.name ? "· " + model : ""), mark(task)));
+    const b = button([task.name, task.title, jobText(task)].filter(Boolean).join(" "), () => job(s, task, undefined, from), many ? "job twin" : "job",
+      row(face(task.face, kind === "work"), el("b", "", task.name), small(model && model !== task.name ? "· " + model : ""), mark(task)));
     if (!many) b.append(el("div", "task", task.title));
     if (now) b.append(small(now));
     if (task.from != null) b.append(el("canvas", "trail"));
@@ -427,7 +453,7 @@ export function jobs(s: DeskTalk, tasks = s.jobs, ids?: string[], open = true, m
   if (all.length > list.length && more) box.append(button(t("还有 {n} 件", { n: all.length - list.length }), more, "fold"));
   const busy = all.filter(j => stand(j) === "work"), team = [...new Map(busy.map(j => [j.name, j])).values()];
   if (team.length) {
-    const line = row(face(s.face), el("i", "dots"), ...team.map(j => face(j.face)), el("span", "grow", t("等 {names} 交回", { names: team.map(j => j.name).join(t("、")) })));
+    const line = row(face(s.face), el("i", "dots"), ...team.map((j, i) => face(j.face, true, 800 - i * 350)), el("span", "grow", t("等 {names} 交回", { names: team.map(j => j.name).join(t("、")) })));
     line.classList.add("waiting");
     const from = s.from ?? Math.min(...busy.map(j => j.from ?? Infinity));
     if (Number.isFinite(from)) line.append(clock(from));

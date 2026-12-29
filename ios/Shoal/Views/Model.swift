@@ -59,6 +59,13 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
     /** 人停在哪儿：哪段对话、哪一页、草稿。跟着电脑走，不跟着页面走，断线、换页都不丢。 */
     private(set) var pocket: Pocket?
     @ObservationIgnored private var pocketFor = ""
+    /** 正在换到哪台、从哪台来的。换成了就清掉，没换成靠它回得去。session 是只连这一次的那台的口令。 */
+    struct Swap { let from, name, to: String, session: Session? }
+    private(set) var swapping: Swap?
+    /** 眼前这台没记住，换走就回不来，先问一句。放着的是要换去的那台。 */
+    var parting: Mac?
+    /** 换走时每台各自停在哪儿。硬盘上也各有一份，这里多记着正要去、还没取回来的那段。 */
+    @ObservationIgnored private var places = [String: (place: Place, thread: String?)]()
     /** 头一次连这台电脑。只有这时才放开屏。 */
     private(set) var newcomer = false
     var progressOpen = false { didSet { if progressOpen != oldValue { covered(progressOpen) } } }
@@ -72,7 +79,7 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
     var dragging = false
     var flash: String?
     var linkError: String?
-    var locked = false
+    var locked = false { didSet { updateLock() } }
     private let available: () -> Bool
     var canVerify: Bool
     var removalFailed = false
@@ -103,6 +110,11 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
     let notice: Notice, unlocking: Unlock
     @ObservationIgnored let clip: ClipSync
     @ObservationIgnored private let alive = KeepAlive()
+    @ObservationIgnored private var backgroundAt: Double?
+    @ObservationIgnored private var review: Ticket?
+    @ObservationIgnored private var reviewID = 0
+    @ObservationIgnored private(set) var backgroundDesk: Desktop?
+    @ObservationIgnored private var pendingApproval = false
     @ObservationIgnored private(set) lazy var feed = makeFeed(clock)
     @ObservationIgnored private let clock: Clock = RealClock()
     @ObservationIgnored private let path = NWPathMonitor()
@@ -110,7 +122,7 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
     @ObservationIgnored private var route = ""
     @ObservationIgnored private var grace = UIBackgroundTaskIdentifier.invalid
 
-    init(demo: Demo? = nil, store: SecretStore? = nil, available: @escaping () -> Bool = { AppModel.canLock }) {
+    init(demo: Demo? = nil, store: SecretStore? = nil, available: @escaping () -> Bool = { AppModel.canLock }, dial: ((String) -> Wire)? = nil) {
         self.available = available
         canVerify = available()
         self.demo = demo
@@ -120,7 +132,7 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
         gate = AskGate(clock: clock)
         field = KeyField(model: keys, clock: clock)
         stage = StageView(engine: engine, picture: picture.view, keys: field, ocean: ocean)
-        client = RemoteClient(vault: vault, clock: clock, dial: { SocketWire(origin: $0) }, makePeer: { servers in
+        client = RemoteClient(vault: vault, clock: clock, dial: dial ?? { SocketWire(origin: $0) }, makePeer: { servers in
             #if DEBUG && targetEnvironment(simulator)
             // 联调时两头在同一台电脑上，不去外面问地址
             if Trace.shared != nil { return DirectPeer([]) }
@@ -165,7 +177,11 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
             track: { [weak self] in self?.picture.track($0) },
             jpeg: { [weak self] in self?.picture.jpeg($0, ack: $1) },
             cursor: { [weak self] in self?.engine.syncCursor($0, $1) },
-            note: { [weak self] in if let self { self.notice.arrived($0, self.snap.origin) } },
+            note: { [weak self] note in
+                guard let self else { return }
+                self.notice.arrived(note, self.snap.origin)
+                self.reviewWork()
+            },
             clip: { [weak self] in self?.clip.pushed($0) },
             ready: { [weak self] in self?.ready() })
         notice.changed = { [weak self] in self?.client.notifying = $0 }
@@ -182,6 +198,7 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
             vault.update(snap.origin) { $0.clip = stamp }
         }
         stage.shown = { [weak self] px, long in self?.picture.shown(px); self?.client.shown(long) }
+        picture.visibilityChanged = { [weak self] in self?.updateLock() }
         picture.relayDisplayed = { [weak self] in self?.client.relayDisplayed() }
         picture.sized = { [weak self] size in
             guard let self, self.snap.screen == .zero else { return }
@@ -194,6 +211,7 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
         engine.endInput = { [weak self] cancel,settle in self?.client.endInput(cancel:cancel,settle:settle) }
         engine.hooks.input = { [weak self] e in
             guard let self else { return }
+            self.field.endSegment()
             // 松手永远放行，不然电脑上那个键一直按着
             if case .up = e { return self.client.input(e) }
             if self.canControl, !self.progressOpen {
@@ -216,7 +234,11 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
             self.hintSeen = true
             if self.demo == nil { self.settings.hinted += 1 }
         }
-        keys.input = { [weak self] e in if let self, self.canControl { self.client.input(e) } }
+        keys.input = { [weak self] e in
+            guard let self else { return }
+            guard self.canControl, self.snap.link != nil else { return self.field.endSegment() }
+            self.client.input(e)
+        }
         keys.changed = { [weak self] in self?.modsTick += 1 }
         field.composing = { [weak self] in self?.composing = $0 }
         field.opened = { [weak self] on in
@@ -251,6 +273,7 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
     var screenOpen = false {
         didSet {
             guard oldValue != screenOpen else { return }
+            updateLock()
             client.eyes(screenOpen)
             if screenOpen { hardwareKeys() }
             else { engine.interrupt(); closeKeys(); _ = field.resignFirstResponder(); if picture.visible { picture.previewLast() } }
@@ -262,10 +285,18 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
         if live { return snap.can.contains(.desk) || snap.held && !newcomer || status == nil }
         return snap.held && [.connecting, .reconnecting, .away, .busy, .moved, .wait].contains(snap.phase)
     }
-    struct Hush: Equatable { let text: String; var button: String?, spin = false }
+    /** back：按钮是回原来那台，地方不够时能缩成「返回」。 */
+    struct Hush: Equatable { let text: String; var button: String?, spin = false, back = false }
     /** 没接上时顶上那一行。多数时候一两秒就接上了，不说。 */
     var hush: Hush? {
         guard up, !live else { return nil }
+        if let swapping {
+            let late = snap.slow || snap.stale || snap.away != nil || snap.phase == .busy || snap.phase == .away
+            let text = snap.stale ? T("电脑可能不认这次连接了") : phrase(late ? "还没连上 {name}" : "正在换到 {name}", ["name": snap.mac])
+            if returnable { return Hush(text: text, button: phrase("回到 {name}", ["name": swapping.name]), spin: !late, back: true) }
+            guard late else { return Hush(text: text, spin: true) }
+            return Hush(text: phrase("还没连上 {name}，回 {back} 要重新配对", ["name": snap.mac, "back": swapping.name]), button: T("重新配对"))
+        }
         if snap.phase == .moved { return Hush(text: T("已在另一台设备上打开"), button: T("重新连接")) }
         let far = macs.first { $0.origin == snap.origin }.map { $0.lan != nil || $0.nets?.isEmpty == false } == true
         if let away = snap.away {
@@ -279,6 +310,7 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
     }
     func hushed() {
         guard active, !locked, let hush else { return }
+        if swapping != nil { return swapBack() }
         if hush.button == T("叫醒") { if let mac = macs.first(where: { $0.origin == snap.origin }) { client.wake.start(mac, self) } }
         else if snap.phase == .moved { client.reconnectNow() }
         else if snap.stale { client.pair(snap.origin) }
@@ -286,9 +318,20 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
     var canControl: Bool { screenOpen && live && !snap.frozen && picture.visible && !picture.held && snap.screenAllowed && snap.inputAllowed && !locked && active }
     var mode: ControlMode { side ? settings.wideMode : settings.tallMode }
 
+    private func updateLock() {
+        guard demo == nil else { return }
+        let frozen = snap.frozen || picture.held || !picture.visible || !snap.screenAllowed || snap.macScreen.lost || snap.macScreen.dark
+        let keep = PowerPolicy.preventLock(active: active && !locked, screen: screenOpen, live: live, frozen: frozen)
+        if UIApplication.shared.isIdleTimerDisabled != keep { UIApplication.shared.isIdleTimerDisabled = keep }
+    }
+
     func changed(_ s: Snapshot) {
         let was = snap
-        if s.origin != was.origin { unlocking.close(); clip.reset() }
+        if s.origin != was.origin || s.phase != was.phase || s.display != was.display || s.link != was.link || s.inputAllowed != was.inputAllowed {
+            field.endSegment()
+        }
+        if s.origin != was.origin { unlocking.close(); clip.reset(); parting = nil }
+        if let swapping, s.phase == .live || s.origin != swapping.to { self.swapping = nil }
         if s.phase == .idle { newcomer = false } else if !s.held { newcomer = true }
         dock(s)
         snap = s
@@ -311,13 +354,13 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
         if let w = s.water, w != settings.water, demo == nil { settings.water = w }
         if s.phase != was.phase {
             macs = demo?.macs ?? vault.macs
-            UIApplication.shared.isIdleTimerDisabled = s.phase == .live
             if s.phase == .wait { DirectPeer.warm() }
             if s.phase == .live { client.shelf.begin(seen: vault.mac(s.origin)?.shelf, me: vault.mac(s.origin)?.device.id); feel.ready(); if s.unsaved { say(L("live.unsaved"), for: 5) } }
             if s.phase != .live, !s.held { progressOpen = false }
             if s.phase == .pair { UIAccessibility.post(notification: .screenChanged, argument: nil) }
         }
         if s.asks != was.asks || s.phase != was.phase { cards() }
+        updateLock()
         feed.touched()
     }
     /** 换了一台电脑才换一份；同一台断了再接，还是原来那份。 */
@@ -326,6 +369,8 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
         if !keep {
             guard s.phase == .idle || s.phase == .pair || s.origin != pocketFor, pocket != nil else { return }
             pocket = nil; pocketFor = ""
+            // 中转站这些页跟着那台电脑走。留着的话，重新配对完会自己冒出来，盖住对话
+            if let open = panel, ![.settings, .scan, .paste].contains(open) { panel = nil }
             return
         }
         guard pocket == nil || s.origin != pocketFor else { return }
@@ -333,7 +378,10 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
         let next = Pocket(self)
         pocketFor = s.origin
         if demo == nil {
-            if let place = client.desk.recent.place {
+            let left = places.removeValue(forKey: s.origin)
+            if let place = left?.place ?? client.desk.recent.place {
+                // 存着的内容可能已经是别的电脑的了，先记下要回哪一段，接上就取
+                if let thread = left?.thread, thread != client.desk.recent.thread { client.desk.page(thread) }
                 next.restore(place)
                 if panel == nil, let saved = place.panel.flatMap(Panel.init(rawValue:)) { panel = saved }
             }
@@ -347,6 +395,70 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
         client.desk.keep(pocket.place)
         if let frame = picture.frame { client.desk.keep(frame: frame) }
         client.desk.flush()
+    }
+
+    // MARK: 换一台电脑
+
+    /** 直接换到另一台记住的电脑。这边的草稿和看到哪儿先收好，那边从自己的那份开始。 */
+    func swap(_ mac: Mac, sure: Bool = false) {
+        guard active, !locked, mac.origin != snap.origin else { return }
+        // 还没换成时回得去，不用再问
+        if demo == nil, !sure, swapping == nil, vault.mac(snap.origin)?.device.secret == nil { return parting = mac }
+        // 钥匙以存着的那份为准，没有就别先把这台断了
+        guard let now = demo == nil ? vault.mac(mac.origin) : mac, demo != nil || now.device.secret != nil else { return }
+        // 还没换成又挑了第三台：能回的仍是最早连着的那台
+        let from = swapping?.from ?? snap.origin, name = swapping?.name ?? snap.mac
+        let old = swapping?.session, once = demo == nil && !snap.usingDevice
+        guard from != now.origin else { return swapBack() }
+        cross {
+            // 口令在断开时才记下时间，这时取的才是新的
+            swapping = Swap(from: from, name: name, to: now.origin, session: old ?? (once ? vault.session : nil))
+            if let demo { demoSwap(demo, now) } else { client.connect(now) }
+        }
+    }
+    /** 原来那台还接得回去：记着它的钥匙，或者只连这一次的口令还在时限里。 */
+    var returnable: Bool {
+        guard let swapping else { return false }
+        return demo != nil || macs.contains { $0.origin == swapping.from && $0.device.secret != nil } || swapping.session?.usable() == true
+    }
+    /** 没换过去，回原来那台。接不回去的就在它那儿要一个配对码。 */
+    func swapBack() {
+        guard active, !locked, let back = swapping else { return }
+        guard returnable else { return cross { client.pair(back.from) } }
+        cross {
+            if demo != nil {
+                if let mac = macs.first(where: { $0.origin == back.from }) { demoSwap(nil, mac) }
+            } else if let mac = vault.mac(back.from) { client.connect(mac) }
+            else if let session = back.session { vault.session = session; _ = client.resume() }
+        }
+    }
+    private func cross(_ go: () -> Void) {
+        panel = nil
+        progressOpen = false
+        talkPath = []
+        closeKeys()
+        pocket?.page = 0
+        stow()
+        if demo == nil, let pocket, !pocketFor.isEmpty { places[pocketFor] = (pocket.place, client.desk.wanted ?? client.desk.recent.thread) }
+        // 先把这台好好收掉：没回来的回执都作废，迟到了也落不到下一台头上
+        if demo == nil { client.disconnect(hold: true) }
+        go()
+        pocket?.page = 0
+        panel = nil
+        UIAccessibility.post(notification: .screenChanged, argument: hush?.text)
+    }
+    /** 演示里没有真的电脑：睡着的那台连不上，别的一秒后连上。 */
+    private func demoSwap(_ demo: Demo?, _ mac: Mac) {
+        var s = snap
+        s.origin = mac.origin; s.mac = mac.name; s.water = mac.water; s.asks = []
+        s.phase = demo == nil ? .live : .reconnecting
+        s.link = demo == nil ? .direct : nil; s.slow = false
+        changed(s)
+        guard demo != nil else { return }
+        clock.after(1200) { [weak self] in
+            guard let self, self.snap.origin == mac.origin, self.swapping != nil else { return }
+            if mac.asleep == true { self.snap.slow = true } else { s.phase = .live; s.link = .direct; self.changed(s) }
+        }.keep()
     }
     private func cards() {
         let u = gate.update(snap.asks, live: live && active && !locked)
@@ -414,9 +526,16 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
         if let mac = vault.mac(origin) { client.connect(mac) } else { client.pair(origin) }
         return true
     }
-    func open(_ mac: Mac) { guard active, !locked else { return }; if let demo { demo.connect(self) } else { client.connect(mac) } }
+    func open(_ mac: Mac) {
+        guard active, !locked else { return }
+        if let demo { return demo.connect(self) }
+        // 点了另一台的提醒进来，和自己换过去是一回事
+        if pocket != nil, mac.origin != snap.origin { swap(mac) } else { client.connect(mac) }
+    }
     func forget(_ mac: Mac) {
         if demo != nil { macs.removeAll { $0.origin == mac.origin }; return }
+        places[mac.origin] = nil
+        if parting?.origin == mac.origin { parting = nil }
         if !client.forget(mac.origin) { removalFailed = true }
         macs = vault.macs
     }
@@ -481,6 +600,7 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
         if !field.becomeFirstResponder() { setTyping(false) }
     }
     func closeKeys() {
+        field.endSegment()
         setTyping(false)
         // 接着外接键盘时输入框不放手：收起的只是快捷键条，打字照样到电脑上
         if GCKeyboard.coalesced == nil || softAnyway || !live { _ = field.resignFirstResponder() }
@@ -530,6 +650,7 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
     func scene(_ phase: ScenePhase) {
         guard demo == nil else { return }
         active = phase == .active
+        updateLock()
         if !active {
             // 没开面容锁的，切换器里那张图由外面糊一层，页面自己不动，回来才接得上
             curtain = secret
@@ -537,10 +658,12 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
             gate.cancel()
             stow()
             // 退到后台以后再起声音，系统不一定让
-            if vigilant { alive.start() }
+            if vigilant, backgroundAt == nil { alive.start() }
         }
         switch phase {
         case .active:
+            backgroundAt = nil; backgroundDesk = nil
+            review?.cancel(); review = nil; reviewID += 1
             alive.stop()
             feed.back()
             canVerify = available()
@@ -565,7 +688,42 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
         ocean.asleep = true
         // 系统给多久就用多久：一会儿就回来的话，连接还是原来那条
         if grace == .invalid { grace = UIApplication.shared.beginBackgroundTask { [weak self] in self?.endGrace() } }
+        guard backgroundAt == nil else { return }
+        backgroundAt = clock.now
+        pendingApproval = !snap.asks.isEmpty
+        if !vigilant { alive.stop() }
         client.background(tell: vigilant && alive.playing)
+        if alive.on && PowerPolicy.limitBackground { scheduleReview() }
+    }
+    private func scheduleReview() {
+        review?.cancel()
+        review = clock.after(PowerPolicy.grace) { [weak self] in self?.reviewWork() }
+    }
+    // 后台没有对话增量。收到提醒或五分钟到期时只问摘要，不打开正文。
+    private func reviewWork() {
+        guard let start = backgroundAt, alive.on else { return }
+        reviewID += 1
+        client.desk.request(Methods.open, .init(lang: DeskLanguage(rawValue: client.language) ?? .en)) { [weak self, id = reviewID] result in
+            guard let self, id == self.reviewID, self.backgroundAt != nil else { return }
+            if let desk = try? result.get() {
+                self.backgroundDesk = desk
+                self.pendingApproval = false
+                self.feed.touched()
+            }
+            let elapsed = self.clock.now - start
+            guard PowerPolicy.limitBackground, elapsed >= PowerPolicy.grace else { return }
+            let desk = self.backgroundDesk ?? self.client.desk.recent.desk
+            let work = desk?.working ?? self.snap.talks.contains { $0.state == .work }
+            let ask = desk?.asking ?? self.snap.talks.contains { $0.state == .ask }
+            if self.vigilant && PowerPolicy.listening(elapsed: elapsed, working: work, waiting: ask || self.pendingApproval) {
+                self.scheduleReview()
+            } else {
+                self.review?.cancel(); self.review = nil
+                self.client.stopListening()
+                self.alive.stop()
+                self.endGrace()
+            }
+        }
     }
     /** 开着提醒，而且连的是记住的电脑，才值得在后台撑着。 */
     private var vigilant: Bool { demo == nil && notice.working && snap.usingDevice && snap.held }
@@ -625,6 +783,7 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
         invalidateVerification()
         client.disconnect()
         macs = []
+        places = [:]
         panel = nil
         guard vault.erase() else { removalFailed = true; return }
         settings.lock = false

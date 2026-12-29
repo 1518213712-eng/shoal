@@ -49,6 +49,20 @@ struct Snapshot {
     var quality = Quality.auto
 }
 
+// 采集窗主动发起协商。保留短断的头几次快试，长期走中转才跳过多余的整轮协商。
+struct DirectRetry {
+    private var tries = 0
+    private var next = 0.0
+    mutating func accept(at now: Double) -> Bool {
+        guard now >= next else { return false }
+        tries += 1
+        if tries >= 4 {
+            next = now + (tries == 4 ? 60_000 : tries == 5 ? 180_000 : 600_000)
+        }
+        return true
+    }
+}
+
 @MainActor final class RemoteClient {
     var language = "en" { didSet { if language != oldValue { desk.open(language) } } }
     let desk: DeskLink, pointer: PointerSession
@@ -79,7 +93,8 @@ struct Snapshot {
     /** ICE 说断了，其实已经两三秒没收到东西。再等这么一下，没好就先让中转顶着，直连那条留着等它自己好。 */
     static let shakyWait = 300.0
     static let firstRetry = 450.0, maxRetry = 10_000.0
-    static let pingEvery = 3000.0
+    static func pingEvery(watching: Bool) -> Double { watching ? 3000 : 15_000 }
+    private var directRetry = DirectRetry()
     /**
      多久没动静算断、中转多久没图算画面停了。原画一张有几 MB，整张到齐之前这边一个字节都看不见，
      心跳的回音也排在它后面，所以会传原画的电脑多等一会儿。电脑按实测的网速挑大小，一张最多走 0.9 秒、4 MB，
@@ -160,8 +175,6 @@ struct Snapshot {
         case .clip: if let clip = p.clip { hooks.clip(clip) }
         case .note:
             if let id = p.id, let title = p.title { hooks.note(DeskCall(id: id, kind: p.kind ?? "", title: title, body: p.body ?? "", talk: p.talk)) }
-            // 在后台重新接上的没打开桌面：有事了才问一次，小组件上的数跟着对上
-            if sleeping, !desk.opened { desk.open(language) }
         }
     }
 
@@ -200,7 +213,7 @@ struct Snapshot {
     /** 上次连着时应用被系统收走，或者被人划掉了：接着上次那台。 */
     func resume(now: Date = Date()) -> Bool {
         if let s = vault.session, s.token != nil, let psk = s.psk {
-            if now.timeIntervalSince(s.at) < Session.lasts {
+            if s.usable(now) {
                 begin(Target(origin: s.origin, psk: psk, device: nil, token: s.token), held: true, mac: s.mac, can: s.can)
                 return true
             }
@@ -339,14 +352,18 @@ struct Snapshot {
         return vault.forget(origin)
     }
 
-    /** 只是这次不看了。记住的钥匙留着。 */
-    func disconnect() {
+    /**
+     只是这次不看了。记住的钥匙留着。
+     hold 是去连另一台、没连上还要回来：只连这一次的电脑一听到再见就不认了，所以只当掉线，口令也留到新的那台连上（见 accepted）。
+     */
+    func disconnect(hold: Bool = false) {
         shelf.reset(); desk.owner = UUID()
         stopped = true
         pairing = nil; replacing = nil; fresh = false; refused = nil
-        send(.bye)
+        if hold, target?.device == nil, var s = vault.session, s.token != nil { s.at = Date(); vault.session = s }
+        else { send(.bye) }
         clearTimers(); closePeer(); closeWire(); settled()
-        vault.session = nil
+        if !hold { vault.session = nil }
         vault.last = nil
         desk.clear()
         target = nil; watching = nil; sentAnswers = []; ice = []
@@ -366,6 +383,7 @@ struct Snapshot {
     func endInput(cancel: Bool, settle: Bool) {
         if let m = pointer.end(cancel:cancel,settle:settle), !sleeping { point(m) }
     }
+    private var supportsPulse = false
     private var pulse: Ticket?, echo = 0.0, lastTick = 0.0
     private var inputEpoch = 0, relayed = 0, sentDirect = 0
     private var resend: Ticket?
@@ -376,19 +394,26 @@ struct Snapshot {
             pendingInputs.removeAll { $0.0 == id }
         } else if value.hasPrefix("shoal:ping:"), let sent = Double(value.dropFirst(11)), sent <= clock.now {
             echo = max(echo, sent)
-        } else if value == "shoal:pulse", pulse == nil {
-            echo = clock.now; lastTick = echo
-            probePeer()
+        } else if value == "shoal:pulse", !supportsPulse {
+            supportsPulse = true
+            startPulse()
         }
+    }
+    private func startPulse() {
+        guard supportsPulse, pulse == nil, watched, !sleeping, snap.link == .direct, !relayAsked else { return }
+        echo = clock.now; lastTick = echo
+        probePeer()
     }
     private func probePeer() {
         pulse = clock.after(150) { [weak self] in
             guard let self, let peer = self.peer else { return }
+            self.pulse = nil
+            guard !self.sleeping, self.watched, self.snap.link == .direct, !self.relayAsked else { return }
             self.probePeer()
             let now = self.clock.now
             defer { self.lastTick = now }
             // 从后台或主线程卡顿中回来，先给排队的回音一点时间。
-            guard !self.sleeping, self.watched, self.snap.link == .direct, !self.relayAsked, now - self.lastTick <= 450 else {
+            guard now - self.lastTick <= 450 else {
                 self.echo = now
                 return
             }
@@ -427,7 +452,7 @@ struct Snapshot {
     }
     private func reliable(_ text: String) {
         let direct = snap.link == .direct && !shaky && !relayAsked
-        guard inputEpoch > 0 || pulse != nil else {
+        guard inputEpoch > 0 || supportsPulse else {
             if direct, let peer, peer.channelOpen, peer.send(text) { return }
             _ = write(Array("{\"t\":\"input\",\"e\":\(text)}".utf8))
             return
@@ -477,7 +502,7 @@ struct Snapshot {
             if case .up = e { reliable(String(decoding: encode(e.json), as: UTF8.self)) }
             return
         }
-        if inputEpoch > 0 || pulse != nil { return reliable(String(decoding: encode(e.json), as: UTF8.self)) }
+        if inputEpoch > 0 || supportsPulse { return reliable(String(decoding: encode(e.json), as: UTF8.self)) }
         if snap.link == .direct, !shaky {
             guard let peer, peer.channelOpen, peer.send(String(decoding: encode(e.json), as: UTF8.self)) else {
                 directLost()
@@ -553,8 +578,14 @@ struct Snapshot {
     private var tuned = false
     private var watched: Bool { looking || !snap.can.contains(.desk) }
     func eyes(_ on: Bool) {
+        let changed = on != looking
         looking = on
         guard snap.can.contains(.desk), snap.phase == .live, !sleeping else { return }
+        if changed {
+            directRetry = DirectRetry()
+            if on { startPing() }
+            else { closePeer(); schedulePing() }
+        }
         if on { lastPicture = clock.now; armRelay() }
         else { relayTimer?.cancel(); endInputs() }
         if on { tune() }
@@ -590,7 +621,7 @@ struct Snapshot {
         // 人多半是去电脑前输码了：这条连接留着
         if pairing != nil && !fresh { return }
         clearTimers()
-        if var s = vault.session, !stopped { s.at = Date(); vault.session = s }
+        if target?.device == nil, var s = vault.session, !stopped { s.at = Date(); vault.session = s }
         if connected, snap.phase == .live {
             set { $0.asks = [] }
             endInputs()
@@ -602,6 +633,14 @@ struct Snapshot {
             closeWire()
             if vigilant { scheduleRetry() }
         }
+    }
+    func stopListening() {
+        guard sleeping, tell else { return }
+        tell = false
+        clearTimers()
+        send(.rest(tell: false))
+        // 老电脑会保留第一次 rest 的 tell；发完再关，避免提醒被发给睡着的手机。
+        closeWire()
     }
     /** 在后台也自己接回去。 */
     private var vigilant: Bool { sleeping && tell && target?.device != nil && !stopped }
@@ -660,6 +699,7 @@ struct Snapshot {
     }
     /** 换了网络（Wi‑Fi 切蜂窝、出了电梯）。旧连接看着还开着，其实多半不通了，马上问一声。 */
     func networkChanged() {
+        directRetry = DirectRetry()
         if vigilant {
             if connected { return checkWatch() }
             if wire == nil { rung = 0; scheduleRetry() }
@@ -858,12 +898,14 @@ struct Snapshot {
         stopped = true
         clearTimers(); closePeer(); closeWire(); settled()
         hooks.track(nil)
+        // 拿着以前给的口令回来却不认了，不是扫了一张旧码
+        let lapsed = phase == .used && target?.token != nil
         // 只是换到别处看了：钥匙和内容都留着，人回到这一台就接回来
         if phase == .moved, snap.held { return set { $0.phase = phase; $0.link = nil; $0.rtt = nil; $0.asks = [] } }
         if target?.device == nil && target != nil { vault.session = nil }
         vault.last = nil
         watching = nil
-        set { $0.phase = phase; $0.held = false; $0.link = nil; $0.rtt = nil; $0.asks = []; $0.talks = []; $0.detail = nil }
+        set { $0.phase = phase; $0.forgotten = lapsed; $0.held = false; $0.link = nil; $0.rtt = nil; $0.asks = []; $0.talks = []; $0.detail = nil }
     }
 
     // MARK: 电脑说的话
@@ -915,7 +957,13 @@ struct Snapshot {
             }
             finish(Phase(rawValue: why.rawValue) ?? .closed)
         // 换屏时旧图还垫着，新屏仍要协商直连。等到真正显示才解除冻结。
-        case let .offer(sdp): if !sleeping, !snap.frozen || changingDisplay { offered(sdp) }
+        case let .offer(sdp):
+            guard !sleeping, watched, !snap.frozen || changingDisplay else { return }
+            if snap.link == .relay && !directRetry.accept(at: clock.now) {
+                closePeer()
+                return
+            }
+            offered(sdp)
         case let .ice(c): peer?.add(c)
         case let .applied(epoch, id):
             if epoch == inputEpoch, id <= nextInput { pendingInputs.removeAll { $0.0 <= id } }
@@ -930,6 +978,7 @@ struct Snapshot {
                 // 说过「看见画面了」才算数。中转的头一张还没到、直连先好了，也照样切回来
                 guard signalled else { return }
                 parcel = nil
+                directRetry = DirectRetry()
                 shaky = false; echo = clock.now
                 relayTimer?.cancel(); relayAsked = false; jpegSeq = 0
                 changingDisplay = false
@@ -948,6 +997,7 @@ struct Snapshot {
                 pictured = false; lastPicture = clock.now
             }
             set { $0.display = display; $0.screen = CGSize(width: w, height: h); $0.link = link }
+            if link == .direct { startPulse() }
             trace(link == .direct ? "direct" : "relay")
         case let .route(route): set { $0.route = route }
         case let .perms(screen, input): set { $0.screenAllowed = screen; $0.inputAllowed = input }
@@ -960,11 +1010,13 @@ struct Snapshot {
         case let .cursor(x, y): hooks.cursor(x, y)
         case let .pong(at):
             guard let sent = Int(exactly: at), sent >= 0, sent <= wall else { return }
-            set { $0.rtt = self.wall - sent }
+            let rtt = wall - sent
+            if rtt != snap.rtt { set { $0.rtt = rtt } }
         }
     }
 
     private func accepted(_ ok: MacMsg.Ok) {
+        directRetry = DirectRetry()
         if let id = ok.near, target?.device != nil, let saved = vault.mac(snap.origin)?.near, saved != id {
             handshaked = false
             closeWire()
@@ -990,6 +1042,8 @@ struct Snapshot {
             vault.session = nil
             desk.rekey(origin, key)
         } else if target?.device != nil {
+            // 换到这台连稳了，原来只连一次的那台不回了
+            vault.session = nil
             vault.update(origin) { $0.seen = Date(); $0.name = ok.mac; if let water { $0.water = water } }
         }
         let capabilities = Set((ok.can ?? []).compactMap(Capability.init(rawValue:)))
@@ -1087,6 +1141,7 @@ struct Snapshot {
     // MARK: 直连
 
     private func resetCapture(keepInputs: Bool = false, changing: Bool = false) {
+        directRetry = DirectRetry()
         if changing { changingDisplay = true }
         if !keepInputs { endInputs() }
         pointer.begin()
@@ -1183,7 +1238,7 @@ struct Snapshot {
         pingTimer?.cancel()
         guard connected, !sleeping else { return }
         let large = crisp && watched && preferredQuality != .smooth && (snap.link == .relay || relayAsked)
-        if clock.now - lastMessage > (large ? Self.largeQuietFor : Self.quietFor) { return lost(retryAt: 0) }
+        if watched, clock.now - lastMessage > (large ? Self.largeQuietFor : Self.quietFor) { return lost(retryAt: 0) }
         if watched, !(steady && pictured), snap.screenAllowed, !snap.macScreen.dark, !snap.macScreen.lost, snap.link == .relay || relayAsked, clock.now - lastPicture > (large ? Self.largeStallFor : Self.stallFor) {
             // 连接在、图没有，只重开采集。老电脑静止时也定期补一帧
             lastPicture = clock.now
@@ -1192,8 +1247,14 @@ struct Snapshot {
             armRelay()
             refit(anew: true)
         }
+        // 非画面页的间隔大于旧的静默上限，从发出探测才开始等回音。
+        if !watched, let wire { arm(wire, Self.quietFor) }
         send(.ping(wall))
-        pingTimer = clock.after(Self.pingEvery) { [weak self] in self?.ping() }
+        schedulePing()
+    }
+    private func schedulePing() {
+        pingTimer?.cancel()
+        pingTimer = clock.after(Self.pingEvery(watching: watched)) { [weak self] in self?.ping() }
     }
     private func arm(_ wire: Wire, _ ms: Double) {
         deadline?.cancel()
@@ -1240,7 +1301,7 @@ struct Snapshot {
         return true
     }
     private func closePeer() {
-        pulse?.cancel(); pulse = nil
+        pulse?.cancel(); pulse = nil; supportsPulse = false
         if inputEpoch == 0 { pendingInputs.removeAll() }
         sentDirect = 0
         frameReady = false; signalled = false; shaky = false

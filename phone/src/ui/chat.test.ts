@@ -181,7 +181,7 @@ async function reconnect(initial: DeskItem[], more = false) {
   const talk = { id: "a", title: "", state: "done", jobs: [] } as unknown as Parameters<typeof chat>[0];
   const c = { items: structuredClone(initial), more, expanded: new Set<string>(), draft: {} } as Parameters<typeof chat>[1];
   const noop = () => {};
-  const active = chat({ ...talk }, c, noop, noop, undefined, noop, noop);
+  const active = chat({ ...talk }, c, { go: noop, select: noop, home: noop, actions: noop, deliver: noop, fresh: noop, move: noop, sentAt: () => 0 }, undefined);
   live = true;
   scroll.scrollTop = 50;
   scroll.onscroll();

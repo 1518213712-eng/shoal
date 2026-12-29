@@ -14,7 +14,7 @@ const shots = opt("--shots"), dist = path.resolve(opt("--dist") || path.join(imp
 const SIZES = { w1920: [1920, 1080], w1440: [1440, 900], w1180: [1180, 820], w390: [390, 844], w360: [360, 740] };
 // iPhone App 那章停几回看图来了几张
 const BEATS = await readFile(path.join(dist, "index.html"), "utf8").then((s) => { const n = (s.match(/data-beat=/g) ?? []).length; return Array.from({ length: n }, (_, i) => (i + .25) / n); }, () => []);
-const PARTS = ["files", ...Object.keys(SIZES).flatMap((k) => [k + ":zh", k + ":en"]), "static", "quiet", "keys", "fonts", "load", "sharp"], pick = (args.length ? args : PARTS).flatMap((p) => p in SIZES ? [p + ":zh", p + ":en"] : p);
+const PARTS = ["files", "changelog", ...Object.keys(SIZES).flatMap((k) => [k + ":zh", k + ":en"]), "static", "quiet", "keys", "fonts", "load", "sharp"], pick = (args.length ? args : PARTS).flatMap((p) => p in SIZES ? [p + ":zh", p + ":en"] : p);
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2", ".webp": "image/webp", ".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".mp4": "video/mp4", ".vtt": "text/vtt", ".json": "application/json", ".txt": "text/plain; charset=utf-8" };
 /** 软件里删掉的功能，页面和文案里一处不留。 */
 const GONE = [/\u7ad6\u5c4f/, /\u7761\u7720/, /\u91cd\u542f/, /\u5b9a\u65f6/, /\bBark\b/i, /\u591c\u91cc\u53eb\u9192/, /\bportrait\b/i, /\b(a?sleep(s|ing)?)\b/i, /\brestart/i, /\bschedule/i];
@@ -126,9 +126,9 @@ const LOOKS = [["&water=abyss&night=1", "深海夜"], ["&water=reef&night=0", "�
 const run = {
   async files() {
     const list = []; const walk = async (d) => { for (const e of await readdir(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) await walk(p); else list.push(p); } }; await walk(dist);
-    const html = { zh: await readFile(path.join(dist, "index.html"), "utf8"), en: await readFile(path.join(dist, "en/index.html"), "utf8") };
-    for (const [l, s] of Object.entries(html)) {
-      const base = l === "en" ? path.join(dist, "en") : dist, ids = new Set([...s.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]));
+    for (const l of ["", "en/", "changelog/", "en/changelog/"]) {
+      const base = path.join(dist, l), s = await readFile(path.join(base, "index.html"), "utf8");
+      const ids = new Set([...s.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]));
       for (const [, u] of s.matchAll(/(?:href|src)="([^"]+)"/g)) {
         if (u.startsWith("#")) { if (u.length > 1 && !ids.has(u.slice(1))) flag(l, "断掉的锚点 " + u); }
         else if (/^https?:/.test(u)) { if (!u.startsWith("https://github.com/1518213712-eng/shoal")) flag(l, "不认识的外链 " + u); }
@@ -142,6 +142,55 @@ const run = {
     // live/ 里打包的是软件自己的源码，它说什么归软件管；官网自己写的一处不留
     for (const f of list) { const n = path.relative(dist, f); if (!/\.(js|css|vtt|json)$/.test(f) || n.startsWith("live/")) continue; const s = (await readFile(f, "utf8")).replace(/\\u([0-9a-f]{4})/gi, (_, h) => String.fromCharCode(parseInt(h, 16))); for (const w of GONE) if (w.test(s)) flag(n, "还有删掉的功能 " + w.source); }
     note.push(`输出 ${list.length} 个文件`);
+  },
+  async changelog() {
+    const entries = JSON.parse(await readFile(path.join(import.meta.dirname, "../changelog.json"), "utf8"));
+    const ids = entries.filter(e => !e.draft).map(e => "v" + e.version).sort((a,b) => b.localeCompare(a, "en", { numeric: true }));
+    await chrome(async c => {
+      for (const lang of ["zh", "en"]) for (const [k, size] of Object.entries(SIZES)) {
+        const tag = "changelog-" + lang + "-" + k, url = (lang === "en" ? "en/" : "") + "changelog/";
+        await open(c, size, "&static", {lang, url:lang==="en" ? "en/" : "", settle:500});
+        for (const target of [lang, lang==="en" ? "zh" : "en"]) {
+          if (target!==lang) await c.ev('document.querySelector("#lang-sw").click();1');
+          const href = home + (target==="en" ? "en/" : "") + "changelog/";
+          const ok = await c.ev(`["nav","footer"].every(parent=>{
+            const a=document.querySelector(parent+' a[data-t="更新日志"]');
+            if (!a || a.href!==${JSON.stringify(href)} || a.textContent!==${JSON.stringify(target==="en" ? "Changelog" : "更新日志")}) return false;
+            a.focus({preventScroll:true});
+            const box=a.getBoundingClientRect();
+            return document.activeElement===a && box.width>0 && box.left>=0 && box.right<=innerWidth;
+          })`);
+          if (!ok) flag(tag, "首页导航或页脚入口有误 " + target);
+        }
+        for (const night of [1, 0]) {
+          await open(c, size, "&night=" + night, { lang, url, settle: 350 });
+          await c.ev("document.fonts.ready.then(()=>1)");
+          const page = await c.ev(`({
+            theme:document.documentElement.dataset.theme,
+            wide:document.documentElement.scrollWidth>innerWidth || [...document.querySelectorAll("nav,main,li,a,button")].some(e=>e.getBoundingClientRect().right>innerWidth+1 || e.getBoundingClientRect().left < -1),
+            ids:[...document.querySelectorAll("article")].map(e=>e.id),
+            links:[...document.querySelectorAll("article")].every(e=>e.querySelector("h2 a").hash==="#"+e.id && e.querySelector("header>a").href==="https://github.com/1518213712-eng/shoal/releases/tag/"+e.id)
+          })`);
+          if (page.wide || page.theme !== (night ? "black" : "white") || !page.links || String(page.ids)!==String(ids)) flag(tag, JSON.stringify(page));
+          if (shots && (k==="w1440" || k==="w390")) {
+            const {data} = await c.call("Page.captureScreenshot", {format:"png"});
+            await writeFile(path.join(shots, tag + (night ? "-night" : "-day") + ".png"), Buffer.from(data,"base64"));
+          }
+        }
+        const count = await c.ev('document.querySelectorAll("a,button").length');
+        const seen = new Set();
+        for (let i=0;i<count;i++) {
+          for (const type of ["keyDown","keyUp"]) await c.call("Input.dispatchKeyEvent",{type,key:"Tab",code:"Tab",windowsVirtualKeyCode:9});
+          seen.add(await c.ev('[...document.querySelectorAll("a,button")].indexOf(document.activeElement)'));
+        }
+        if (seen.has(-1) || seen.size!==count) flag(tag, "键盘没有走完所有入口");
+      }
+      await c.call("Emulation.setScriptExecutionDisabled", { value:true });
+      for (const url of ["changelog/", "en/changelog/"]) {
+        await open(c, SIZES.w390, "", {url, settle:500});
+        if (!await c.ev(`[...document.querySelectorAll("article")].every(e=>e.offsetHeight && e.querySelector("li").innerText) && document.querySelectorAll("article").length===${ids.length}`)) flag(url, "没有 JS 时日志不全");
+      }
+    });
   },
   async static() { await chrome(async (c) => { await inject(c, CSP); for (const [k, s] of Object.entries(SIZES)) for (const lang of ["zh", "en"]) { await open(c, s, "&static&water=reef&night=0", { settle: 900, lang }); if (await c.ev(`document.documentElement.dataset.hue+document.documentElement.dataset.theme`) !== "abyssblack") flag("static", "没固定成深海夜"); await audit(c, `静态 ${k.slice(1)} ${lang}`, { file: `static-${k}-${lang}`, wantShow: false, contrast: lang === "zh" || k === "w390" }); } }); },
   async quiet() {

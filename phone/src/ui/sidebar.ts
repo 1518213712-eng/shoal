@@ -15,12 +15,15 @@ import { theme } from "../theme";
 let project = "", all = false, full = false, expanded = "";
 /** 展开过的那段的全部的活。推送只带四件，新的状态盖在这份上面。 */
 let whole: DeskJob[] = [], redraw = () => {}, stopJobs: (() => void) | undefined;
-export function sidebar(list: Story[], current: string, open: (id: string, item?: string, sub?: string) => void, create: () => void, settings: () => void, actions:(s:Story)=>void) {
+export interface Doors { open(id: string, item?: string, sub?: string): void; create(): void; settings(): void; actions(s: Story): void; /** 一个项目的总览。 */ overview(project: string): void }
+/** home 是正停在哪个项目的总览上。 */
+export function sidebar(list: Story[], current: string, home: string, doors: Doors) {
+  const { open, create, settings, actions } = doors;
   const root = by("sidebar"), area = el("div","talks");
   const old = root.querySelector(".talks")?.scrollTop ?? 0;
   const previous=root.querySelector<HTMLElement>(".side-item[aria-current]");
   area.dataset.scroll = "";
-  const draw = redraw = () => sidebar(list,current,open,create,settings,actions);
+  const draw = redraw = () => sidebar(list,current,home,doors);
   const mac = button(t("电脑面板"), computer, "machine", icon("mac"), el("div","grow",desk.mac.name,small(connection())));
   const top = row(mac,tool("主题",theme.night?"sun":"moon",()=>scheme(draw)),tool("搜索","search",()=>search(open)));
   top.className="side-top";
@@ -28,8 +31,9 @@ export function sidebar(list: Story[], current: string, open: (id: string, item?
   if (!projects.some(p=>p.id===project)) project="";
   area.append(group("项目"));
   for (const p of [{id:"",name:t("全部"),boss:""},...projects.slice(0,all?undefined:4)]) {
-    const b=button(p.name,()=>{project=p.id; draw();},"project",p.id?face(desk.members.find(m=>m.id===p.boss)?.face??""):icon("all"),p.name);
+    const b=button(p.name,()=>{project=p.id; if(p.id) doors.overview(p.id); else draw();},"project",p.id?face(desk.members.find(m=>m.id===p.boss)?.face??""):icon("all"),p.name);
     b.setAttribute("aria-pressed",String(project===p.id));
+    if(p.id&&p.id===home) b.setAttribute("aria-current","page");
     area.append(b);
   }
   if (projects.length>4) area.append(button(all?t("收起"):t("还有 {n} 个").replace("{n}",String(projects.length-4)),()=>{all=!all;draw();},"fold"));
@@ -44,7 +48,7 @@ export function sidebar(list: Story[], current: string, open: (id: string, item?
     const busy=s.state==="work"||s.state==="ask", from=since(s);
     // 停在哪儿说清楚：等额度的不用管，断了的要人来看
     const halt=s.state==="hold"?t("等待额度恢复"):s.state==="cut"?whyText(s.why)||s.now||t("断点"):"";
-    const b=button([s.title,s.now].filter(Boolean).join(", "),()=>open(s.id),"side-item",s.state==="ask"?fin():face(s.face),
+    const b=button([s.title,s.now].filter(Boolean).join(", "),()=>open(s.id),"side-item",s.state==="ask"?fin():face(s.face,s.state==="work"),
       el("div","grow",el("b","",s.title),small([s.boss,t("总控")].filter(Boolean).join(" · "))),busy?el("em","work"):"");
     if(halt) b.querySelector("small")!.append(" · ",el("span",s.state==="cut"?"lost":"",halt));
     if(busy&&from!==undefined) b.querySelector("small")!.append(" · ",clock(from));
@@ -61,7 +65,7 @@ export function sidebar(list: Story[], current: string, open: (id: string, item?
       const kind=stand(j), model=modelOf(j.who,j.model), state=kind==="lost"?whyText(j.why)||t("未做完"):kind==="held"?holdText(j.hold!.until):kind==="ask"?t("待确认"):"";
       const line=small([j.name,model!==j.name&&model,effortName(j.effort)].filter(Boolean).join(" · "));
       if(state) line.append(" · ",el("span",kind==="lost"?"lost":"",state));
-      const b=button([j.title,state||(kind==="back"?t("已交回"):kind==="work"?t("在做"):"")].filter(Boolean).join(", "),()=>job(s,j),"child",face(j.face),el("div","grow",j.title,line),
+      const b=button([j.title,state||(kind==="back"?t("已交回"):kind==="work"?t("在做"):"")].filter(Boolean).join(", "),()=>job(s,j),"child",face(j.face,kind==="work"),el("div","grow",j.title,line),
         kind==="work"?el("em","work"):kind==="ask"?fin():kind?icon(kind==="back"?"check":kind==="held"?"clock":"close"):"");
       if(kind) b.dataset.stand=kind;
       children.append(b);

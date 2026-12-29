@@ -10,9 +10,10 @@ import WebRTC
 @MainActor @Observable final class Picture {
     /** 有没有东西可看（垫着的旧画面也算）。 */
     private(set) var preview: CGImage?
-    private(set) var visible = false
+    @ObservationIgnored var visibilityChanged: () -> Void = {}
+    private(set) var visible = false { didSet { if visible != oldValue { visibilityChanged() } } }
     /** 看着的是垫着的旧画面：这时不许操作，免得对着旧图点下去。 */
-    private(set) var held = false
+    private(set) var held = false { didSet { if held != oldValue { visibilityChanged() } } }
     /** 实际收到的画面多大，不是电脑屏幕多大。 */
     private(set) var size = CGSize.zero
 

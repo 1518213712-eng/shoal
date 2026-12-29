@@ -65,7 +65,9 @@ document.addEventListener("pointerdown", (e) => { if (!tools.contains(e.target a
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && tools.classList.contains("open")) { openMenu(false); menu.focus(); } });
 $("#watch").onclick = () => film.watch();
 
-function all() { switches(); release(); stills(); fleet.paint(); film.load(); sea?.words(); }
+function all() {
+  $$<HTMLAnchorElement>('a[data-t="更新日志"]').forEach((a) => { a.href = asset(lang() === "en" ? "en/changelog/" : "changelog/"); });
+  switches(); release(); stills(); fleet.paint(); film.load(); sea?.words(); }
 paintText();
 if (!calm()) sea = initSea();
 if (!sea) {

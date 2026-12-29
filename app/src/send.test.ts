@@ -18,7 +18,7 @@ const ui = vi.hoisted(() => {
   vi.stubGlobal("window", globalThis);
   return {
     boss: "boss", destination: "a",
-    S: { files: [] as string[], talk: "a", draft: null }, send: vi.fn(),
+    S: { who:"split", files: [] as string[], talk: "a", draft: null }, send: vi.fn(),
     warning, listeners, field: { before() {}, value: "", focus() {}, setSelectionRange() {}, addEventListener() {}, getBoundingClientRect: () => ({}) },
   };
 });
@@ -212,6 +212,23 @@ it("等待回执前已存编号，失败重开沿用，收到回执后同文重�
   await Promise.resolve();
 });
 
+it("发布回归 旧草稿中带模式的重试编号也可跨模式复用", async () => {
+  const sid = "old_client_123456";
+  saveDraft("p/a", ui.field.value, ui.S.files, undefined, { sid, recipient: JSON.stringify(["p", "a", "split", ui.boss]) });
+  ui.S.who = "solo";
+  submit(); await Promise.resolve();
+  expect(ui.send.mock.calls[0][3]).toBe(sid);
+});
+
+it("发布回归 已有对话切换模式重发同一条沿用编号", async () => {
+  ui.send.mockReset().mockResolvedValueOnce(false).mockResolvedValue(true);
+  ui.S.who = "split";
+  submit(); await Promise.resolve();
+  ui.S.who = "solo";
+  submit(); await Promise.resolve();
+  expect(ui.send.mock.calls[1][3]).toBe(ui.send.mock.calls[0][3]);
+});
+
 it.each(["text", "files", "boss", "talk"])("改动 %s 后发送换号", async change => {
   ui.send.mockReset().mockResolvedValueOnce(false).mockResolvedValue(true);
   submit();
@@ -234,4 +251,16 @@ it("撤回到同附件的草稿也要换号", async () => {
   submit();
   expect(ui.send.mock.calls[1][3]).not.toBe(ui.send.mock.calls[0][3]);
   await Promise.resolve();
+});
+
+it("恢复新对话草稿只接受当前项目和当前入口的分工", async () => {
+  const { draftTarget } = await import("./parts/draft");
+  const route = draftTarget();
+  for (const key of ["q/b", "p/a", "new", "p/b"]) {
+    saveDraft("p/b", "", [], { ...route, to: "new", draft: { key, boss: "codex" } });
+    switchTo("b");
+    expect(ui.S.draft).toEqual(key === "p/b" ? { key, boss: "codex" } : null);
+    switchTo("a");
+    expect(ui.S.draft).toBeNull();
+  }
 });

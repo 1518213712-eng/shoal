@@ -5,6 +5,7 @@ import { t } from "../../product/i18n";
 import { A, call, link, listen, shell, threads } from "./live";
 import { ai, rawLanes, refresh, say, type Talk } from "./data";
 import { beat, board, chief, coming, going, keep, linger, pickOf, project, S, talk } from "./state";
+import { modeOf, switching } from "./mode";
 import { felt } from "./tracks";
 import { loadTray, trayPush } from "./tray";
 import { calmly, colorOf, ensure, ping, pool, pulses } from "./water";
@@ -13,20 +14,23 @@ import { calmly, colorOf, ensure, ping, pool, pulses } from "./water";
 export const ui = { dirty: "" as "" | "live" | "all", speak: (_: string) => {} };
 export const redraw = (how: "live" | "all" = "all") => { if (ui.dirty !== "all") ui.dirty = how; };
 
-/** 这句话会落到哪儿。换了做事的人，或者在项目里直接说，都是另开一段。 */
+/** 这句话会落到哪儿。只有明确选了新对话或在项目里直接说才另开。 */
 export function target(): { kind: "same" | "new" | "solo"; of?: Talk } {
   const k = talk(), solo = S.who === "solo";
-  if (!k || (k.mode === "solo") !== solo || (solo && k.boss !== S.solo) || S.to === "new") return { kind: solo ? "solo" : "new" };
+  if (!k || S.to === "new") return { kind: solo ? "solo" : "new" };
   return { kind: "same", of: k };
 }
 /** 后台回了话，等那段对话推过来再切过去，免得闪一下空白。 */
 const seen = async (id: string) => { for (let i = 0; i < 60 && !A.talks.some((k) => k.id === id); i++) await new Promise((r) => setTimeout(r, 25)); };
 /** aside：有题在等你答，这句不是回答。 */
 export async function send(text: string, files: string[], aside: boolean, sid: string): Promise<boolean> {
-  const from = project().id, at = S.talk, to = target(), boss = S.who === "solo" ? S.solo : S.draft?.boss ?? to.of?.boss ?? chief(), p = pickOf(boss);
+  const from = project().id, at = S.talk, to = target(), boss = to.of?.boss ?? (S.who === "solo" ? S.solo : S.draft?.boss ?? chief()), p = pickOf(boss);
   const route = S.who, destination = S.to, draft=S.draft, permission=S.mode, viewed=S.sub;
   try {
-    const r = await call("talk.send", { sid, project: project().id, to: to.kind === "solo" ? "new" : to.kind, ...(to.of ? { talk: to.of.id } : {}), mode: S.who, boss, model: p.model, effort: p.effort, fast: !!p.fast, ultracode: !!p.ultracode, perm: S.mode, text, ...(to.kind === "new" && S.draft?.lanes ? { lanes: rawLanes(S.draft.lanes) } : {}), ...(files.length ? { files } : {}), ...(aside ? { aside } : {}) });
+    const pending = to.of && switching(to.of.id);
+    const mode = pending ? await pending : to.of ? modeOf(to.of) : route;
+    if (!mode) return false;
+    const r = await call("talk.send", { sid, project: from, to: to.kind === "solo" ? "new" : to.kind, ...(to.of ? { talk: to.of.id } : {}), mode, boss, model: p.model, effort: p.effort, fast: !!p.fast, ultracode: !!p.ultracode, perm: permission, text, ...(to.kind !== "same" && S.draft?.lanes ? { lanes: rawLanes(S.draft.lanes) } : {}), ...(files.length ? { files } : {}), ...(aside ? { aside } : {}) });
     await seen(r.talk); refresh();
     if (project().id !== from || S.talk !== at || S.sub !== viewed || S.who !== route || S.to !== destination || S.draft !== draft || permission!==S.mode || (route === "solo" && S.solo !== boss)) return true;
     const now=pickOf(boss);

@@ -6,7 +6,7 @@ import { project, EFFORT, S, stateOf, board, runs, talk } from "../state";
 import {
   type Project,
   nameOfModel,
-  hasEffort,
+  workerLevels,
   type Talk,
   whoName,
   holdText,
@@ -51,7 +51,7 @@ export function drawSide() {
   const fresh = `<em class="unread" title="${tr("未读")}"></em>`;
   const config = (name: string, who: string, model: string, effort: Effort) => {
     const text = esc(
-      [name, nameOfModel(who, model), hasEffort(who, model) ? EFFORT(effort) : ""].filter(Boolean).join(" · "),
+      [name, nameOfModel(who, model), workerLevels(who, model).length > 1 ? EFFORT(effort) : ""].filter(Boolean).join(" · "),
     );
     return `<small title="${text}">${text}</small>`;
   };

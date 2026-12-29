@@ -2,7 +2,7 @@ import SwiftUI
 import Combine
 
 @main struct ShoalApp: App {
-    @UIApplicationDelegateAdaptor(QuickDelegate.self) private var quick
+    @UIApplicationDelegateAdaptor(Door.self) private var door
     @State private var m = AppModel(demo: Demo.fromArguments())
     var body: some Scene {
         WindowGroup {
@@ -30,6 +30,7 @@ struct Root: View {
     @Environment(\.accessibilityReduceMotion) private var calm
 
     @State private var opening = OceanView()
+    private let launch = Opening.shared
     @State private var parting = false
     @State private var skipped = false
     @State private var since = Date()
@@ -44,6 +45,8 @@ struct Root: View {
     /** 自己选了深浅就直接用。等系统那边换过来要晚一帧，每次打开都会放一遍换色。 */
     private var night: Bool { m.settings.appearance.isEmpty ? scheme == .dark : m.settings.appearance == "dark" }
     private var look: Look { Look(hue: Water.hue(m.settings.palette.isEmpty ? (m.snap.water ?? m.settings.water) : m.settings.palette, now: now), night: night) }
+    /** 只有手指正在电脑画面上操作时，底边才先归画面；别处上滑一次就回主屏幕。 */
+    private var steering: Bool { m.up && m.pocket?.page == 1 && m.screenOpen && m.panel == nil && !m.curtain }
     var body: some View {
         GeometryReader { g in
             let side = g.size.width > g.size.height, insets = g.safeAreaInsets
@@ -88,13 +91,15 @@ struct Root: View {
                     UnlockCard(m:m).padding(insets).padding(.bottom,m.keyboard).ignoresSafeArea(.keyboard)
                 }
                 if m.curtain { Cover(m: m).transition(.identity) }
+                // 放在最上面：锁着时水分开露出的是锁定页
+                if launch.on { OpeningCover(opening: launch, tint: look.tint, night: look.night, calm: calm).transition(.identity) }
             }
             .frame(width: full.width, height: full.height)
             .animation(.easeInOut(duration: Double(Mobile.tokens.fade)/1000), value: m.up)
             .onChange(of: m.snap.phase == .idle) { since = Date(); skipped = false }
             .onChange(of: m.up) {
                 if !m.up { opening.reset(); since = Date(); parting = false; skipped = false }
-                else if m.newcomer && !calm && !skipped && Date().timeIntervalSince(since)*1000 > Double(Mobile.pool.seenMs) {
+                else if m.newcomer && !calm && !skipped && !launch.covers(since) && Date().timeIntervalSince(since)*1000 > Double(Mobile.pool.seenMs) {
                     opening.part()
                     parting = true
                 }
@@ -118,11 +123,13 @@ struct Root: View {
         .environment(\.locale, Locale(identifier: Language.shared.code == "zh" ? "zh-Hans" : "en"))
         .preferredColorScheme(m.settings.appearance.isEmpty ? nil : m.settings.appearance == "dark" ? .dark : .light)
         .onReceive(Timer.publish(every: 30, on: .main, in: .common).autoconnect()) { now = $0 }
-        .persistentSystemOverlays(m.up ? .hidden : .automatic)
-        .defersSystemGestures(on: m.up ? .bottom : [])
+        .persistentSystemOverlays(steering ? .hidden : .automatic)
+        .defersSystemGestures(on: steering ? .bottom : [])
         // 系统取快照可能早于 SwiftUI 的下一次绘制。同步盖住所有弹层和扫码预览。
         .onReceive(NotificationCenter.default.publisher(for: UIScene.willDeactivateNotification)) { note in
             guard let scene = note.object as? UIWindowScene, shield == nil else { return }
+            // 冷启动时面容的框一出来应用就算离开前台。这时底下只有锁定页，没有要盖的，开屏接着放
+            if launch.on && m.locked { return }
             let window = UIWindow(windowScene: scene)
             window.windowLevel = .alert + 1
             let controller = UIViewController()
@@ -148,10 +155,18 @@ struct Root: View {
             shield = nil
         }
         .modifier(LaunchHook(m:m))
+        .onOpenURL { _ in launch.entered() }
+        .onChange(of: Launch.shared.pending, initial: true) { if Launch.shared.pending != nil { launch.entered() } }
         .modifier(WidgetHook(m:m))
         .onChange(of:m.live) { if m.live { m.client.wake.cancel() } }
         .onChange(of: phase, initial: true) { m.scene(phase) }
         .alert(L("lock.eraseFailed"), isPresented: $m.removalFailed) { Button(L("common.close")) {} }
+        // 弹单子的样式在这儿浮在正中、看不到「取消」，说明也淡，用提示框说清楚。
+        .alert(phrase("换到 {name}？", ["name": m.parting?.name ?? ""]),
+               isPresented: Binding { m.parting != nil } set: { if !$0 { m.parting = nil } }) {
+            Button(T("换过去")) { [mac = m.parting] in if let mac { m.swap(mac, sure: true) } }
+            Button(T("取消"), role: .cancel) {}
+        } message: { Text(phrase("{name} 没有记住，换走以后要重新配对才能回来。", ["name": m.snap.mac])) }
         .onAppear { if Demo.sideways { turn() } }
     }
     private func water(_ side: Bool, _ f: LiveFrame) -> WaterScene {

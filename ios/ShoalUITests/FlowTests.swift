@@ -256,7 +256,169 @@ final class LookActions: XCTestCase {
         XCTAssertTrue(app.buttons["锁屏"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["解锁"].exists)
     }
+    @MainActor func testProjectOverviewAndLanes() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "compose", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        func item(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
+        func tap(_ id: String, line: UInt = #line) {
+            XCTAssertTrue(item(id).waitForExistence(timeout: 8), id, line: line)
+            item(id).tap()
+        }
+        // 已有的对话：总控只能看，想换就新开一段；点别处不会跳走。
+        tap("boss")
+        XCTAssertTrue(item("live").waitForExistence(timeout: 5))
+        XCTAssertTrue(item("新开一段").exists)
+        app.coordinate(withNormalizedOffset: .init(dx: 0.9, dy: 0.2)).tap()
+        XCTAssertTrue(item("crumb").waitForExistence(timeout: 5))
+        // 分工开的是面板，还在这一段。
+        tap("lanes")
+        XCTAssertTrue(item("lanesMode").waitForExistence(timeout: 5))
+        XCTAssertFalse(item("lanesApply").isEnabled)
+        // 已有的对话当场就能换，正在做的说清楚什么时候算数。
+        XCTAssertTrue(item("lanesBusy").exists)
+        app.buttons["单独"].tap(); XCTAssertTrue(item("lanesApply").waitForNonExistence(timeout: 5)); app.buttons["分工"].firstMatch.tap()
+        XCTAssertTrue(item("lanesApply").waitForExistence(timeout: 5))
+        func shot(_ name: String) {
+          sleep(1)
+          let picture = XCTAttachment(screenshot: app.screenshot())
+          picture.name = name
+          picture.lifetime = .keepAlways
+          add(picture)
+        }
+        tap("slot.small.0"); shot("分工-改成员"); tap("换成员"); shot("分工-换成员"); tap("Grok")
+        XCTAssertTrue(item("lanesApply").isEnabled)
+        tap("lanesReset"); XCTAssertFalse(item("lanesApply").isEnabled)
+        tap("slot.small.0"); tap("模型"); tap("由总控决定"); tap("lanesApply")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier == 'lanes' AND label CONTAINS '已调整'")).firstMatch.waitForExistence(timeout: 5))
+        // 点项目到总览，点对话才进对话，顶上的项目名回得来。
+        tap("sidebar")
+        app.buttons.matching(NSPredicate(format: "identifier == 'project' AND label CONTAINS '天气小站'")).firstMatch.tap()
+        XCTAssertTrue(item("overview").waitForExistence(timeout: 5))
+        XCTAssertFalse(item("crumb").exists)
+        tap("overviewTalk"); tap("crumb")
+        XCTAssertTrue(item("overview").waitForExistence(timeout: 5))
+        tap("sidebar")
+        app.buttons.matching(NSPredicate(format: "identifier == 'project' AND label CONTAINS '读书笔记'")).firstMatch.tap()
+        XCTAssertTrue(item("empty").waitForExistence(timeout: 5))
+        // 新对话里分工还能选，点了就算数。
+        tap("draft"); tap("lanes")
+        XCTAssertTrue(app.buttons["单独"].waitForExistence(timeout: 5)); app.buttons["单独"].tap()
+        XCTAssertTrue(item("lanesSolo").waitForExistence(timeout: 5)); tap("done")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier == 'lanes' AND label CONTAINS '单独'")).firstMatch.waitForExistence(timeout: 5))
+    }
 }
+
+#if targetEnvironment(simulator)
+/** 对着 ios/tests/far-gateway.ts 的假电脑，专看对话这一页：换分工、发送、切对话、点头、附件、横屏。 */
+final class TalkFlow: PhoneCase {
+    override func setUpWithError() throws { try super.setUpWithError(); app.launchArguments += ["-nudged", "NO", "-notify", "NO"] }
+    override func tearDown() { XCUIDevice.shared.orientation = .portrait }
+    private func shot(_ name: String) { ctl("shot", ["name": name]) }
+    private func open(_ title: String) {
+        tap("sidebar"); let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'talk' AND label CONTAINS %@", title)).firstMatch
+        see(row); row.tap()
+    }
+    private func sends() -> [[String: Any]] { ctl("log")["sends"] as? [[String: Any]] ?? [] }
+    private func mode(_ id: String) -> String? { (ctl("log")["modes"] as? [String: String])?[id] }
+    private func lanes(_ word: String) -> XCUIElement { app.buttons.matching(NSPredicate(format: "identifier == 'lanes' AND label CONTAINS %@", word)).firstMatch }
+
+    func testSwitchInPlace() {
+        pair(); open("雨天的图标"); see(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '第 1 条'")).firstMatch)
+        tap("draft"); tap("lanes"); see(item("lanesMode")); sleep(1); shot("switch-before"); XCTAssertFalse(item("lanesBusy").exists)
+        // 改了没应用，切过去再切回来还在。
+        tap("slot.small.0"); tap("推理强度"); tap("中"); XCTAssertTrue(item("lanesApply").isEnabled)
+        app.buttons["单独"].tap(); until("存成单独") { ($0["modes"] as? [String: String])?["b"] == "solo" }
+        see(item("lanesSolo")); sleep(1); shot("switch-solo")
+        ctl("state", ["talk": "b", "is": "work"]); see(item("lanesBusy"))
+        app.buttons["分工"].firstMatch.tap(); until("存成分工") { ($0["modes"] as? [String: String])?["b"] == "split" }
+        see(item("lanesApply")); XCTAssertTrue(item("lanesApply").isEnabled, "没应用的调整丢了"); sleep(1); shot("switch-busy")
+        // 没存上：拨回去，原位说，能再点。
+        ctl("pace", ["refuse": "1"]); app.buttons["单独"].tap(); see(item("lanesUnsaved")); see(item("lanesApply")); sleep(1); shot("switch-unsaved")
+        XCTAssertEqual(mode("b"), "split"); ctl("pace")
+        tap("lanesApply"); XCTAssertTrue(item("lanesApply").waitForNonExistence(timeout: 8)); see(lanes("已调整"))
+        tap("lanes"); app.buttons["单独"].tap(); until("再点一次") { ($0["modes"] as? [String: String])?["b"] == "solo" }; tap("done"); see(lanes("单独"))
+        // 去别的对话、重开 App，再切回来，调过的还在。
+        open("首页改成"); open("雨天的图标"); tap("draft"); see(lanes("单独"))
+        XCUIDevice.shared.press(.home); sleep(2); app.terminate(); app.launchArguments = Self.words + ["-clip", "NO"]; app.launch()
+        see(item("draft"), 10); tap("draft"); see(lanes("单独")); tap("lanes"); see(item("lanesMode")); app.buttons["分工"].firstMatch.tap()
+        until("切回分工") { ($0["modes"] as? [String: String])?["b"] == "split" }; tap("done"); see(lanes("已调整"))
+        XCTAssertEqual(ctl("log")["wrong"] as? [String], [])
+    }
+    func testSending() {
+        pair(); open("首页改成"); see(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '第 59 条'")).firstMatch)
+        ctl("pace", ["slow": "3500"]); tap("draft"); item("draft").typeText("slow one"); tap("submit")
+        see(item("sending"), 2); XCTAssertTrue(app.staticTexts["slow one"].exists); shot("send-going")
+        until("收到") { ($0["sends"] as? [Any])?.count == 1 }; XCTAssertTrue(item("sending").waitForNonExistence(timeout: 5)); sleep(1)
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == 'slow one'")).count, 1, "不能摆两个")
+        ctl("pace", ["refuse": "1"]); tap("draft"); item("draft").typeText("second one"); tap("submit")
+        see(item("unsent")); sleep(1); shot("send-failed"); XCTAssertFalse(item("latest").exists, "到最新压住了按钮 \(item("latest").value ?? "")"); XCTAssertEqual(sends().count, 1)
+        ctl("pace"); tap("resend"); until("重发到了") { ($0["sends"] as? [Any])?.count == 2 }; XCTAssertTrue(item("unsent").waitForNonExistence(timeout: 5))
+        ctl("pace", ["refuse": "1"]); tap("draft"); item("draft").typeText("third one"); tap("submit"); see(item("reclaim")); tap("reclaim")
+        XCTAssertEqual(item("draft").value as? String, "third one"); XCTAssertFalse(item("unsent").exists)
+        XCTAssertEqual(ctl("log")["wrong"] as? [String], [])
+    }
+    func testOpeningAndNewChat() {
+        pair(); open("首页改成"); see(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '第 59 条'")).firstMatch)
+        ctl("pace", ["lag": "14000"]); open("雨天的图标"); see(item("fetching"), 3); shot("open-going")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '第 59 条'")).firstMatch.exists, "旧对话还在屏上")
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'title' AND label CONTAINS '雨天的图标'")).firstMatch.exists)
+        tap("draft"); item("draft").typeText("carry me"); XCTAssertFalse(item("submit").isEnabled); ctl("pace")
+        see(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '第 1 条'")).firstMatch); XCTAssertTrue(item("submit").isEnabled)
+        // 写到一半想换总控：新开一段，字带过去，还能换项目。
+        tap("boss"); tap("新开一段"); see(item("newIn")); XCTAssertEqual(item("draft").value as? String, "carry me")
+        tap("where"); tap("读书笔记"); XCTAssertTrue(app.staticTexts["在「读书笔记」里新开"].waitForExistence(timeout: 5)); XCTAssertEqual(item("draft").value as? String, "carry me"); sleep(1); shot("new-chat")
+        ctl("pace", ["slow": "2500"]); tap("submit"); see(item("sending"), 2); shot("new-going")
+        until("新开的到了") { ($0["sends"] as? [[String: Any]])?.last?["project"] as? String == "q" }; see(app.staticTexts["carry me"])
+        ctl("pace", ["shut": "1"]); open("首页改成"); see(app.buttons["重试"]); sleep(1); shot("open-failed")
+        ctl("pace"); app.buttons["重试"].tap(); see(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '第 59 条'")).firstMatch)
+    }
+    func testAskWhileTyping() {
+        pair(); open("首页改成"); see(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '第 59 条'")).firstMatch)
+        tap("draft"); item("draft").typeText("half"); ctl("ask", ["id": "k1"]); see(item("waiting")); sleep(1); shot("ask-typing")
+        XCTAssertGreaterThanOrEqual(item("waiting").frame.height, 43.9); XCTAssertFalse(item("allow").exists)
+        tap("waiting"); see(item("allow")); XCTAssertEqual(item("draft").value as? String, "half"); sleep(1); shot("ask-card")
+        tap("allow"); if item("allow").waitForExistence(timeout: 1), item("allow").label != "允许一次" { sleep(1); tap("allow") }
+        until("点了头") { ($0["answers"] as? [Any])?.count == 1 }
+        see(item("nudge")); sleep(1); shot("nudge"); tap("nudgeNo"); XCTAssertTrue(item("nudge").waitForNonExistence(timeout: 4))
+    }
+    /** 输入框上面看得见几条正文。 */
+    private func reading() -> Bool {
+        let low = item("draft").frame.minY
+        return app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '第 '")).allElementsBoundByIndex.contains { $0.exists && $0.frame.minY < low - 20 && $0.frame.maxY > 30 }
+    }
+    func testLatestArchiveAndButtons() {
+        pair(); open("首页改成"); see(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '第 59 条'")).firstMatch)
+        let copy = app.buttons.matching(identifier: "copyReply").allElementsBoundByIndex.last!
+        XCTAssertGreaterThanOrEqual(copy.frame.height, 43.9); XCTAssertGreaterThanOrEqual(copy.frame.width, 43.9)
+        app.swipeDown(); app.swipeDown(); see(item("latest")); sleep(1); XCTAssertTrue(reading()); shot("latest"); tap("latest"); XCTAssertTrue(item("latest").waitForNonExistence(timeout: 5))
+        tap("title"); tap("归档"); see(item("unarchive")); shot("archived"); tap("unarchive")
+        see(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '第 59 条'")).firstMatch); XCTAssertFalse(item("unarchive").exists)
+        // 画面最左边也归电脑，只有顶上那一段能滑回来。
+        tap("screen"); see(app.buttons["chat"]); sleep(1)
+        func swipe(_ y: Double) { app.coordinate(withNormalizedOffset: .init(dx: 0.02, dy: y)).press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: .init(dx: 0.8, dy: y))) }
+        swipe(0.3); sleep(1); XCTAssertTrue(app.buttons["chat"].isHittable, "画面左缘被返回手势抢走了"); swipe(0.65); sleep(1); XCTAssertTrue(app.buttons["chat"].isHittable)
+        swipe(0.09); XCTAssertTrue(item("draft").waitForExistence(timeout: 4)); sleep(1); XCTAssertTrue(item("draft").isHittable)
+    }
+    func testPhotosAndLandscape() {
+        pair(); open("首页改成"); see(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '第 59 条'")).firstMatch)
+        tap("draft"); tap("add"); tap("照片")
+        let photos = app.scrollViews.images.matching(NSPredicate(format: "label CONTAINS '照片' OR label CONTAINS 'Photo'")); see(photos.firstMatch, 20); sleep(1)
+        photos.element(boundBy: 0).tap(); photos.element(boundBy: 1).tap()
+        let add = app.buttons.matching(NSPredicate(format: "label IN {'添加', '完成', 'Add', 'Done'}")).firstMatch; see(add); add.tap()
+        let done = NSPredicate(format: "count == 2"); wait(for: [expectation(for: done, evaluatedWith: app.descendants(matching: .any).matching(identifier: "attached"))], timeout: 25); sleep(1); shot("photos"); XCTAssertFalse(item("latest").exists, "加完照片没跟到底")
+        item("attached").tap(); sleep(1); XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "attached").count, 2, "点图不能删")
+        let cross = app.buttons.matching(identifier: "detach").firstMatch; XCTAssertGreaterThanOrEqual(cross.frame.width, 43.9); cross.tap(); sleep(1)
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "attached").count, 1)
+        // 横屏打字：只留一行，对话还看得见。
+        XCUIDevice.shared.orientation = .landscapeLeft; sleep(2); shot("side-idle"); tap("draft"); item("draft").typeText("side"); sleep(1); shot("side-typing"); XCTAssertFalse(item("latest").exists, "转横屏没跟到底")
+        XCTAssertLessThan(item("draft").frame.height, 60); XCTAssertFalse(item("model").exists)
+        XCTAssertTrue(reading(), "看不到对话")
+        tap("add"); sleep(1); shot("side-more"); see(item("模型"))
+    }
+}
+#endif
 
 final class ThirdTour: XCTestCase {
     @MainActor func testPages() {
@@ -264,11 +426,22 @@ final class ThirdTour: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "arrival", "-tour", "-water", "abyss", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
-        func tap(_ id: String) {
-            let item = app.descendants(matching: .any)[id].firstMatch
-            XCTAssertTrue(item.waitForExistence(timeout: 10), id)
+        /** 盖在底下的那几层也在元素树里，只认点得到的那个。 */
+        func find(_ query: XCUIElementQuery, _ seconds: Double = 10) -> XCUIElement? {
+            let end = Date() + seconds
+            repeat {
+                if let item = query.allElementsBoundByIndex.first(where: { $0.exists && $0.isHittable }) { return item }
+                usleep(150_000)
+            } while Date() < end
+            return nil
+        }
+        func all(_ id: String) -> XCUIElementQuery { app.descendants(matching: .any).matching(identifier: id) }
+        func said(_ words: String) -> XCUIElementQuery { app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", words)) }
+        func tap(_ id: String, _ line: UInt = #line) {
+            guard let item = find(all(id)) else { return XCTFail(id, line: line) }
             item.tap()
         }
+        func see(_ id: String, _ line: UInt = #line) { XCTAssertNotNil(find(all(id)), id, line: line) }
         tap("sidebar")
         XCTAssertTrue(app.buttons["computer"].waitForExistence(timeout: 6))
         app.coordinate(withNormalizedOffset: .init(dx: 0.95, dy: 0.25)).tap()
@@ -277,8 +450,25 @@ final class ThirdTour: XCTestCase {
         tap("job.j0")
         tap("done")
         tap("allow")
+        // 子页一次退一层：按钮和左缘右滑都行，头一层才有「完成」。
+        func swipe() { app.coordinate(withNormalizedOffset: .init(dx: 0.004, dy: 0.5)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: .init(dx: 0.8, dy: 0.5)), withVelocity: .fast, thenHoldForDuration: 0) }
+        tap("title"); tap("全部的活"); tap("job.j0"); see("back")
+        find(app.buttons.matching(NSPredicate(format: "label CONTAINS 'week.tsx'")))?.tap(); see("fileMore")
+        tap("back"); see("stopJob")
+        swipe(); see("done"); XCTAssertNil(find(all("back"), 0))
+        tap("done"); see("sidebar")
+        tap("title"); tap("改过的文件"); tap("changedFile"); see("fileMore")
+        XCTAssertTrue(said("新增 ").firstMatch.waitForExistence(timeout: 5))
+        find(app.buttons.matching(NSPredicate(format: "label == '原文'")))?.tap()
+        XCTAssertTrue(said("新增 ").firstMatch.waitForNonExistence(timeout: 5))
+        tap("fileMore"); see("存到文件"); tap("复制")
+        swipe(); see("changedFile"); swipe(); see("sidebar")
         tap("sidebar")
         tap("computerEntry")
+        // 换到另一台，再换回来。
+        func here(_ name: String) { XCTAssertNotNil(find(app.buttons.matching(NSPredicate(format: "identifier == 'thisMac' AND label BEGINSWITH %@", name))), name) }
+        here("MacBook Pro"); tap("otherMac"); tap("sidebar"); tap("computerEntry"); here("工作室的 Mac")
+        tap("otherMac"); tap("sidebar"); tap("computerEntry"); here("MacBook Pro")
         tap("done")
         tap("shelf")
         tap("done")
@@ -324,6 +514,55 @@ final class SideProbe: XCTestCase {
         sleep(1)
         xy(0.97,0.25).press(forDuration:0.15,thenDragTo:xy(0.15,0.25),withVelocity:.fast,thenHoldForDuration:0.1)
         sleep(1)
+        // 手感：菜单、侧栏的长按、底边上滑
+        func item(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
+        func gone(_ id: String, _ why: String, line: UInt = #line) { XCTAssertTrue(item(id).waitForNonExistence(timeout: 3), why, line: line) }
+        // 回没回主屏幕看有没有图标，app.state 不准。快慢是拿系统的设置试出来的，再快系统不认。
+        // 模拟器不理会推迟手势，哪一页推迟看 TouchTests
+        let icon = XCUIApplication(bundleIdentifier: "com.apple.springboard").icons["群游"].firstMatch
+        func home() -> Bool {
+            xy(0.5,0.999).press(forDuration:0.05,thenDragTo:xy(0.5,0.3),withVelocity:XCUIGestureVelocity(1000),thenHoldForDuration:0)
+            sleep(2)
+            return icon.exists
+        }
+        app.launch(); sleep(2)
+        let model = item("model"); XCTAssertTrue(model.waitForExistence(timeout: 5))
+        let at = model.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5))
+        at.press(forDuration: 0.02, thenDragTo: at.withOffset(.init(dx: -90, dy: 0)), withVelocity: .fast, thenHoldForDuration: 0.1)
+        XCTAssertFalse(item("modelChoice.0").waitForExistence(timeout: 1), "横滑是在滚动")
+        item("model").tap()
+        XCTAssertTrue(item("modelChoice.0").waitForExistence(timeout: 3), "轻点抬手就开")
+        xy(0.9,0.2).tap(); gone("modelChoice.0", "点空白关掉")
+        item("model").press(forDuration: 0.6)
+        XCTAssertTrue(item("modelChoice.0").waitForExistence(timeout: 3), "按住再抬手，菜单留着")
+        xy(0.9,0.2).tap(); gone("modelChoice.0", "点空白关掉")
+        let title = item("title"); title.tap()
+        let rename = item("改名"); XCTAssertTrue(rename.waitForExistence(timeout: 3))
+        let row = xy(rename.frame.midX / app.frame.width, rename.frame.midY / app.frame.height)
+        xy(0.9,0.9).tap(); gone("改名", "点空白关掉")
+        title.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5)).press(forDuration: 0.5, thenDragTo: row, withVelocity: .slow, thenHoldForDuration: 0.2)
+        gone("归档", "滑到一行抬手就选中")
+        XCTAssertTrue(app.textFields.firstMatch.waitForExistence(timeout: 3), "选中的是改名")
+        app.launch(); sleep(2)
+        tap("sidebar")
+        let talk = item("talk"); XCTAssertTrue(talk.waitForExistence(timeout: 5))
+        talk.press(forDuration: 1)
+        XCTAssertTrue(item("归档").waitForExistence(timeout: 3), "长按出菜单")
+        sleep(1)
+        XCTAssertTrue(item("归档").exists && item("search").exists, "抬手不会顺带打开那段")
+        xy(0.5,0.9).tap(); gone("归档", "点空白关掉")
+        let from = talk.coordinate(withNormalizedOffset: .init(dx: 0.8, dy: 0.5))
+        from.press(forDuration: 0.05, thenDragTo: from.withOffset(.init(dx: -130, dy: 0)))
+        XCTAssertTrue(item("归档").waitForExistence(timeout: 3), "左滑出菜单")
+        sleep(1)
+        XCTAssertTrue(item("归档").exists, "抬手不会顺带打开那段")
+        xy(0.5,0.9).tap(); gone("归档", "点空白关掉")
+        tap("search"); XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3), "打开就能打字")
+        app.typeText("zzzz"); XCTAssertTrue(item("searchNote").waitForExistence(timeout: 3))
+        tap("searchClear"); gone("searchNote", "清掉就回到全部")
+        XCTAssertTrue(app.keyboards.firstMatch.exists, "清掉还能接着打")
+        app.launch(); sleep(2)
+        XCTAssertTrue(home(), "对话页一次就回主屏幕")
     }
 }
 final class FourthTour: XCTestCase {

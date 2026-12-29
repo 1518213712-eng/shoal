@@ -19,9 +19,15 @@ export function ripple(el: Element, color: string) {
   sea?.ripple(r.x + r.width / 2, r.y + r.height / 2, color);
 }
 export function shift(x: number) { sea?.update({shift:x}); }
+let behind = false, swim: string[] = [];
+/** 正文滚到鱼前面时鱼退下去。深色的水上，浅灰的鱼叠在亮处会把白字衬得不够清楚，所以连颜色一起压暗，比水亮的地方还暗就只会更清楚；浅色和墨色有余量，不动。 */
+const DIM = .3;
+const dim = (hex: string) => "#" + [1, 3, 5].map(i => Math.round(parseInt(hex.slice(i, i + 2), 16) * DIM).toString(16).padStart(2, "0")).join("");
+const school = () => ({ fishAlpha: behind ? .16 : .82, fish: behind && theme.night && document.documentElement.dataset.hue !== "ink" ? swim.map(dim) : swim });
 export function fadeFish(fade: boolean) {
-  const fishAlpha = fade ? .16 : .82;
-  if (sea && sea.scene.fishAlpha !== fishAlpha) sea.update({fishAlpha});
+  if (behind === fade) return;
+  behind = fade;
+  sea?.update(school());
 }
 let frame = 0;
 function sync() {
@@ -37,13 +43,13 @@ function sync() {
     if (cover==="page") panes.length=0;
     const front=panes.findIndex(p=>p.classList.contains("ask-card"));
     if (front>=0) panes.unshift(...panes.splice(front,1));
-    const fish = cover==="page" || page !== "0" || !by("status-layer").hidden ? [] : crew.map(colorOf);
+    swim = cover==="page" || page !== "0" || !by("status-layer").hidden ? [] : crew.map(colorOf);
     const r = by("chat").getBoundingClientRect();
     const surface = parseFloat(getComputedStyle(by("app")).getPropertyValue("--top")) || 0;
     sea!.update({ hue:document.documentElement.dataset.hue as Hue, night:theme.night,
       surface: surface + 30, panes, quiet:[...document.querySelectorAll<HTMLElement>(".messages,.panel-content,.ask-body")],
-      busy:crew.length ? .7 : 0, fish, fin: cover!=="page" && !by("ask-bar").hidden ? r.x+61 : -1,
-      glows:fish.length ? [{x:r.x+24,y:innerHeight*.43,k:.22,r:40,color:fish[0]}] : [] });
+      busy:crew.length ? .7 : 0, ...school(), fin: cover!=="page" && !by("ask-bar").hidden ? r.x+61 : -1,
+      glows:swim.length ? [{x:r.x+24,y:innerHeight*.43,k:.22,r:40,color:swim[0]}] : [] });
   });
 }
 export function mountScene() {

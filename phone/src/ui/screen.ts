@@ -543,6 +543,8 @@ function syncWater(): void {
 
 function render(snap: ClientSnapshot): void {
   const was = latestSnap;
+  if (was.display !== snap.display || was.phase !== snap.phase || was.changingDisplay !== snap.changingDisplay ||
+      was.perms.input !== snap.perms.input || was.perms.screen !== snap.perms.screen) kb.endSegment();
   if (snap.phase !== "live" || snap.link === "direct" || was.display !== snap.display) jpeg.reset();
   if (was.phase === "live" && (snap.phase !== "live" || !snap.perms.screen || !snap.perms.input)) stage.interrupt();
   latestSnap = snap;
@@ -645,6 +647,7 @@ const client: ClientLike = demoMode
         render(snap);
       },
       onSwap() {
+        kb.endSegment();
         hardwareInput.release();
         stage.interrupt();
         holdFrame(); jpeg.reset();
@@ -713,6 +716,7 @@ document.addEventListener("show-ask",()=>{
   const id=byId("ask-track").querySelector<HTMLElement>('[data-front=true]')?.dataset.id;
   const ask=latestSnap.asks.find(a=>a.id===id);
   if(ask?.talk) pages?.route(ask.talk);
+  reveal();
   if(id) asks.go(id);
 });
 // 合并卡按失败原因分行，折叠换行会把下一组任务名接到上一条原因后面。
@@ -735,6 +739,7 @@ const canControl = (): boolean => !latestSnap.changingDisplay && (demoMode || !c
 const hardwareInput = hardware(client, () => page === -1 && latestSnap.phase === "live" && canControl() && layer().hidden);
 const stage = new StageController(stageEl, padEl, surfaceEl, {
   onInput(msg) {
+    if (msg.k === "click" || msg.k === "down") kb.endSegment();
     // 和真鼠标一样：黑着时第一下只点亮，不算点
     if (latestSnap.screen?.dark && can("unlock") && latestSnap.phase === "live") return msg.k === "click" || msg.k === "down" ? light() : undefined;
     if (msg.k !== "up" && (progress.isOpen() || !canControl())) return;
@@ -766,8 +771,10 @@ const stage = new StageController(stageEl, padEl, surfaceEl, {
 
 const kb = new KeyboardController(imeInput, keybar, appRoot, {
   onInput(msg) {
-    if (latestSnap.screen?.dark && can("unlock")) return light();
-    if (canControl()) client.sendInput(msg);
+    // 没送出去的文字不能留作下次退格的依据。
+    if (latestSnap.screen?.dark && can("unlock")) { kb.endSegment(); return light(); }
+    if (latestSnap.phase !== "live" || !canControl()) return kb.endSegment();
+    client.sendInput(msg);
   },
   onVisibilityChange(open) {
     appRoot.dataset.kb = String(open);
@@ -822,7 +829,9 @@ btnDisconnect.addEventListener("click", () => {
   dropPicture();
   dropHold();
 });
-askPeek.addEventListener("click", () => kb.close());
+/** 收键盘露出卡片。苹果的浏览器点按钮不会让输入框失焦，要自己来；写到一半的字在草稿里。 */
+const reveal = (): void => { kb.close(); const at = document.activeElement; if (at instanceof HTMLTextAreaElement) at.blur(); };
+askPeek.addEventListener("click", reveal);
 btnZoom.addEventListener("click", () => stage.resetZoom());
 btnKb.addEventListener("click", () => kb.toggleFromClick());
 

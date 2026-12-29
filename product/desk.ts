@@ -29,6 +29,12 @@ export interface DeskJob extends PhoneJob {
 }
 /** 派出去的活各有几件：交回、在做、等你确认、等额度、没做完。和桌面的数法一样。 */
 export interface JobCount { back: number; work: number; ask: number; held: number; lost: number }
+/** 分工里的一格。不写模型或强度就是由总控决定。去重时没写模型的按那位的头一个模型算，和写明了它的是同一格。 */
+export interface DeskSlot { who: string; model?: string; effort?: Effort }
+/** 一类活派给谁。name 和 hint 只给人看，客户端改分工时不许带回来。 */
+export interface DeskLane { id: string; name: string; hint?: string; team: DeskSlot[] }
+/** 客户端改分工只说「哪一类、哪几位」，其余一律用电脑自己的。没提到的几类不动。 */
+export interface LanePick { id: string; team: DeskSlot[] }
 /** 左边栏里的一段对话。比桌面的 Talk 少得多：几百段一起推，只带列表用得着的。 */
 export interface DeskTalk {
   id: string; project: string; title: string;
@@ -36,6 +42,8 @@ export interface DeskTalk {
   face: string; boss: string; who: string; model?: string; effort?: Effort; perm: Mode;
   /** 接着说时原样回传，已有对话不能切换分工模式。 */
   mode?: "solo" | "split";
+  /** 电脑上开着的两样。客户端发话时原样带回，不然发一句就把它关了。 */ fast?: true; ultracode?: true;
+  /** 这段对话自己的分工，调过的才带，单独做时也带；没带就是照分工表。 */ lanes?: DeskLane[];
   /** hold：在等额度恢复，不用你做什么。 */
   state: PhoneState | "hold";
   /** 此刻在干什么；等你时是问的什么；断了时是为什么。最多 80 字。 */
@@ -52,7 +60,7 @@ export interface DeskTalk {
 }
 export interface DeskMember {
   id: string; name: string; face: string; ready: boolean; /** ready 为假时是哪一种：没登录、没装、正在检查、用不了。 */ state?: Member["state"]; /** 能当总控。 */ lead?: true;
-  wins?: Win[]; models: { id: string; name: string; efforts?: Effort[] }[];
+  wins?: Win[]; /** 头一个是没写模型时用的。自建成员只有自己那个。 */ models: { id: string; name: string; efforts?: Effort[] }[];
 }
 export interface Desk {
   sendId?: boolean;
@@ -61,10 +69,12 @@ export interface Desk {
   lang: Lang; water?: Water; night: boolean; /** 回复正文用哪套字体，没带当 serif，和桌面设置里那一项一样。 */ font?: "serif" | "sans" | "system";
   projects: { id: string; name: string; boss: string; pinned?: boolean; /** 最近一次有动静的时间：置顶的在前，其余新的在前，和桌面一样。 */ at?: number }[];
   talks: DeskTalk[]; members: DeskMember[];
+  /** 分工表，每段对话的默认值。没带的是老版本（0.3.4 和更早）：客户端不显示分工面板，也不许发 lanes 和 talk.plan 的 mode，多一样它整句不收。 */ lanes?: DeskLane[];
 }
 /**
  * 正文或步骤被截短时带 cut，原始 id 和 add 的 from 不变。
  * on 只在 memo 上带：这一条还在共同记忆里。
+ * 我说的那句（me）带 sid，就是发送时交的编号：手机只凭它认送到。0.3.4 和更早的电脑不带。
  */
 export type DeskItem = Item & { cut?: true; on?: true };
 /** 变了哪块推哪块。正文沿用桌面的 item、add、step，只推正开着的那一段。 */
@@ -127,7 +137,14 @@ export interface DeskCalls {
   /** 替客户端叫醒同一个局域网里的另一台 Mac。sent 是发出去几个包，不代表它醒了。 */
   "wake": [{ macs: string[] }, { sent: number }];
 }
-export type RemoteCalls = Pick<Calls, OpenCall> & DeskCalls & ExtraCalls;
+/**
+ * 手机改分工：只收成员、模型和强度，null 是恢复默认。文字带不进来，免得有人往给总控的说明里塞话。
+ * mode 只认 split 和 solo，已有的对话随时能换；这段的总控当不了总控时不能换成 split。
+ * 一类里同一位同一个模型只能有一格，重了整个不收。
+ * 单独做的不收分工，只有新开一段例外：先存着，切到 split 时用它。
+ */
+type Picking<K extends "talk.send" | "talk.plan"> = [Omit<Calls[K][0], "lanes"> & { lanes?: LanePick[] | null }, Calls[K][1]];
+export type RemoteCalls = Omit<Pick<Calls, OpenCall>, "talk.send" | "talk.plan"> & { "talk.send": Picking<"talk.send">; "talk.plan": Picking<"talk.plan"> } & DeskCalls & ExtraCalls;
 export type RemoteCall = keyof RemoteCalls;
 
 /** 客户端 → 电脑。n 每次连接从 1 数起，回话带同一个 n。 */

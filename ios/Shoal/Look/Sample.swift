@@ -23,7 +23,7 @@ extension Demo {
         let members = makers.indices.map { i in
             Desktop.Member(
                 id: faces[i], name: makers[i], face: faces[i], ready: true, lead: true,
-                wins: [.init(name: .five, left: Double([38, 71, 92, 13, 21, 55][i]))],
+                wins: [.init(name: i == 1 ? .week : .five, left: Double([38, 71, 92, 13, 21, 55][i]), reset: start + Double(i + 1) * 5_400_000)],
                 models: [
                     .init(id: models[i], name: models[i], efforts: [.low, .medium, .high, .max]),
                     .init(id: "sonnet", name: "Sonnet 5.5", efforts: [.medium, .high]),
@@ -68,9 +68,27 @@ extension Demo {
             .init(id: "geo", name: T("GEO 内容"), boss: "openai"),
             .init(id: "books", name: T("读书笔记"), boss: "antigravity"),
         ]
-        let d = Desktop(
+        var d = Desktop(
             mac: .init(name: "MacBook Pro", os: "macOS", app: "Shoal"), lang: en ? .en : .zh, water: water, night: true,
             projects: projects, talks: [talk] + others, members: members)
+        if shot == .overview {
+            // 总览要看得到每一种：等点头的、有新结果的、断了的，和收起来的更早几段。
+            d.talks[8].unread = true
+            d.talks += [d.talks[3], d.talks[4], d.talks[6], d.talks[9]].enumerated().map { i, t in
+                DeskTalk(id: "o\(i)", project: "weather", title: t.title, face: t.face, boss: t.boss, who: t.who, model: t.model, effort: .high, perm: .ask,
+                         state: i == 0 ? .ask : .done, now: i == 0 ? T("运行 npm run build") : nil, since: now - (i == 0 ? 240_000 : Double(i + 4) * 86_400_000), jobs: [])
+            }
+        }
+        d.lanes = [
+            DeskLane(id: "small", name: T("简单改动"), hint: T("改一两处，看得见对错"), team: [.init(who: "claude", model: "haiku"), .init(who: "openai")]),
+            .init(id: "build", name: T("实现功能"), hint: T("新功能，要自己跑通"), team: [.init(who: "openai", model: "GPT-6.3 Astra", effort: .high), .init(who: "claude")]),
+            .init(id: "find", name: T("调研搜索"), hint: T("查资料、比方案"), team: [.init(who: "antigravity", effort: .medium)]),
+            .init(id: "check", name: T("审查找茬"), team: [.init(who: "xai", model: "Grok 4.7", effort: .high)]),
+        ]
+        if shot == .lanes, var mine = d.lanes {
+            mine[1].team = [.init(who: "claude", model: "Opus 5.5", effort: .max), .init(who: "openai", model: "GPT-6.3 Astra", effort: .high)]
+            d.talks[0].lanes = mine
+        }
         let index = others.firstIndex { $0.id == id }
         let selected = index.map { others[$0] } ?? talk
         let first = index.map { T(stories[$0].2) } ?? prompt

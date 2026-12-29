@@ -82,6 +82,38 @@ const idle = dry([key("KeyA"),advance(59),{k:"text",s:"a"},advance(59),where,sta
 assert.deepEqual(idle.map(e=>e.event === "raw" ? e.down : e.k ?? e.event),[true,"stroke","at","status",false,"status"]);
 console.log("dry: raw down/up, repeat, modifiers, release, EOF and 60s idle OK");
 
+const scene = (taps, front = 10, fail = false) => ({k:"guardScene", taps, front, fail});
+const pair = [{id:1},{id:2}], both = scene(pair);
+const text = {k:"text",s:"a"}, back = {k:"key",key:"Backspace"}, enter = {k:"key",key:"Enter"};
+const guardTrace = messages => dry(messages).map(e => {
+  if (e.k !== "keyGuard") return e.event ?? e.k;
+  assert.deepEqual(Object.keys(e).sort(), ["k","state","taps"]);
+  return e.state + e.taps;
+});
+for (const other of [[], [{id:1}], [{id:2,readonly:true}], [{id:2,enabled:false}],
+  [{id:2,owner:3}], [{id:2,target:11}], [{id:2,target:0}], [{id:2,mask:1024}], [{id:2,mask:2048}]]) {
+  assert.deepEqual(guardTrace([scene([{id:1},...other]),text]),["stroke"]);
+}
+assert.deepEqual(guardTrace([scene(pair,11),text,scene(pair.map(t=>({...t,target:0})),0),enter]),["stroke","stroke"]);
+for (const first of [text,back,enter]) {
+  assert.deepEqual(guardTrace([scene([...pair,{id:2}]),first,release,status]),["on2","stroke","off2","status"]);
+}
+assert.deepEqual(guardTrace([both,key("KeyA"),key("KeyA",false)]),["on2","raw","raw","off2"]);
+const otherApp = scene(pair.map(t=>({...t,target:11})),11);
+assert.deepEqual(guardTrace([both,text,otherApp,status,back,scene([]),status,enter]),
+  ["on2","stroke","off2","status","on2","stroke","off2","status","stroke"]);
+assert.deepEqual(guardTrace([both,text,advance(9),enter,advance(9),status,advance(1),status]),
+  ["on2","stroke","stroke","status","off2","status"]);
+assert.deepEqual(guardTrace([scene(pair,10,true),text,back,both,enter,scene([...pair,{id:3}]),enter]),
+  ["failed2","stroke","stroke","stroke","on3","stroke","off3"]);
+assert.deepEqual(guardTrace([both,text,scene([{id:1},{id:3}]),back,scene([{id:1}]),status]),
+  ["on2","stroke","off2","on2","stroke","off2","status"]);
+assert.deepEqual(guardTrace([both,click,where,{k:"text",s:""},{k:"key",key:"Bogus"},key("Bogus")]),["at"]);
+const disabled = {k:"guardScene",disabled:true};
+assert.deepEqual(guardTrace([both,text,disabled,enter,disabled,back]),
+  ["on2","stroke","stroke","off2","stroke"]);
+console.log("dry: key guard selection, first text/key/raw, release, EOF, switch, removal, idle, failure and disable OK");
+
 // 黑着的第一下只点亮，对应的抬起也没有下文，第二下才算。
 const names = list => list.map(e => e.event ?? e.k);
 const second = {...click,seq:5};

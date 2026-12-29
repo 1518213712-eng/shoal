@@ -2,18 +2,19 @@
 let oceanShader = """
 #include <metal_stdlib>
 using namespace metal;
+// bg.w、deep.w 是画布从左上角裁掉多少像素，mid.w 是看得见的那一段有半边多宽（格）。
 struct Scene { float4 size, clock, look, bg, deep, mid, lit, accent; };
 vertex float4 waterVertex(uint id [[vertex_id]]) {
     return float4(id==1 ? 3.0 : -1.0,id==2 ? 3.0 : -1.0,0,1);
 }
 float2 edge(float j, constant Scene &s) {
     float halfW=s.size.x/2;
-    float w=(halfW+8)*s.clock.z*(1+.16*sin(j*.13+1)+.09*sin(j*.31+s.clock.x*6))-2;
+    float w=(s.mid.w+8)*s.clock.z*(1+.16*sin(j*.13+1)+.09*sin(j*.31+s.clock.x*6))-2;
     return floor(float2(halfW-w,halfW+w)+.5);
 }
 fragment float4 waterFragment(float4 p [[position]], constant Scene &s [[buffer(0)]],
                               device const float *wave [[buffer(1)]], device const float4 *fish [[buffer(2)]]) {
-    float2 cell=p.xy/s.size.z;
+    float2 cell=(p.xy+float2(s.bg.w,s.deep.w))/s.size.z;
     float i=floor(cell.x), j=floor(cell.y);
     uint n=uint(j)*uint(s.size.x)+uint(i);
     float t=s.clock.y,y=j/s.size.y;

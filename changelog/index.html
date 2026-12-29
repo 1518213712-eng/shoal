@@ -1,0 +1,133 @@
+<!doctype html>
+<html data-log lang="zh-CN" data-hue="abyss" data-theme="black" data-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title data-t="更新日志 · 群游 Shoal">更新日志 · 群游 Shoal</title>
+<meta name="description" data-t-content="查看群游每个公开版本的新增功能、改进和修复。" content="查看群游每个公开版本的新增功能、改进和修复。">
+<meta property="og:type" content="website">
+<meta property="og:title" data-t-content="更新日志 · 群游 Shoal" content="更新日志 · 群游 Shoal">
+<meta property="og:description" data-t-content="查看群游每个公开版本的新增功能、改进和修复。" content="查看群游每个公开版本的新增功能、改进和修复。">
+<meta property="og:image" content="https://1518213712-eng.github.io/shoal/img/og-zh.jpg">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#050918">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' blob:; object-src 'none'; base-uri 'none'">
+<link rel="icon" href="../media/icon.webp">
+<style>[data-hue=dawn][data-theme=black]{--w-bg:#0e0925;--w-panel:#23183e;--w-deep:#241455;--w-top:#422585;--w-mid:#9050ff;--w-lit:#ffcec5;--w-accent:#ffb3c9;--w-on:#370b29}
+[data-hue=dawn][data-theme=white]{--w-bg:#fbf6ff;--w-panel:#fffaff;--w-deep:#e3d6ff;--w-top:#d9c4fd;--w-mid:#9953ee;--w-lit:#ff8064;--w-accent:#81219c;--w-on:#ffffff}
+[data-hue=reef][data-theme=black]{--w-bg:#03151a;--w-panel:#0b262c;--w-deep:#04333c;--w-top:#054049;--w-mid:#0fa3a6;--w-lit:#e8ffbf;--w-accent:#76ebd3;--w-on:#00231e}
+[data-hue=reef][data-theme=white]{--w-bg:#effbfa;--w-panel:#fdfffe;--w-deep:#bcece7;--w-top:#8bdad6;--w-mid:#18b0af;--w-lit:#f3c93b;--w-accent:#00666a;--w-on:#ffffff}
+[data-hue=ember][data-theme=black]{--w-bg:#140a17;--w-panel:#261429;--w-deep:#331036;--w-top:#641e4a;--w-mid:#c23a72;--w-lit:#ff9a62;--w-accent:#ff9d86;--w-on:#2e0a08}
+[data-hue=ember][data-theme=white]{--w-bg:#fdf6f7;--w-panel:#fffdfc;--w-deep:#f6d2dd;--w-top:#f2c0d0;--w-mid:#e0608c;--w-lit:#ff8a3c;--w-accent:#a82450;--w-on:#ffffff}
+[data-hue=abyss][data-theme=black]{--w-bg:#050918;--w-panel:#0f1733;--w-deep:#0a1a5a;--w-top:#192f8f;--w-mid:#3a5bff;--w-lit:#8cf5e6;--w-accent:#9ab8ff;--w-on:#07102f}
+[data-hue=abyss][data-theme=white]{--w-bg:#f3f5ff;--w-panel:#fdfdff;--w-deep:#cbd5ff;--w-top:#becafe;--w-mid:#4c66f7;--w-lit:#12b39f;--w-accent:#2a3dbe;--w-on:#ffffff}
+[data-hue=ink][data-theme=black]{--w-bg:#08090b;--w-panel:#1a2226;--w-deep:#0e1416;--w-top:#2f3b3f;--w-mid:#52666c;--w-lit:#dfe8ea;--w-accent:#f0f3f6;--w-on:#0d1014}
+[data-hue=ink][data-theme=white]{--w-bg:#f8fafc;--w-panel:#fffefa;--w-deep:#e2e9ee;--w-top:#c4ced6;--w-mid:#8496a2;--w-lit:#47606c;--w-accent:#0d1014;--w-on:#ffffff}
+[data-hue=dawn][data-theme=black] .sea-still{background-image:url(../img/sea-dawn-night.webp)}
+[data-hue=dawn][data-theme=white] .sea-still{background-image:url(../img/sea-dawn-day.webp)}
+[data-hue=reef][data-theme=black] .sea-still{background-image:url(../img/sea-reef-night.webp)}
+[data-hue=reef][data-theme=white] .sea-still{background-image:url(../img/sea-reef-day.webp)}
+[data-hue=ember][data-theme=black] .sea-still{background-image:url(../img/sea-ember-night.webp)}
+[data-hue=ember][data-theme=white] .sea-still{background-image:url(../img/sea-ember-day.webp)}
+[data-hue=abyss][data-theme=black] .sea-still{background-image:url(../img/sea-abyss-night.webp)}
+[data-hue=abyss][data-theme=white] .sea-still{background-image:url(../img/sea-abyss-day.webp)}
+[data-hue=ink][data-theme=black] .sea-still{background-image:url(../img/sea-ink-night.webp)}
+[data-hue=ink][data-theme=white] .sea-still{background-image:url(../img/sea-ink-day.webp)}</style>
+<link rel="stylesheet" href="../main.css">
+<script>
+(()=>{const r=document.documentElement,q=new URLSearchParams(location.search),got=(k)=>{try{return localStorage.getItem("shoal."+k)}catch{return null}},still=q.has("static");
+const w=q.get("water")||got("water"),n=q.get("night")||got("night");
+if(!still){if(["dawn","reef","ember","abyss","ink"].includes(w))r.dataset.hue=w;if(n==="0")r.dataset.theme="white"}
+if(r.hasAttribute("data-log"))return;
+const l=q.get("lang")||got("lang")||r.dataset.lang||navigator.language||"zh";const zh=/^zh/i.test(l),up=r.dataset.root;if(zh===!!up){location.replace((up||"en/")+location.search+location.hash);return}r.lang=zh?"zh-CN":"en";
+let gl=false;try{gl=!!document.createElement("canvas").getContext("webgl2")}catch{}
+const calm=still||!gl||matchMedia("(prefers-reduced-motion:reduce)").matches;
+r.classList.add("js",calm?"calm":"alive");
+if(!calm&&innerWidth>=1024&&innerHeight>=600)r.classList.add("show")})()
+</script>
+<meta property="og:url" content="https://1518213712-eng.github.io/shoal/changelog/">
+<!-- ascii-sharks license
+MIT License
+
+Copyright (c) 2026 drewdi
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+-->
+</head>
+<body class="changes">
+<div class="sea-still" aria-hidden="true"></div>
+<header id="bar"><div class="bar glass">
+  <a class="logo" href="../?lang=zh"><img src="../media/icon.webp" width="28" height="28" alt=""><b>群游</b><span>Shoal</span></a>
+  <nav aria-label="页面导航">
+    <button hidden id="mode" aria-label="切换昼夜"></button>
+    <a id="translation" href="../en/changelog/" lang="en">English</a>
+  </nav>
+  <a class="btn go" href="../?lang=zh#download">下载</a>
+</div></header>
+<main><h1>更新日志</h1><article id="v0.3.5">
+      <header><time datetime="2026-12-30">2026-12-30</time>
+      <h2><a href="#v0.3.5">v0.3.5</a></h2>
+      <a href="https://github.com/1518213712-eng/shoal/releases/tag/v0.3.5">发布说明</a></header>
+      <div><h3>新增</h3><ul><li>「分工」和「单独」在电脑和手机的对话里都能随时切换。</li><li>手机上能调整一段对话的分工，之后一直沿用，不影响分工表。</li><li>手机上点开项目先看总览：等你点头的、正在做的和最近的对话。</li><li>Codex 当总控时，能用官方的 Computer Use 操作 Mac 上的软件。</li><li>手机记住了几台电脑时，可以直接换一台，不用先断开。</li><li>iPhone App 有了开屏动画，成员干活时图标会动。</li></ul><h3>改进</h3><ul><li>iPhone App 更省电：画面不动时不再重绘，没有任务在跑时会休息。</li><li>手机发消息能看到发送过程，没发出的可以重发或放回输入框。</li><li>手机上的任务、过程和文件能一层层返回，改过的文件打开就看到改动。</li><li>派出去的任务没指定强度的，不再跟着总控用 Ultra 或 Persistent。</li></ul><h3>修复</h3><ul><li>用过 Computer Use 以后，手机打的字不会在电脑上出现两遍。</li><li>手机上换模型不会掉到最低强度，换对话时草稿和模型不会串。</li><li>手机上新开的对话会留在当前项目。</li><li>同一位成员不会在一类任务里重复接活。</li><li>切换分工或模型没存上时会提示，并恢复原来的设置。</li><li>手机和电脑重新配对后，直接回到对话。</li></ul></div></article>
+<article id="v0.3.4">
+      <header><time datetime="2026-12-28">2026-12-28</time>
+      <h2><a href="#v0.3.4">v0.3.4</a></h2>
+      <a href="https://github.com/1518213712-eng/shoal/releases/tag/v0.3.4">发布说明</a></header>
+      <div><h3>改进</h3><ul><li>总控可以把没做好的任务退回给原来的成员接着改。</li><li>中途换人时，接手的成员能看到已完成的步骤和改过的文件。</li></ul><h3>修复</h3><ul><li>断网后原样重发消息，不会再发两遍或重复派活。</li><li>新版 Grok 里的对话能在群游里看到了。</li><li>隔几天再打开 Codex 对话，也能看到新消息。</li></ul></div></article>
+<article id="v0.3.3">
+      <header><time datetime="2026-12-28">2026-12-28</time>
+      <h2><a href="#v0.3.3">v0.3.3</a></h2>
+      <a href="https://github.com/1518213712-eng/shoal/releases/tag/v0.3.3">发布说明</a></header>
+      <div><h3>改进</h3><ul><li>同一对话里多份任务出错时，可以在一张卡上一起处理。</li><li>恢复的任务会排队，每个对话最多同时做 6 份，所有对话合计最多 8 份。</li><li>在手机上查看任务多的对话更省电、更省流量。</li></ul><h3>修复</h3><ul><li>点「接着做」只会恢复刚被打断的任务，以前停掉的任务不会再一起重跑。</li><li>更新应用后，对话只有连续三次没有进展才会停下来等你。</li><li>任务文件夹被删后，总控会收到原因，任务不会反复报错。</li></ul></div></article>
+<article id="v0.3.2">
+      <header><time datetime="2026-12-28">2026-12-28</time>
+      <h2><a href="#v0.3.2">v0.3.2</a></h2>
+      <a href="https://github.com/1518213712-eng/shoal/releases/tag/v0.3.2">发布说明</a></header>
+      <div><h3>改进</h3><ul><li>额度会自动刷新，查不到时会显示上次的读数和这次没查到的原因。</li><li>长对话先显示最近一页，往上翻就能看更早的消息。</li><li>手机直连断开时会自动切到中转，网络恢复后再切回来。</li><li>登录恢复或重新联网后，对话会自动继续。</li></ul><h3>修复</h3><ul><li>两个窗口同时写草稿不会再互相覆盖，发送后马上写的下一句也不会丢。</li><li>中转站满了再上传文件不会丢掉旧文件，清空时也会保留刚到的文件。</li></ul></div></article>
+<article id="v0.3.1">
+      <header><time datetime="2026-12-25">2026-12-25</time>
+      <h2><a href="#v0.3.1">v0.3.1</a></h2>
+      <a href="https://github.com/1518213712-eng/shoal/releases/tag/v0.3.1">发布说明</a></header>
+      <div><h3>新增</h3><ul><li>手机和 Mac 遥控时可选自动、流畅或清晰，群游会记住你的选择。</li></ul><h3>改进</h3><ul><li>放大后画面一停，小字就会变清楚，最高可达 Mac 屏幕原来的分辨率。</li><li>直连时即使停了一会儿再点，画面也能更快响应。</li></ul><h3>修复</h3><ul><li>iPhone App 连上新版 Mac 客户端后也能看到清晰度选项。</li><li>在 iPhone 上放大画面再转到横屏，不会再闪出黑块。</li></ul></div></article>
+<article id="v0.3.0">
+      <header><time datetime="2026-12-25">2026-12-25</time>
+      <h2><a href="#v0.3.0">v0.3.0</a></h2>
+      <a href="https://github.com/1518213712-eng/shoal/releases/tag/v0.3.0">发布说明</a></header>
+      <div><h3>新增</h3><ul><li>用 iPhone App 或手机浏览器就能看全部对话、派活、批准请求和查看改过的文件。</li><li>手机可以当触控板和键盘，还能点亮并解锁 Mac。</li><li>除了扫码，还能在 Mac 上输入手机显示的 6 位数字来配对。</li><li>在一台 Mac 上就能查看另一台的进度并操作它的屏幕。</li><li>中转站可以在设备间传文件、照片和文字，单个文件最大 1 GB。</li><li>两台相连的 Mac 会自动同步剪贴板里的文字和图片，iPhone App 打开时也会同步。</li><li>iPhone App 会提醒你批准请求、任务完成或中断，桌面小组件还能显示任务数量。</li><li>手机和电脑都能切换中英文、五种水色和昼夜模式。</li></ul><h3>改进</h3><ul><li>额度恢复后，暂停的任务会自动接着做。</li><li>接通电源并保持开盖时，Mac 有活没做完就能在熄屏后继续工作。</li></ul><h3>修复</h3><ul><li>Mac 熄屏或锁屏后手机仍保持连接，画面会自动恢复。</li><li>回到 iPhone App 时仍在原来那页，没发出的草稿也还在。</li><li>扫码连接的设备在断开后 12 小时内回来无需重新配对。</li></ul></div></article>
+<article id="v0.1.0">
+      <header><time datetime="2026-12-24">2026-12-24</time>
+      <h2><a href="#v0.1.0">v0.1.0</a></h2>
+      <a href="https://github.com/1518213712-eng/shoal/releases/tag/v0.1.0">发布说明</a></header>
+      <div><h3>新增</h3><ul><li>群游首次公开发布。</li></ul></div></article></main>
+<script>
+const mode=document.getElementById("mode"), root=document.documentElement;
+const label=()=>{mode.textContent=root.dataset.theme==="black"?"白天":"夜晚"};
+mode.hidden=false;label();
+mode.onclick=()=>{
+  const night=root.dataset.theme==="white";
+  root.dataset.theme=night?"black":"white";
+  try{localStorage.setItem("shoal.night",night?"1":"0")}catch{}
+  label();
+};
+document.getElementById("translation").hash=location.hash;
+addEventListener("hashchange",()=>document.getElementById("translation").hash=location.hash);
+</script>
+</body></html>

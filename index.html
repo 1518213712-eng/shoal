@@ -37,9 +37,10 @@
 <link rel="stylesheet" href="main.css">
 <script>
 (()=>{const r=document.documentElement,q=new URLSearchParams(location.search),got=(k)=>{try{return localStorage.getItem("shoal."+k)}catch{return null}},still=q.has("static");
-const l=q.get("lang")||got("lang")||r.dataset.lang||navigator.language||"zh";const zh=/^zh/i.test(l),up=r.dataset.root;if(zh===!!up){location.replace((up||"en/")+location.search+location.hash);return}r.lang=zh?"zh-CN":"en";
 const w=q.get("water")||got("water"),n=q.get("night")||got("night");
 if(!still){if(["dawn","reef","ember","abyss","ink"].includes(w))r.dataset.hue=w;if(n==="0")r.dataset.theme="white"}
+if(r.hasAttribute("data-log"))return;
+const l=q.get("lang")||got("lang")||r.dataset.lang||navigator.language||"zh";const zh=/^zh/i.test(l),up=r.dataset.root;if(zh===!!up){location.replace((up||"en/")+location.search+location.hash);return}r.lang=zh?"zh-CN":"en";
 let gl=false;try{gl=!!document.createElement("canvas").getContext("webgl2")}catch{}
 const calm=still||!gl||matchMedia("(prefers-reduced-motion:reduce)").matches;
 r.classList.add("js",calm?"calm":"alive");
@@ -80,6 +81,7 @@ SOFTWARE.
     <a class="logo" href="#hero"><img src="media/icon.webp" width="28" height="28" alt=""><b data-t="群游">群游</b><span>Shoal</span></a>
     <nav data-t-aria="页面导航">
       <a href="#night" data-t="夜里">夜里</a><a href="#phone" data-t="手机">手机</a><a href="#app" data-t="iPhone App">iPhone App</a><a href="#nod" data-t="点头">点头</a><a href="#fleet" data-t="鱼群">鱼群</a><a href="#faq" data-t="问答">问答</a>
+      <a href="changelog/" data-t="更新日志">更新日志</a>
     </nav>
     <div class="tools">
       <button class="ib look" aria-expanded="false" aria-controls="look" data-t-aria="水色、昼夜和语言"><i class="wsw"></i></button>
@@ -108,8 +110,8 @@ SOFTWARE.
     <div class="intro">
       <p class="lead" data-t="群游把 Claude、Codex、Gemini、Grok 放在一处。你在 Mac 或 iPhone 上说要做什么，它们分头做完，再交回来。">群游把 Claude、Codex、Gemini、Grok 放在一处。你在 Mac 或 iPhone 上说要做什么，它们分头做完，再交回来。</p>
       <div class="acts">
-        <a class="btn go big" data-get="mac" href="https://github.com/1518213712-eng/shoal/releases/download/v0.3.4/Shoal-0.3.4-arm64.dmg"><svg class="ic" viewBox="0 0 16 16"><path d="M8 2.500v8M4.500 7.500 8 11l3.500-3.500M3 13.500h10"/></svg><span data-t="下载 Mac 版">下载 Mac 版</span></a>
-        <a class="btn go big ios" data-get="iphone" href="https://github.com/1518213712-eng/shoal/releases/download/v0.3.4/Shoal-0.3.4-unsigned.ipa"><svg class="ic" viewBox="0 0 16 16"><path d="M5 1.500h6a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1ZM7.200 12.200h1.600"/></svg><span data-t="下载 iPhone 版">下载 iPhone 版</span></a>
+        <a class="btn go big" data-get="mac" href="https://github.com/1518213712-eng/shoal/releases/download/v0.3.5/Shoal-0.3.5-arm64.dmg"><svg class="ic" viewBox="0 0 16 16"><path d="M8 2.500v8M4.500 7.500 8 11l3.500-3.500M3 13.500h10"/></svg><span data-t="下载 Mac 版">下载 Mac 版</span></a>
+        <a class="btn go big ios" data-get="iphone" href="https://github.com/1518213712-eng/shoal/releases/download/v0.3.5/Shoal-0.3.5-unsigned.ipa"><svg class="ic" viewBox="0 0 16 16"><path d="M5 1.500h6a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1ZM7.200 12.200h1.600"/></svg><span data-t="下载 iPhone 版">下载 iPhone 版</span></a>
         <p class="also"><button class="text" id="watch"><svg class="ic" viewBox="0 0 16 16"><path d="M5 3.500v9l7-4.500z"/></svg><span data-t="看短片">看短片</span></button><a class="text" href="https://github.com/1518213712-eng/shoal">GitHub</a><small data-t="免费开源。iPhone 版要自己签名">免费开源。iPhone 版要自己签名</small></p>
       </div>
     </div>
@@ -191,7 +193,7 @@ SOFTWARE.
   <h2 data-t="放它们下水。">放它们下水。</h2>
   <div class="gets">
     <div class="get" id="get-mac">
-      <a class="btn go big" data-get="mac" href="https://github.com/1518213712-eng/shoal/releases/download/v0.3.4/Shoal-0.3.4-arm64.dmg"><b data-t="下载 Mac 版">下载 Mac 版</b><small data-meta="mac">0.3.4 · 107 MB · macOS 13 以上 · Apple 芯片</small></a>
+      <a class="btn go big" data-get="mac" href="https://github.com/1518213712-eng/shoal/releases/download/v0.3.5/Shoal-0.3.5-arm64.dmg"><b data-t="下载 Mac 版">下载 Mac 版</b><small data-meta="mac">0.3.5 · 107 MB · macOS 13 以上 · Apple 芯片</small></a>
       <ol class="steps">
         <li><b data-t="拖进应用程序">拖进应用程序</b><span data-t="打开 .dmg，把「群游」拖进 Applications。">打开 .dmg，把「群游」拖进 Applications。</span></li>
         <li><b data-t="先双击一次">先双击一次</b><span data-t="没有经过苹果公证，系统会拦一下。关掉提示。">没有经过苹果公证，系统会拦一下。关掉提示。</span></li>
@@ -199,7 +201,7 @@ SOFTWARE.
       </ol>
     </div>
     <div class="get" id="get-iphone">
-      <a class="btn go big" data-get="iphone" href="https://github.com/1518213712-eng/shoal/releases/download/v0.3.4/Shoal-0.3.4-unsigned.ipa"><b data-t="下载 iPhone 版">下载 iPhone 版</b><small data-meta="iphone">0.3.4 · 20 MB · iOS 26 以上</small></a>
+      <a class="btn go big" data-get="iphone" href="https://github.com/1518213712-eng/shoal/releases/download/v0.3.5/Shoal-0.3.5-unsigned.ipa"><b data-t="下载 iPhone 版">下载 iPhone 版</b><small data-meta="iphone">0.3.5 · 22 MB · iOS 26 以上</small></a>
       <ol class="steps">
         <li><b data-t="自己签名">自己签名</b><span data-t="安装包没有签名。用你的 Apple 账号和签名工具签一次，装进手机。">安装包没有签名。用你的 Apple 账号和签名工具签一次，装进手机。</span></li>
         <li><b data-t="信任自己的账号">信任自己的账号</b><span data-t="在「设置 › 通用 › VPN 与设备管理」。">在「设置 › 通用 › VPN 与设备管理」。</span></li>
@@ -217,11 +219,12 @@ npm run dev</pre><button class="btn" id="copy" data-t="复制命令">复制命�
 <section id="faq"><h2 data-t="常见问题">常见问题</h2><div class="qa"><details><summary data-t="夜里会不会停？">夜里会不会停？</summary><p data-t="额度用完，活会停下来等，恢复了自己接着做，屏幕黑着也一样。Mac 要接着电源，或者电池剩 20% 以上；合上盖子会睡。">额度用完，活会停下来等，恢复了自己接着做，屏幕黑着也一样。Mac 要接着电源，或者电池剩 20% 以上；合上盖子会睡。</p></details><details><summary data-t="熄屏以后还能连吗？">熄屏以后还能连吗？</summary><p data-t="能，手机随时可以把屏幕点亮。锁着的话，输这台 Mac 的登录密码解锁。">能，手机随时可以把屏幕点亮。锁着的话，输这台 Mac 的登录密码解锁。</p></details><details><summary data-t="关机能叫醒吗？">关机能叫醒吗？</summary><p data-t="不能，要有人到电脑前按开机键。">不能，要有人到电脑前按开机键。</p></details><details><summary data-t="iPhone 版怎么装？">iPhone 版怎么装？</summary><p data-t="安装包没有签名，要用自己的 Apple 账号和签名工具装，iOS 26 起。免费账号签一次管 7 天，到期再签。">安装包没有签名，要用自己的 Apple 账号和签名工具装，iOS 26 起。免费账号签一次管 7 天，到期再签。</p></details><details><summary data-t="手机要装东西吗？">手机要装东西吗？</summary><p data-t="不用，手机浏览器打开就能对话、批准、操控。用固定地址时，把网页加到主屏幕，也能收提醒。">不用，手机浏览器打开就能对话、批准、操控。用固定地址时，把网页加到主屏幕，也能收提醒。</p></details><details><summary data-t="人在外面能连吗？">人在外面能连吗？</summary><p data-t="能，经 Cloudflare 的隧道，用临时网址或你自己的域名。内容是加密的，群游没有自己的服务器。">能，经 Cloudflare 的隧道，用临时网址或你自己的域名。内容是加密的，群游没有自己的服务器。</p></details><details><summary data-t="中转站的东西存在哪？">中转站的东西存在哪？</summary><p data-t="存在你正看着的那台 Mac 上，每台各有一份。单个最大 1 GB，7 天后自动清掉。">存在你正看着的那台 Mac 上，每台各有一份。单个最大 1 GB，7 天后自动清掉。</p></details><details><summary data-t="哪些会先问我？">哪些会先问我？</summary><p data-t="AI 提出要运行命令、改文件时，会停下来等你点头。它没提就做的群游拦不住，重要的文件夹请先备份。">AI 提出要运行命令、改文件时，会停下来等你点头。它没提就做的群游拦不住，重要的文件夹请先备份。</p></details><details><summary data-t="哪些机器能用？">哪些机器能用？</summary><p data-t="Mac 要 macOS 13 起、Apple 芯片，iPhone App 要 iOS 26 起。别的手机用浏览器。">Mac 要 macOS 13 起、Apple 芯片，iPhone App 要 iOS 26 起。别的手机用浏览器。</p></details></div></section>
 </main>
 <footer>
+  <a href="changelog/" data-t="更新日志">更新日志</a>
   <a href="https://github.com/1518213712-eng/shoal">GitHub</a><a href="https://github.com/1518213712-eng/shoal/releases">Releases</a><a href="LICENSE-ascii-sharks.txt" data-t="鲨鱼画法的许可">鲨鱼画法的许可</a><a href="NotoSansSC-OFL.txt" data-t="字体许可">字体许可</a>
   <p data-t="Apache 2.0 许可。群游与各 AI 厂商没有隶属关系，名称和图标归各自所有。">Apache 2.0 许可。群游与各 AI 厂商没有隶属关系，名称和图标归各自所有。</p>
 </footer>
 <canvas id="near" aria-hidden="true"></canvas>
 <noscript><p class="nojs">Claude · 大锤头鲨<br>Codex · 灰鲭鲨<br>Antigravity · 长尾鲨<br>Grok · 大白鲨<br>OpenCode · 虎鲨<br>Kimi · 豹纹鲨<br>千问 · 鲸鲨<br>MiniMax · 护士鲨<br>WorkBuddy · 锤头鲨<br><a href="en/">English</a></p></noscript>
-<script>window.RELEASE={"mac":{"version":"0.3.4","url":"https://github.com/1518213712-eng/shoal/releases/download/v0.3.4/Shoal-0.3.4-arm64.dmg","size":"107 MB","minOS":"macOS 13","arch":"Apple 芯片"},"iphone":{"version":"0.3.4","url":"https://github.com/1518213712-eng/shoal/releases/download/v0.3.4/Shoal-0.3.4-unsigned.ipa","size":"20 MB","minOS":"iOS 26"}};window.SHOTS={"alert":"widget-lock","widget":"widget-home","chat":"app-chat","screen":"app-screen","shelf":"app-shelf","unlock":"app-unlock"};</script>
+<script>window.RELEASE={"mac":{"version":"0.3.5","url":"https://github.com/1518213712-eng/shoal/releases/download/v0.3.5/Shoal-0.3.5-arm64.dmg","size":"107 MB","minOS":"macOS 13","arch":"Apple 芯片"},"iphone":{"version":"0.3.5","url":"https://github.com/1518213712-eng/shoal/releases/download/v0.3.5/Shoal-0.3.5-unsigned.ipa","size":"22 MB","minOS":"iOS 26"}};window.SHOTS={"alert":"widget-lock","widget":"widget-home","chat":"app-chat","screen":"app-screen","shelf":"app-shelf","unlock":"app-unlock"};</script>
 <script src="main.js" defer></script>
 </body></html>

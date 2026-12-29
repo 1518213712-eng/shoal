@@ -44,11 +44,11 @@
 
 ## 看界面的脚本
 
-都起冻结在 `/tmp/shoal-base` 的演示后台（`SHOAL_BASE` 可以换地方）和一个无头浏览器，用随机端口和临时主目录，跑完自己收走。共用的部分在 `parts/browser.mjs`。
+在仓库根目录先设 `export SHOAL_BASE="$PWD"`，用当前代码起演示后台和一个无头浏览器，用随机端口和临时主目录，跑完自己收走。共用的部分在 `parts/browser.mjs`。
 
 | 命令 | 做什么 |
 | --- | --- |
-| `node app/src/parts/controls.mjs` | 找自带控件和中英文粗细不一的字，`--old` 查冻结的那份作对照 |
+| `node app/src/parts/controls.mjs` | 找自带控件和中英文粗细不一的字，用 `--old` 对照旧版前要先在系统临时目录 /tmp 下备好名为 shoal-base 的旧版构建 |
 | `node app/src/parts/keys.mjs` | 只用键盘走配对码、折叠、菜单、确认框和中转站 |
 | `node app/src/parts/shots.mjs <目录> <词>` | 拍图，量确认框，查溢出。词按名字筛，例如 `中文-深`；`其它,中文-深` 拍没列进清单的页 |
 

@@ -31,11 +31,11 @@ node site/serve.mjs 4860     # 只听本机，支持视频分段读取
 ## 换东西
 
 - **安装包**：改 `release.json`。`mac` 和 `iphone` 各写 version、url、size、minOS、arch；哪一栏没写版本或地址，那个按钮就不出现。`size` 是给人看的字，发布时照实际大小改。
-- **iPhone App 截图**：放进 `dist/ios/look/eight/site/`（`widget-lock`、`widget-home`、`app-chat`、`app-screen`、`app-shelf`、`app-unlock`，各 `-zh.png`、`-en.png`），重新打包就换上。没有这几张时用 `dist/ios/look/seven/` 的顶着；小组件没有顶替图，那一停先不出现。压好的在 `src/app-shots/`，`from.json` 记着各自从哪张来。
+- **iPhone App 截图**：放进 `dist/ios/look/eight/site/`（`widget-lock`、`widget-home`、`app-chat`、`app-screen`、`app-shelf`、`app-unlock`，各 `-zh.png`、`-en.png`），重新打包就换上。同一组中英文原图齐了才换，缺图时沿用仓库里的压缩图。压好的在 `src/app-shots/`，`from.json` 记着各自从哪张来。
 - **短片**：同名换掉 `media/film/{wide,tall}-{zh,en}` 的 `.mp4`、`.vtt`、`-poster.webp`，重新打包。
 - **文案**：改完跑一次 `python3 site/tools/fonts.py`（要 fontTools 和 brotli），把新字收进自带字体。
 - **水色或鱼**：改完跑 `node site/src/page/art.mjs` 重出底图、分享图和主图（要 cwebp）；后面写 `sea`、`share`、`hero` 只出那一样。
-- **README 的图**：软件界面变了跑 `site/tools/capture.sh`，拍好的在 `media/shots/`，分享图和主图也跟着重拼。只补一套写 `site/tools/capture.sh shots en black`。
+- **README 的图**：软件界面变了跑 `site/tools/capture.sh`，重拍电脑和手机网页，图片放在 `media/shots/`，分享图和主图也跟着重拼。要换 iPhone 截图，先用模拟器跑 `site/tools/app-take.sh shots`。只补一套写 `site/tools/capture.sh shots en black`。
 
 ## 更新日志
 

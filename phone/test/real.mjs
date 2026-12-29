@@ -1,5 +1,5 @@
 // nice -n 10 node phone/test/real.mjs check | layout [宽 …]
-// 真实数据才会露出来的毛病，对着 ?demo&case=… 那几份走一遍。编号是 dist/audit/real/结果.md 里从上往下数的第几条。
+// 真实数据才会露出来的毛病，对着 ?demo&case=… 那几份走一遍。
 import { strict as assert } from "node:assert";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import http from "node:http";

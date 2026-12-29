@@ -1,6 +1,6 @@
 // iPhone App 那一章用的真截图。node site/build.mjs 每次先看一眼：
-// dist/ios/look/eight/site/ 里有新拍的就换成新的，没有就用 seven/ 里现成的，两边都没有就留着仓库里上一回那份。
-// 小组件只有 eight/site/ 里有，没拍到那一格就不出现。
+// dist/ios/look/eight/site/ 里有新拍的就换成新的，中英文要齐全。没有新图时沿用仓库里的压缩图。
+// 只有尚未用过新图的项目才尝试导入旧版原图。
 import { execFileSync } from "node:child_process"; import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises"; import path from "node:path";
 const here = import.meta.dirname, root = path.resolve(here, "../../.."), store = path.join(here, "../app-shots"), fresh = path.join(root, "dist/ios/look/eight/site"), old = path.join(root, "dist/ios/look/seven");
 /** 名字 → 新拍的叫什么，没到之前拿哪一张顶。 */

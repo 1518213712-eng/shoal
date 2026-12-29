@@ -38,7 +38,9 @@ def review(name):
     with Image.open(poster) as m: need(m.size == (w,h) and m.format == 'WEBP', '封面尺寸')
     lufs, peak = loud(path)
     need(abs(lufs+14) <= .5, f'响度 {lufs}')
-    source = loud(Path('dist/score/film-mix.wav')); need(abs(source[0]+14) <= .3 and source[1] <= -1, f'原声轨 {source}'); need(peak <= -1, f'成片真峰值 {peak}')
+    if source is not None:
+        need(abs(source[0]+14) <= .3 and source[1] <= -1, f'原声轨 {source}')
+    need(peak <= -1, f'成片真峰值 {peak}')
     vtt = (OUT/f'{name}.vtt').read_text()
     times = re.findall(r'(\d\d):(\d\d):([\d.]+) --> (\d\d):(\d\d):([\d.]+)', vtt)
     spans = [(int(a)*3600+int(b)*60+float(c), int(d)*3600+int(e)*60+float(f)) for a,b,c,d,e,f in times]
@@ -64,12 +66,18 @@ def review(name):
     gaps = [(b-a,a) for a,b in zip([0,*big],[*big,N])]; still, since = max(gaps); need(still <= 60, f'{since} 帧起 {still} 帧没有大变化')
     return dict(name=name,bad=bad,size=size,poster=poster.stat().st_size,lufs=lufs,peak=peak,beat=beat,off=max(abs(g-f) for _,f,g in beat),still=still,darkest=round(float(mean.min()),1))
 
+mix = Path('dist/score/film-mix.wav')
+source = loud(mix) if mix.exists() else None
 names = sys.argv[1:] or ['wide-zh','tall-zh','wide-en','tall-en']
 with ThreadPoolExecutor(4) as pool: got = list(pool.map(review,names))
-words = [f'{p}:{i}' for p in [*Path('site/tools/film').iterdir(),Path('site/tools/score/cues.json'),Path('site/tools/score/film.py'),Path('site/tools/app-take.sh'),*Path('dist/take').glob('*.py'),*OUT.glob('*.vtt')] if p.is_file() and p.name != 'check.py' for i,line in enumerate(p.read_text().splitlines(),1) if OLD.search(line)]
+words = [f'{p}:{i}' for p in [*Path('site/tools/film').iterdir(),Path('site/tools/score/cues.json'),Path('site/tools/score/film.py'),Path('site/tools/app-take.sh'),*Path('site/tools/take').glob('*.py'),*OUT.glob('*.vtt')] if p.is_file() and p.name != 'check.py' for i,line in enumerate(p.read_text().splitlines(),1) if OLD.search(line)]
 rows = ['# 群游官网短片验收','',f'{N} 帧，30 帧每秒，{SECONDS:.4f} 秒。每项都从成片里量。','','|版本|字节|封面|LUFS|dBTP|拍点最大偏差|最长没有大变化|最暗一帧|结果|','|---|---:|---:|---:|---:|---:|---:|---:|---|']
 rows += [f"|{g['name']}|{g['size']:,}|{g['poster']:,}|{g['lufs']}|{g['peak']}|{g['off']} 帧|{g['still']} 帧|{g['darkest']}|{'过' if not g['bad'] else '；'.join(g['bad'])}|" for g in got]
 rows += ['',f"旧功能的词：{len(words)} 处 {' '.join(words)}",'','|事件|节拍表|'+'|'.join(g['name'] for g in got)+'|','|---|---:|'+'---:|'*len(got)]
 rows += [f'|{b[0]}|{b[1]}|'+'|'.join(str(g['beat'][i][2]) for g in got)+'|' for i,b in enumerate(got[0]['beat'])]
+if source is None:
+    rows.append('缺少原声轨，未核对混音文件响度和峰值。')
+    print(rows[-1])
+WORK.mkdir(parents=True, exist_ok=True)
 (WORK/'验收.md').write_text('\n'.join(rows)+'\n'); print('\n'.join(rows[4:12+len(got)-4]))
 sys.exit(bool(words or any(g['bad'] for g in got)))

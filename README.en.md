@@ -164,7 +164,7 @@ flowchart TB
 
 The hub manages projects, conversations and assignments. Every AI works through a CLI that you installed and signed in to yourself. For API connections, the CLI sends its requests through a relay on your Mac. Phones connect through a separate gateway.
 
-The design notes are in Chinese: [scheduling and approvals](docs/design.md), [accounts and quotas](docs/accounts.md), [remote control](docs/remote.md), [display and unlock](docs/power.md), [Shelf and clipboard](docs/tray.md).
+The [documentation index](docs/README.md) and design notes are in Chinese. See [scheduling and approvals](docs/design.md), [accounts and quotas](docs/accounts.md), [remote control](docs/remote.md), [display and unlock](docs/power.md), [Shelf and clipboard](docs/tray.md).
 
 ## Privacy and security
 

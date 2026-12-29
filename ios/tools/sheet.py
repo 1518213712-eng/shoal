@@ -15,4 +15,5 @@ for n, l in enumerate(lines):
     x = gap
     for i, name in l:
         sheet.paste(i, (x, gap + n * (row + 30))); d.text((x, gap + n * (row + 30) + row + 6), name, fill="#c8ccd4"); x += i.width + gap
+Path(out).parent.mkdir(parents=True, exist_ok=True)
 sheet.save(out, quality=88); print(sheet.size)

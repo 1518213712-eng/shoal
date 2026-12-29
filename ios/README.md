@@ -178,20 +178,6 @@ Mac 负载波动很大，单次能量变化不能作为节电比例。表中静�
 
 复核时使用同一台自建模拟器和独用的临时编译目录。`zsh ios/test.sh unit` 263 项通过，`npm run typecheck` 退出 0，`node_modules/.bin/vitest run hub/src/remote --maxWorkers=3 --minWorkers=1` 18 个文件、301 项通过。
 
-#### 改动位置
-
-| 文件 | 行号 |
-|---|---|
-| `Shoal/Views/Model.swift` | 75、105–110、173–194、266–275、305–347、557–641 |
-| `Shoal/Link/Picture.swift` | 13–16 |
-| `Shoal/Look/Sea.swift` | 100–185、280–295（停水、追着玻璃画） |
-| `Shoal/Link/RemoteClient.swift` | 52–67、96–97、176–178、382–411、451、501、576–589、633–641、698、954–978、995–1014、1135、1229–1250、1296 |
-| `Shoal/More/KeepAlive.swift`、`WidgetFeed.swift` | 1–81、4–81 |
-| `ShoalTests/PowerTests.swift`、`ClientTests.swift`、`ReturnTests.swift`、`WidgetTests.swift` | 1–66、261–292、122–136、46–86 |
-| `tools/power.sh`、`README.md` | 1–156、45、126 起 |
-| `../hub/src/remote/remote.ts`、`wire.test.ts` | 764、838–874、1006、1482–1501 和 416、437–444、472、715–736 |
-| `../docs/remote.md` | 34–37、172、233 |
-
 ## 装上真机以后试
 
 模拟器说明不了的都在这儿，照着走一遍：

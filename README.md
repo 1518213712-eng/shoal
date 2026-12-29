@@ -164,7 +164,7 @@ flowchart TB
 
 后台管项目、对话和派活。各家 AI 都通过你自己安装、自己登录的命令行工作，API 连接由命令行经本机中转发出。手机走单独的网关。
 
-设计细节见[调度和审批](docs/design.md)、[账号和额度](docs/accounts.md)、[手机遥控](docs/remote.md)、[点亮和解锁](docs/power.md)、[中转站和剪贴板](docs/tray.md)。
+[文档索引](docs/README.md)里列出了全部说明。设计细节见[调度和审批](docs/design.md)、[账号和额度](docs/accounts.md)、[手机遥控](docs/remote.md)、[点亮和解锁](docs/power.md)、[中转站和剪贴板](docs/tray.md)。
 
 ## 隐私和安全
 

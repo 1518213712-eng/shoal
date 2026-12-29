@@ -94,7 +94,7 @@
 
 所有命令在临时 HOME、SHARK_HOME 下以 `nice -n 10` 运行。改动涉及 `pool/store.ts`、`pool/segments.ts`、`pool/import.ts`、`pool/parts/projects.ts`、`app/src/live.ts`、store、segments、live 三份测试、`product/en-thread.ts` 和本文。
 
-- `npx vitest run hub/src/pool app/src/live --maxWorkers=2 --minWorkers=1`。segments 测试用独立数组对照 2,200 步增改删、整份替换、读写失败、合并和重开。store 测试覆盖子线、项目表、对话状态的半写和换名失败，以及追加时写满、同步失败和重试。另跑 `npx tsc -p tsconfig.json --noEmit`、`node tools/i18n.mjs`。
-- 复核副本用 `bash _review/run storage`、`bash _review/run live` 和 recovery.test.ts 的 project 用例。读错后仍能取得完整历史，清理失败后保留后续写入，退版保留冲突行的新时间，撤回消息没有随旧页返回，新建项目可立即重开。
-- `bash _review/run kill` 的临时副本增加清理失败后同步追加、合并删除后重开两组。注入写满后即使未推送也结束子进程。八组各 30 次随机数据，共 240 次 SIGKILL，逐次检查已确认内容、重复 id 和删除项，异常均为零。流式组在推送后立即强杀，30 次未提交的增量均未持久化。
+- `npx vitest run hub/src/pool app/src/live.test.ts --maxWorkers=2 --minWorkers=1`。segments 测试用独立数组对照 2,200 步增改删、整份替换、读写失败、合并和重开。store 测试覆盖子线、项目表、对话状态的半写和换名失败，以及追加时写满、同步失败和重试。另跑 `npx tsc -p tsconfig.json --noEmit`、`node tools/i18n.mjs`。
+- 读错后仍能取得完整历史，清理失败后保留后续写入，退版保留冲突行的新时间，撤回消息没有随旧页返回，新建项目可立即重开。
+- 异常退出测试覆盖清理失败后同步追加、合并删除后重开两组。注入写满后即使未推送也结束子进程。八组各 30 次随机数据，共 240 次 SIGKILL，逐次检查已确认内容、重复 id 和删除项，异常均为零。流式组在推送后立即强杀，30 次未提交的增量均未持久化。
 - `node tools/try/open.mjs` 用 10.70 MB 正文，改前与最终复跑打开 CPU 中位为 19.9 和 10.3 ms，均传 102 条、293 KB。连续说 30 秒正文写入 8,812 和 9,334 B，后台 CPU 为 274.2 和 209.2 ms。高负载下两次修复后测得最长停顿 245.6 和 398.5 ms，墙钟结果有波动。

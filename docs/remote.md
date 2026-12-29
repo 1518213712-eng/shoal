@@ -221,7 +221,7 @@ Computer Use 操作应用时或操作结束后，同一应用可能留有多个�
 
 `StageController` 已自动调用 `pointer.layer.attach(surface)`。新页面从 `phone/src/pointer.ts` 导入 `pointer`，将同一个 layer 再次 attach 到随视频一起变换的容器即可换挂。手动画时用 `layer.show({x,y}, "arrow" | "text" | "hand")`，隐藏用 `layer.hide()`，销毁用 `layer.detach()`。容器须有定位上下文，图层不拦截事件，不需要改 DOM 模板或 CSS。
 
-`bash native/input/build.sh` 后运行 `SHARK_HOME=$(mktemp -d) node phone/test/feel.mjs 指针`。只使用 `--dry-run`，不会发事件、查权限或录屏。基线是 `dist/feel/before.json` 中改前的触摸回放，最新逐包记录、Chrome 计时、假采集源的回执与助手打印数据也写入同目录。延迟和丢包用模拟链路，不能据此推断真实网络、屏幕扫描和真机丢帧率。
+`bash native/input/build.sh` 后运行 `SHARK_HOME=$(mktemp -d) node phone/test/feel.mjs 指针`。只使用 `--dry-run`，不会发事件、查权限或录屏。最新逐包记录、Chrome 计时、假采集源的回执与助手打印数据写入 `dist/feel/`。要比较改动前后，先把改前生成的 `after.json` 另存为同目录的 `before.json`，没有基线时只测当前版本。延迟和丢包用模拟链路，不能据此推断真实网络、屏幕扫描和真机丢帧率。
 
 ### 直连断了自己回来，中转给操作让路
 
@@ -359,7 +359,7 @@ App 重连恢复对话时先取最新一页，往前翻页时按编号去重。�
 
 ### 验收
 
-`phone/test/run.mjs`：用无头 Chrome（CDP，参考仓库里别的脚本的写法，Chrome 在 `/Applications/Google Chrome.app`）起一个最小的假网关（直接用 `shared/secure.ts`），一个标签页开 `shell/capture/index.html?fake`，一个标签页用 390×844 触摸模拟开手机网页，走一遍：等允许 → 出画面（直连）→ 轻点、滑动、双指、打中文、快捷键，核对假网关收到的 `InputMsg` → 断线重连 → 强制中转也能出画面。截图存到 `phone/shots/`，自己看一遍再交。
+`phone/test/run.mjs`：用无头 Chrome（CDP，参考仓库里别的脚本的写法，Chrome 在 `/Applications/Google Chrome.app`）起一个最小的假网关（直接用 `shared/secure.ts`），一个标签页开 `shell/capture/index.html?fake`，一个标签页用 390×844 触摸模拟开手机网页，走一遍：等允许 → 出画面（直连）→ 轻点、滑动、双指、打中文、快捷键，核对假网关收到的 `InputMsg` → 断线重连 → 强制中转也能出画面。截图默认存到系统临时目录下的 `shoal-phone-run`，可用 `OUT` 指定目录，自己看一遍再交。
 
 ## C. 固定地址和记住的手机
 

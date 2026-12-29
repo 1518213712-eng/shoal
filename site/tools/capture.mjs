@@ -302,6 +302,7 @@ async function takePhoneShots(lang, staticPort, rawRoot, themes) {
 
 async function shots(only) {
   await mkdir(SHOTS, { recursive: true });
+  await mkdir("dist/shots", { recursive: true });
   const rawRoot = await mkdtemp(path.join(tmpdir(), "shark-shot-raw-"));
   const phonePort = await freePort();
   const phoneServer = await startStatic(path.join(ROOT, "phone/dist"), phonePort);

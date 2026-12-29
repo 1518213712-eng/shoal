@@ -1,4 +1,4 @@
-// nice -n 10 node phone/test/steps.mjs check [名字开头…] | layout | shots   步骤、派出去的活、看文件；shots 出图到 OUT（默认 dist/pocket/six），桌面那张用同一份数据
+// nice -n 10 node phone/test/steps.mjs check [名字开头…] | layout | shots   步骤、派出去的活、看文件；shots 出图到 OUT（默认 dist/pocket/six）
 import { strict as assert } from "node:assert";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
@@ -20,9 +20,8 @@ const page = (await build({ entryPoints: [path.join(root, "phone/src/main.ts")],
     return { contents: src.replace(from, to), loader: "ts" };
   });
 } }] })).outputFiles[0].text;
-const desktop = task !== "shots" ? [] : (await build({ entryPoints: [path.join(root, "dist/pocket/five/audit/desktop.ts")], bundle: true, write: false, outfile: "desktop.js", loader, external: ["/f/*"], logLevel: "silent" })).outputFiles;
 
-/** 两边吃同一份数据。在页面里跑，所以自成一体。 */
+/** 在页面里跑，所以自成一体。 */
 function data(lang) {
   const zh = lang === "zh", now = Date.now(), at = now - 200000, n = (a, b) => zh ? a : b;
   const step = (id, verb, what, more = {}) => ({ id, at, verb, what, ok: true, ...more });
@@ -55,8 +54,6 @@ const server = http.createServer(async (req, res) => {
   const name = path.basename(new URL(req.url, "http://x").pathname), send = body => { res.writeHead(200, { "Content-Type": types[name.split(".").pop()] ?? types.html }); res.end(body); };
   try {
     if (name === "phone.js") return send(page);
-    if (name.startsWith("desktop.")) return send(desktop.find(f => f.path.endsWith(name)).text);
-    if (name === "desk.html") return send(`<!doctype html><link rel="stylesheet" href="/desktop.css">${(await readFile(path.join(root, "app/index.html"), "utf8")).match(/<body[\s\S]*<\/body>/)[0].replace(/<script[\s\S]*?<\/script>/g, "")}<script src="/desktop.js"></script>`);
     send(await readFile(path.join(root, name.endsWith(".woff2") ? "app/fonts/slices" : "phone/dist", name || "index.html")));
   } catch { res.writeHead(204).end(); }
 });
@@ -65,9 +62,8 @@ const tmp = await mkdtemp(path.join(os.tmpdir(), "steps-")), chrome = await laun
 await cdp.connect();
 const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" }), { sessionId: sid } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
 const js = x => evalIn(cdp, sid, x), send = (m, a = {}) => cdp.send(m, a, sid), issues = [];
-let phone = true;
-cdp.on(sid, "Runtime.exceptionThrown", e => phone && issues.push("exception " + e.exceptionDetails.exception?.description?.slice(0, 200)));
-cdp.on(sid, "Runtime.consoleAPICalled", e => { if (phone && e.type === "error") issues.push("console error"); });
+cdp.on(sid, "Runtime.exceptionThrown", e => issues.push("exception " + e.exceptionDetails.exception?.description?.slice(0, 200)));
+cdp.on(sid, "Runtime.consoleAPICalled", e => { if (e.type === "error") issues.push("console error"); });
 await send("Runtime.enable"); await send("Page.enable");
 await send("Page.addScriptToEvaluateOnNewDocument", { source: fill });
 const base = "http://127.0.0.1:" + server.address().port;
@@ -223,21 +219,6 @@ async function shots() {
   await media("dark");
   await size(320, 740, 2); await take("窄屏320", "展开", "zh");
   await size(390, 844, 2); await take("字号200", "展开", "zh", 32); await take("字号200-派活", "派活", "en", 32);
-  // 桌面：同一份数据，失败的两步替它点开
-  phone = false; // 桌面的预览没有后台，秒表和报错都不算
-  await size(1440, 1760, 1.5, false);
-  await send("Page.navigate", { url: base + "/desk.html" });
-  await waitFor("desk", () => js("!!window.compare").catch(() => false), 8000, 50);
-  const said = await js(`(()=>{const d=(${data})("zh"),members=["claude","codex"].map((id,i)=>({id,name:["Claude","Codex"][i],base:id,harness:id,kind:"sub",state:"ready",models:[{id:"m",name:"M",efforts:["low","high"]}]}));
-    const jobs=d.jobs.map(j=>({id:j.id,ses:j.thread,who:j.who,title:j.title,lane:"dev",task:"x",steps:1,files:[],state:j.state==="cut"||j.state==="done"?"done":j.state==="ask"?"wait":"work",cut:j.why,hold:j.hold,from:j.from,to:j.to,result:j.state==="done"?j.now:undefined}));
-    const talk={id:"a0",project:"p0",boss:"claude",title:d.lines.fold[0].text,mode:"split",model:"m",effort:"high",perm:"ask",at:d.at,touched:d.now,state:"work",jobs,ses:jobs.map((j,i)=>({id:j.ses,who:j.who,model:"m",effort:"high",at:j.from,n:i+1,used:0,cap:0})),rounds:[{from:d.at}],marks:[],tokens:{},used:0,cap:0};
-    const l=d.lines,asks=[{id:"q",at:d.at,project:"p0",talk:"a0",job:"j4",who:"claude",by:"claude",kind:"run",title:"请求运行此命令",detail:"npm test"}];
-    const r=window.compare({state:{members,projects:[{id:"p0",name:"天气小站",path:"/x",boss:"claude",at:d.at,memo:[],keep:false,spend:{}}],talks:[talk],asks,settings:{lang:"zh",theme:"dark",lean:true,full:85}},lines:{a0:[l.fold[0],l.fold[1],l.fold[2],l.team[1],l.live[1]]}},"g1 a8 b2");return JSON.stringify(r)})()`);
-  console.log("desktop", said.slice(0, 300));
-  await sleep(700);
-  await js(`document.querySelector("#talk").closest("#chat")?.scrollTo(0,0)`);
-  await sleep(200);
-  await snap("桌面");
   console.log("shots", out);
 }
 try { await ({ check, layout, shots })[task](); }

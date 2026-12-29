@@ -89,7 +89,7 @@ async function measurePointer() {
   assert.deepEqual(events.filter(e=>e.event==="drag").map(e=>[e.x,e.y]),[[-1,699],[-1,699]]);
   assert.equal(events.at(-1).x,1439/1440);
 
-  const before = await read("before"), after = await traceGestures();
+  const before = await read("before").catch(e => { if (e.code !== "ENOENT") throw e; }), after = await traceGestures();
   await save("after",after);
   assert.ok(after.click.seq && after.sent.some(e=>e.lane==="motion"));
   const {build} = await import("esbuild");
@@ -152,7 +152,10 @@ async function measurePointer() {
       window.WebSocket=class {
         static OPEN=1; readyState=1; bufferedAmount=0;
         constructor(){window.sock=this;setTimeout(()=>this.onopen(),1)}
-        send(s){if(typeof s==="string") messages.push(JSON.parse(s));else pictures.push({ms:performance.now(),size:s.byteLength})}
+        send(s){if(typeof s==="string") messages.push(JSON.parse(s));else {
+          const n=pictures.push({ms:performance.now(),size:s.byteLength});
+          setTimeout(()=>this.onmessage({data:JSON.stringify({t:"ack",n,lag:1})}),1);
+        }}
       };
       window.RTCPeerConnection=class {constructor(){throw Error("relay")}};`);
     await js(await bundle("shell/capture/capture.ts","capture"));
@@ -163,13 +166,12 @@ async function measurePointer() {
         const ctx=c.getContext("2d"); ctx.fillStyle="orange";ctx.fillRect(0,0,c.width,c.height);
         const b=await (await new Promise(r=>c.toBlob(r,"image/jpeg"))).arrayBuffer();
         const out=new Uint8Array(8+b.byteLength);out.set(new Uint8Array(b),8);
-        new DataView(out.buffer).setUint32(0,1); new DataView(out.buffer).setUint32(4,b.byteLength);
+        new DataView(out.buffer).setUint32(0,1); new DataView(out.buffer).setUint32(4,b.byteLength | (width===1280 ? 0x80000000 : 0));
         return ()=>send(out.buffer);
       };
       const sharp=await draw(1920), motion=await draw(1280);
-      send(JSON.stringify({t:"start",epoch:1,display:"1",quality:"auto",ice:[]}));
+      send(JSON.stringify({t:"start",epoch:1,display:"1",quality:"auto",ice:[],still:1920}));
       sharp();await pause(300);
-      send(JSON.stringify({t:"ack",n:pictures.length}));
       motion();await pause(100);
       const at=performance.now(); motion();await pause(110);sharp();
       await pause(280);
@@ -221,7 +223,7 @@ async function measurePointer() {
   }
   const rows=[];
   for(const rtt of [20,80,150]) for(const loss of [0,2]){
-    const old=network(before,rtt,loss), current=network(after,rtt,loss);
+    const old=before && network(before,rtt,loss), current=network(after,rtt,loss);
     const wheel=await inertia(60);
     const gaps=wheel.slice(4).map((e,i)=>e.ms-wheel[i+3].ms);
     // 旧路径与新路径都在按下前注入相同的 12 逻辑点偏移。
@@ -231,8 +233,8 @@ async function measurePointer() {
     }
     const frames=timings[rtt+"-"+loss];
     const p95=k=>frames.map(f=>f[k]).sort((a,b)=>a-b)[Math.ceil(.95*frames.length)-1];
-    const row={rtt,loss,video95:p95("video"),next95:p95("nextFrame"),submitMax:Math.max(...frames.map(f=>f.submitted)),oldError:error(before),error:error(after),
-      oldGap:old.gap,gap:current.gap,mean:gaps.reduce((a,b)=>a+b,0)/gaps.length,max:Math.max(...gaps),miss:gaps.filter(g=>g>25).length};
+    const row={rtt,loss,video95:p95("video"),next95:p95("nextFrame"),submitMax:Math.max(...frames.map(f=>f.submitted)),error:error(after),
+      ...(old && {oldError:error(before),oldGap:old.gap}),gap:current.gap,mean:gaps.reduce((a,b)=>a+b,0)/gaps.length,max:Math.max(...gaps),miss:gaps.filter(g=>g>25).length};
     rows.push(row);
     await save("net-"+rtt+"-"+loss,{old,current,wheel,row});
     assert.equal(row.error,0);

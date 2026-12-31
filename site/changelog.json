@@ -7,7 +7,9 @@
         "Mac 的版本号在设置左侧。iPhone App 和手机网页的设置里能同时看到手机和所连 Mac 的版本，不一致时会提示该更新哪边。"
       ],
       "fixed": [
-        "在 Mac 上调分工时，松开滑块就会保存思考强度，滑块不再弹回去。默认分工只影响新对话，在对话里改分工只对当前对话生效，没改过的不会标成「已调整」。"
+        "在 Mac 上调分工时，松开滑块就会保存思考强度，滑块不再弹回去。默认分工只影响新对话，在对话里改分工只对当前对话生效，没改过的不会标成「已调整」。",
+        "在 Mac 分工表里拖动成员换顺序或分类，松手后不再弹回原处。对话里给总控调的思考强度也会保存。",
+        "分工表里，第三方接口成员的鲨鱼会显示各自厂商的颜色。"
       ]
     },
     "en": {
@@ -15,7 +17,9 @@
         "On Mac, the version appears on the left in Settings. On iPhone and the mobile web, Settings shows both versions and tells you whether to update your phone or your Mac."
       ],
       "fixed": [
-        "On Mac, the reasoning effort slider now saves your choice when you let go and stays put. Roster changes in a chat apply only to that chat. Defaults affect only new chats, and unchanged rosters no longer show “Customized”."
+        "On Mac, the reasoning effort slider now saves your choice when you let go and stays put. Roster changes in a chat apply only to that chat. Defaults affect only new chats, and unchanged rosters no longer show “Customized”.",
+        "On Mac, roster members stay where you drop them when you reorder them or move them between categories. Chats also remember the reasoning effort you set for the lead.",
+        "Sharks for third-party API members now use their providers’ colors in the roster."
       ]
     }
   },

@@ -7,7 +7,7 @@ import { A, call } from "./live";
 import { esc, logo, toggle } from "./bits";
 import { EFFORT } from "./state";
 import { effortOpts, modelOpts, slotOpts, tunable, usedIn, vendorOpts, type Opt, type Pick } from "./pick";
-import { grid, geo, layout, listenTable, move, narrow, slots, type Spot } from "./water";
+import { grid, geo, layout, listenTable, move, narrow, render, slots, stepWater, type Spot } from "./water";
 import { confirmDanger } from "./confirm";
 
 const X = `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.500 4.500l7 7M11.500 4.500l-7 7"/></svg>`, PLUS = `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 4v8M4 8h8"/></svg>`;
@@ -175,62 +175,167 @@ export const tableMenus: Record<string, (el: HTMLElement) => Opt[]> = {
 };
 export function unslot(el: HTMLElement) { const id = el.dataset.lane, z = el.dataset.zone as "team", l = laneOf(el), i = l[z].findIndex((s) => s.who === el.dataset.who && s.model === el.dataset.m), [s] = l[z].splice(i, 1); save(); return () => { const x = TABLE.find((y) => y.id === id); if (x && s && x[z].length < MOST) { x[z].splice(i, 0, s); save(); } }; }
 export const flip = (id: string) => { const l = TABLE.find((x) => x.id === id)!; l.how = l.how === "all" ? "auto" : "all"; save(); };
-export function initTable(tap: (s: Spot) => void, full: (t: string) => void) {
-  const mark = (to: { lane: Lane; zone: "team" | "spare" } | null) => { for (const z of document.querySelectorAll<HTMLElement>("#tags .zone")) z.classList.toggle("over", !!to && z.dataset.drop === `${to.lane.id}/${to.zone}`); document.body.classList.toggle("dragging", !!to || document.body.classList.contains("dragging") && !!to); };
-  listenTable(mark, tap, full);
-  dragRows(document.querySelector<HTMLElement>("#tags")!, mark);
+/** 捕获被收走或离开窗口时结束本次手势。只接受发起它的指针，Esc 不再传给页面。 */
+function trackDrag(id: number, move: (e: PointerEvent) => void, finish: (up?: PointerEvent) => void) {
+  const controller = new AbortController();
+  const options = { capture: true, signal: controller.signal };
+  const end = (up?: PointerEvent) => {
+    controller.abort();
+    finish(up);
+  };
+  window.addEventListener("pointermove", e => { if (e.pointerId === id) move(e); }, options);
+  window.addEventListener("pointerup", e => { if (e.pointerId === id) end(e); }, options);
+  for (const name of ["pointercancel", "lostpointercapture"] as const)
+    window.addEventListener(name, e => { if (e.pointerId === id) end(); }, options);
+  window.addEventListener("blur", () => end(), { signal: controller.signal });
+  window.addEventListener("keydown", e => {
+    if (e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    end();
+  }, options);
 }
-/** 窄窗口里没有鲨鱼，成员是一行一条的条目：按住拖到别的区，规则和宽屏拖鲨鱼一样（共用 water.ts 的 move）。 */
-function dragRows(host: HTMLElement, mark: (to: { lane: Lane; zone: "team" | "spare" } | null) => void) {
-  host.addEventListener("pointerdown", (e) => {
-    const el = (e.target as HTMLElement).closest<HTMLElement>(".slot, .mate");
-    if (!host.classList.contains("stack") || e.button || !el || (el.classList.contains("slot") && (e.target as HTMLElement).closest("button"))) return;
-    const rm = el.querySelector<HTMLElement>(".rm"), d = el.classList.contains("slot") ? { lane: rm!.dataset.lane!, zone: rm!.dataset.zone as "team", id: rm!.dataset.who!, model: rm!.dataset.m ?? "" } : { lane: "", zone: "tray" as const, id: el.dataset.who!, model: "" };
-    const x0 = e.clientX, y0 = e.clientY, box = el.getBoundingClientRect();
-    let ghost: HTMLElement | null = null, to: { lane: Lane; zone: "team" | "spare" } | null = null;
-    let marker: HTMLElement | undefined;
-    const aim = (x: number, y: number) => {
-      marker?.classList.remove("insert-before", "insert-after");
-      const z = document.elementFromPoint(x, y)?.closest<HTMLElement>(".zone"), [lane, zone] = (z?.dataset.drop ?? "").split("/");
-      const target = TABLE.find(l => l.id === lane);
-      if (!z || !target) return null;
-      const slots = [...z.querySelectorAll<HTMLElement>(".slot:not(.lift)")];
-      const index = slots.filter(c => {
-        const r = c.getBoundingClientRect();
-        return r.bottom < y || (r.top <= y && r.left + r.width / 2 < x);
-      }).length;
-      marker = slots[index] ?? slots.at(-1);
-      marker?.classList.add(index === slots.length ? "insert-after" : "insert-before");
-      return { lane: target, zone: zone as "team" | "spare", index };
+
+type Source = { lane: string; id: string; model: string; zone: Spot["zone"] };
+type Target = { lane: Lane; zone: "team" | "spare" };
+type Landing = Target & { index: number };
+const mark = (to: Target | null) => {
+  for (const z of document.querySelectorAll<HTMLElement>("#tags .zone"))
+    z.classList.toggle("over", !!to && z.dataset.drop === `${to.lane.id}/${to.zone}`);
+};
+
+/** 同区换位时，整格都代表这个名次。跨区没有原位，才按格子左右半边插入。 */
+function rank(from: number, over: number, after: boolean) {
+  if (from >= 0) return over;
+  return over + Number(after);
+}
+
+function commit(d: Source, to: Landing | null) {
+  // 推送可能换过这一行，不能把已移除的成员重新加回来。
+  if (to && d.zone !== "tray" && !TABLE.find(l => l.id === d.lane)?.[d.zone].some(s => s.who === d.id && s.model === d.model)) {
+    layout();
+    return;
+  }
+  const placed = move(d, to, to?.index ?? 0);
+  layout();
+  if (placed || (!to && d.zone !== "tray")) saveLanes();
+}
+function aimCanvas(d: Spot, x: number, y: number): Landing | null {
+  const lane = TABLE[Math.floor((y - geo.TOP) / grid.h)];
+  if (!lane || y > grid.tray || x < geo.X0) return null;
+  const zone = x < grid.spare - 28 ? "team" : "spare";
+  const col = Math.max(0, (x - grid[zone]) / grid.col);
+  const from = lane.id === d.lane && zone === d.zone ? d.i : -1;
+  const index = Math.min(lane[zone].length, rank(from, Math.floor(col), col % 1 > .5));
+  return { lane, zone, index };
+}
+
+export function initTable(tap: (s: Spot) => void, full: (t: string) => void) {
+  listenTable(mark, tap, full);
+  dragRows(document.querySelector<HTMLElement>("#tags")!);
+  const sea = document.querySelector<HTMLCanvasElement>("#sea")!;
+  // 水层先命中鲨鱼、捕获指针并负责跟手动画。分工表按格子决定落点。
+  sea.addEventListener("pointerdown", e => {
+    if (!slots.length || !sea.hasPointerCapture(e.pointerId)) return;
+    const box = sea.getBoundingClientRect();
+    const x = e.clientX - box.left, y = e.clientY - box.top;
+    const distance = (s: Spot) => Math.hypot(x - s.x + s.L / 2, y - s.y);
+    const d = slots.reduce((a,b) => distance(a) < distance(b) ? a : b);
+    let moved = false;
+    const measure = (ev: PointerEvent) => {
+      moved ||= Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) > 5;
     };
-    // 备选池在整页最下面，目标在上面：拖到页边时整页跟着滚
-    let cx = x0, cy = y0, raf = 0;
+    trackDrag(e.pointerId, measure, up => {
+      if (up) measure(up);
+      if (up && !moved) return; // 普通点击仍由水层打开菜单
+      up?.preventDefault();
+      up?.stopImmediatePropagation();
+      // 先收掉水层拖影，不能让水层再按旧的半格判定提交一遍。
+      carrying = true;
+      sea.dispatchEvent(new PointerEvent("pointercancel", {pointerId:e.pointerId}));
+      carrying = false;
+      if (sea.hasPointerCapture(e.pointerId)) sea.releasePointerCapture(e.pointerId);
+      if (up) commit(d, aimCanvas(d, up.clientX - box.left, up.clientY - box.top));
+      else layout();
+      // 名字已同步重排。水层平时会跳帧，这次必须同帧画到新格，不能等下一次定时刷新。
+      stepWater(0);
+      render(0);
+    });
+  });
+}
+
+/** 窄窗口按真实换行后的条目位置找落点。 */
+function dragRows(host: HTMLElement) {
+  host.addEventListener("pointerdown", e => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>(".slot, .mate");
+    if (!host.classList.contains("stack") || e.isPrimary === false || e.button || !el || (el.classList.contains("slot") && (e.target as HTMLElement).closest("button"))) return;
+    const rm = el.querySelector<HTMLElement>(".rm")?.dataset;
+    const d: Source = rm ? {lane:rm.lane!,zone:rm.zone as Target["zone"],id:rm.who!,model:rm.m ?? ""} :
+      {lane:"",zone:"tray",id:el.dataset.who!,model:""};
+    const box = el.getBoundingClientRect();
+    let ghost: HTMLElement | undefined, marker: HTMLElement | undefined;
+    const clear = () => marker?.classList.remove("insert-before", "insert-after");
+    const aim = (x: number, y: number): Landing | null => {
+      clear();
+      const z = document.elementFromPoint(x, y)?.closest<HTMLElement>(".zone");
+      const [id, zone] = (z?.dataset.drop ?? "").split("/");
+      const lane = TABLE.find(l => l.id === id);
+      if (!z || !lane || (zone !== "team" && zone !== "spare")) return null;
+      const items = [...z.querySelectorAll<HTMLElement>(".slot:not(.ghost)")];
+      const from = items.indexOf(el);
+      let index = items.findIndex(c => {
+        const r = c.getBoundingClientRect();
+        return r.bottom >= y && (r.top > y || x <= r.right);
+      });
+      if (index < 0) index = items.length;
+      else {
+        const r = items[index]!.getBoundingClientRect();
+        index = rank(from, index, r.top <= y && x > r.left + r.width / 2);
+      }
+      const rest = items.filter(c => c !== el);
+      marker = rest[index] ?? rest.at(-1);
+      marker?.classList.add(index >= rest.length ? "insert-after" : "insert-before");
+      return {lane,zone,index};
+    };
+    let cx = e.clientX, cy = e.clientY, raf = 0;
     const roll = () => {
-      const r = host.getBoundingClientRect(), up = r.top + 70 - cy, down = cy - (r.bottom - 70), dy = Math.max(-26, Math.min(26, up > 0 ? -up / 3 : down > 0 ? down / 3 : 0));
-      if (dy) { host.scrollTop += dy; const a = aim(cx, cy); to = a && { lane: a.lane, zone: a.zone }; mark(to); }
+      const r = host.getBoundingClientRect(), up = r.top + 70 - cy, down = cy - (r.bottom - 70);
+      const dy = Math.max(-26, Math.min(26, up > 0 ? -up / 3 : down > 0 ? down / 3 : 0));
+      if (dy) { host.scrollTop += dy; mark(aim(cx, cy)); }
       raf = requestAnimationFrame(roll);
     };
-    const run = (ev: PointerEvent) => {
+    el.setPointerCapture?.(e.pointerId);
+    carrying = true;
+    const far = (ev: PointerEvent) => Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) >= 6;
+    trackDrag(e.pointerId, ev => {
       cx = ev.clientX; cy = ev.clientY;
-      if (!ghost && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 6) return;
-      if (!ghost) { ghost = el.cloneNode(true) as HTMLElement; ghost.inert = true; ghost.classList.add("ghost"); ghost.style.cssText = `position:fixed;left:${box.left}px;top:${box.top}px;width:${box.width}px;pointer-events:none;z-index:30;opacity:.9`; host.append(ghost); el.classList.add("lift"); document.body.classList.add("dragging"); carrying = true; raf = requestAnimationFrame(roll); }
-      ghost.style.transform = `translate(${ev.clientX - x0}px,${ev.clientY - y0}px)`;
-      const a = aim(ev.clientX, ev.clientY); to = a && { lane: a.lane, zone: a.zone }; mark(to);
-    };
-    const end = (ev: PointerEvent) => {
-      window.removeEventListener("pointermove", run); window.removeEventListener("pointerup", end); window.removeEventListener("pointercancel", end);
-      cancelAnimationFrame(raf); carrying = false;
-      if (!ghost) return;
-      const a = ev.type === "pointerup" ? aim(ev.clientX, ev.clientY) : null;
-      marker?.classList.remove("insert-before", "insert-after");
-      ghost.remove(); el.classList.remove("lift"); mark(null); document.body.classList.remove("dragging");
-      // 拖过就不算点：把紧跟着的那一下点击吃掉
-      const stop = (c: Event) => c.stopPropagation(); window.addEventListener("click", stop, true); setTimeout(() => window.removeEventListener("click", stop, true), 60);
-      // 手势被系统收走（来电、切桌面、触摸变成滚动）不是放手，照原样留着
-      if (ev.type !== "pointerup") return;
-      const i = a?.index ?? 0;
-      move(d, a && { lane: a.lane, zone: a.zone }, i); save();
-    };
-    window.addEventListener("pointermove", run); window.addEventListener("pointerup", end); window.addEventListener("pointercancel", end);
+      if (!ghost && !far(ev)) return;
+      if (!ghost) {
+        ghost = el.cloneNode(true) as HTMLElement;
+        ghost.inert = true;
+        ghost.classList.add("ghost");
+        ghost.style.cssText = `position:fixed;left:${box.left}px;top:${box.top}px;width:${box.width}px;pointer-events:none;z-index:30;opacity:.9`;
+        host.append(ghost);
+        el.classList.add("lift");
+        raf = requestAnimationFrame(roll);
+      }
+      ghost.style.transform = `translate(${cx-e.clientX}px,${cy-e.clientY}px)`;
+      mark(aim(cx, cy));
+    }, up => {
+      cancelAnimationFrame(raf);
+      carrying = false;
+      if (el.hasPointerCapture?.(e.pointerId)) el.releasePointerCapture(e.pointerId);
+      if (up && !ghost && !far(up)) return;
+      const to = up ? aim(up.clientX, up.clientY) : null;
+      clear();
+      ghost?.remove();
+      el.classList.remove("lift");
+      mark(null);
+      if (!up) return layout();
+      const stop = (c: Event) => c.stopPropagation();
+      window.addEventListener("click", stop, true);
+      setTimeout(() => window.removeEventListener("click", stop, true), 0);
+      commit(d, to);
+    });
   });
 }

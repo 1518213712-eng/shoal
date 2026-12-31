@@ -29,6 +29,7 @@ import { who, hintOf, stuck, setPick, drawBox } from "./composer";
 import { selectProject } from "./pages";
 import { toast } from "./notice";
 import { modeOf, requestMode } from "../mode";
+import { modelKey, writeError, writePlan } from "./plan-writes";
 import { submit } from "./send";
 
 // ---------- 弹出的单子 ----------
@@ -164,7 +165,7 @@ export const PANELS: Record<string, () => string> = {
       : "";
     return (
       `<h4>${esc(S.who === "solo" ? tr("{name} 的模型", { name: ai(id).name }) : tr("总控 {name} 的模型", { name: ai(id).name }))}` +
-      `</h4><div class="roll"><ul>${
+      `</h4>${S.to === "same" && S.talk && writeError(modelKey(S.talk)) ? `<button type="button" class="btn" data-act="retryModel">${tr("重试")}</button>` : ""}<div class="roll"><ul>${
         l
           .map(
             (m) =>
@@ -345,10 +346,20 @@ document.addEventListener("submit", (e) => {
     })
     .catch(say);
 });
+export async function saveModel() {
+  const own = S.own;
+  if (S.to !== "same" || !own || own.talk !== S.talk) return;
+  const key = modelKey(own.talk), change = { talk: own.talk, ...own.pick };
+  const retry = !!writeError(key);
+  await writePlan(key, () => call("talk.plan", change));
+  if (S.own === own && (retry || writeError(key)) && popOpen($("#model"))) repanel();
+}
+
 document.addEventListener("effort", (e) => {
   const detail = (e as CustomEvent<number | { value: number; lane: number; index: number }>).detail;
   if (typeof detail === "number") {
     setPick({ effort: steps(who())[detail]! });
+    void saveModel();
     drawBox();
     return;
   }

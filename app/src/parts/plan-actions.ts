@@ -5,7 +5,7 @@ import { planMenu, cycleSpeed } from "../plan";
 import { type Opt, fastAvailable } from "../pick";
 import { still, openWith } from "../pop";
 import { workerSlotMenu } from "./workers";
-import { openPop, plan, PANELS, savePlan, repanel } from "./panels";
+import { openPop, plan, PANELS, savePlan, saveModel, repanel } from "./panels";
 
 export const planActions: Record<string, (id: string, el: HTMLElement) => void> = {
   lead: (id) => {
@@ -59,5 +59,6 @@ export const planActions: Record<string, (id: string, el: HTMLElement) => void> 
     next(menu);
   },
   resetPlan: () => void savePlan(true),
+  retryModel: () => void saveModel(),
   retryPlan: () => void savePlan(plan.retryReset),
 };

@@ -457,3 +457,30 @@ it("分工来源：总览、按钮和每格区分未调、默认变化、调过�
     check(TABLE, undefined, false);
   } finally { destination.mockReturnValue({ kind: "new" }); }
 });
+
+it.each([true,false])("拖强度时 Esc 只撤销当前手势，放手不保存，分工格=%s", async plan => {
+  const win=new EventTarget(), pop=new EventTarget(), s=new EventTarget();
+  let k="0";
+  Object.assign(s,{ownerDocument:{defaultView:win},dataset:{names:"低|高|最高",...(plan?{planLane:"0",planIndex:"0"}:{})},
+    style:{getPropertyValue:()=>k,setProperty:(_:string,x:string)=>{k=x}},
+    setPointerCapture(){},hasPointerCapture:()=>true,releasePointerCapture(){},focus(){},
+    querySelectorAll:()=>[],setAttribute(){},classList:{add(){},remove(){}},
+    getBoundingClientRect:()=>({left:0,width:232})});
+  Object.assign(pop,{closest:(q:string)=>q===".effort"?s:null});
+  const dispatchEvent=vi.fn();
+  vi.stubGlobal("window",win);
+  vi.stubGlobal("document",{querySelector:(q:string)=>q==="#pop"?pop:null,dispatchEvent});
+  vi.stubGlobal("getComputedStyle",()=>({getPropertyValue:()=>"16"}));
+  vi.stubGlobal("CustomEvent",Event);
+  try{
+    const {initPop}=await import("./pop");
+    initPop();
+    const e=(type:string,x:number)=>Object.assign(new Event(type,{cancelable:true}),{key:"Escape",pointerId:3,button:0,isPrimary:true,clientX:x});
+    pop.dispatchEvent(e("pointerdown",16));
+    win.dispatchEvent(e("pointermove",216));s.dispatchEvent(e("pointermove",216));
+    expect(k).toBe("2");
+    win.dispatchEvent(e("keydown",0));
+    win.dispatchEvent(e("pointerup",216));s.dispatchEvent(e("pointerup",216));
+    expect(k).toBe("0");expect(dispatchEvent).not.toHaveBeenCalled();
+  }finally{vi.unstubAllGlobals()}
+});

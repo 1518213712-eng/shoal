@@ -8,7 +8,7 @@ import { Deep, type Light } from "./deep";
 import { Pool, enterLane, type Rect, type Swimmer } from "./pool";
 import { CODEX_EFFORTS as EFFORTS } from "../../product/contract";
 import { t } from "../../product/i18n";
-import { ai, baseOf, here, left, members, trayMembers, modelsOf, MOST, poolOf, provOf, saveLanes, slot, TABLE, useKey, uses, type Lane, type Use } from "./data";
+import { ai, baseOf, here, left, member, members, trayMembers, modelsOf, MOST, poolOf, provOf, saveLanes, slot, TABLE, useKey, uses, type Lane, type Use } from "./data";
 import { board, liveHere, project, runs, S, sub, talk, type Run } from "./state";
 import { clear, mix, paintWater, peekWater, seen, tint, turn } from "./tint";
 import { A, call, latest, rev } from "./live";
@@ -817,6 +817,13 @@ paint.over = (g) => {
   g.globalAlpha = 1;
 };
 
+function quotaFill(id: string) {
+  const amount = left(id);
+  if (amount !== null) return Math.max(0, Math.min(1, amount / 100));
+  // 接口常常只报余额，没有百分比。它和基于它的自建成员都保留厂商色，订阅沿用灰影。
+  return member(provOf(id))?.kind === "api" ? undefined : -1;
+}
+
 function looks() {
   const active = S.table ? [] : runs();
   for (const s of pool.sharks) {
@@ -834,8 +841,7 @@ function looks() {
     const want = !out || S.hover === id ? (r?.called ? 0.8 : st === "fail" ? 0.42 : 1) : S.night ? 0.72 : 0.64;
     look.alpha = want;
     // 分工表里，亮多少就是额度剩多少
-    const amount = S.table ? left(id) : null;
-    look.fill = !S.table ? undefined : amount === null ? -1 : Math.max(0,Math.min(1,amount / 100));
+    look.fill = S.table ? quotaFill(id) : undefined;
     const approval = approvals.get(s.key);
     look.pulse = approval === undefined ? pulses.get(s.key) ?? -1 : (performance.now()-approval)/440;
     paint.looks.set(s.id, look);

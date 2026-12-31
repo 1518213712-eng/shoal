@@ -36,11 +36,13 @@ export function writePlan(id: string, save: () => Promise<unknown>) {
   return entry.done;
 }
 
+// 两种提交都是局部更新，不能互相合并掉。发话前要等两种都落盘。
+export const modelKey = (id: string) => "model/" + id;
 export function pendingPlan(id = "") {
-  if (!writes.has(id)) return;
+  if (!writes.has(id) && !(id && writes.has(modelKey(id)))) return;
   return (async () => {
     for (;;) {
-      const entry = writes.get(id);
+      const entry = writes.get(id) ?? (id ? writes.get(modelKey(id)) : undefined);
       if (!entry) return;
       if (entry.error) throw entry.error;
       await entry.done;

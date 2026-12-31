@@ -98,3 +98,80 @@ it("画布上的 Stitch 拖入车道后，提交不带模型的成员", async ()
     vi.unstubAllGlobals();
   }
 });
+
+/** 使用实际分工表的画布事件，模拟捕获后鼠标在窗口边缘放开。 */
+it.each(["慢拖", "快拖", "边缘", "Esc", "连拖", "跨类", "进备选", "出备选", "移除", "备选池", "失去捕获", "窄窗", "画布同步"])("成员落点：%s", async kind => {
+  vi.resetModules();
+  const win = new EventTarget(), canvas = new EventTarget();
+  let captured = false;
+  const bounds = () => ({ left: 0, top: 0 });
+  const classes = { toggle() {}, add() {}, remove() {}, contains: () => false };
+  Object.assign(canvas, { closest: () => null, style: {}, clientWidth: 1440, clientHeight: 940, classList: classes,
+    getBoundingClientRect: bounds, querySelectorAll: () => [], setPointerCapture() { captured = true; },
+    hasPointerCapture: () => captured, releasePointerCapture() { captured = false; } });
+  const doc = { hidden: false, hasFocus: () => true, addEventListener() {}, querySelector: () => canvas,
+    querySelectorAll: () => [], body: { classList: classes }, documentElement: { style: { setProperty() {} } } };
+  for (const [key,v] of Object.entries({ window:win, document:doc, PointerEvent:Event, addEventListener:win.addEventListener.bind(win),
+    MutationObserver:class { observe() {} }, ResizeObserver:class { observe() {} }, matchMedia:()=>({matches:false,addEventListener(){}}) })) vi.stubGlobal(key,v);
+  vi.useFakeTimers();
+  try {
+    const { TABLE } = await import("./data"), water = await import("./water"), { initTable } = await import("./table");
+    const { call } = await import("./live");
+    vi.mocked(call).mockClear();
+    const a = {who:"api-b",model:"m",fast:false}, b = {who:"api-a",model:""};
+    for (const id of ["a","b","c","d","e","f"]) TABLE.push({id,name:id,hint:"",how:"auto",team:[a,b],spare:[]});
+    const row = TABLE[0]!;
+    if(kind==="出备选") row.spare.push(row.team.shift()!);
+    if(kind==="备选池") row.team.pop();
+    const painted: string[][] = [];
+    vi.spyOn(water, "stepWater").mockImplementation(() => {});
+    vi.spyOn(water, "render").mockImplementation(() => {
+      painted.push(water.slots.filter(s => s.lane === "a" && s.zone === "team").map(s => s.id));
+    });
+    initTable(vi.fn(), vi.fn());
+    water.layout();
+    const {grid:g,geo} = water;
+    const fire = (type:string,x:number,y:number) => {
+      const e = Object.assign(new Event(type,{cancelable:true}),{clientX:x,clientY:y,button:0,isPrimary:true,pointerId:7,key:"Escape"});
+      if (type !== "pointerdown") win.dispatchEvent(e);
+      if (!e.defaultPrevented && type !== "keydown") canvas.dispatchEvent(e);
+    };
+    const run = (back=false) => {
+      const s=water.slots.find(x=>kind==="备选池"?x.zone==="tray"&&x.id===b.who:x.lane==="a"&&x.id===a.who)!;
+      const x=kind==="进备选"?g.spare+10:kind==="边缘"?g.team+g.col+1:g.team+g.col*(back ? .5 : 1.5)+(back?9:-9);
+      const y=kind==="移除"?g.tray+28:geo.TOP+g.h*(kind==="跨类"?1.4:.4);
+      fire("pointerdown",s.x,s.y);
+      if(!["快拖","跨类","进备选","出备选","移除","备选池"].includes(kind)) fire("pointermove",x,y);
+      if(kind==="慢拖") water.layout();
+      if(kind==="Esc") fire("keydown",x,y);
+      if(kind==="失去捕获") fire("lostpointercapture",x,y);
+      fire("pointerup",x,y);
+    };
+    if (kind === "窄窗") {
+      const items = [0,1].map(i => ({
+        classList: classes, getBoundingClientRect: () => ({left:i*120,right:i*120+110,top:0,bottom:44,width:110}),
+      }));
+      const zone = {dataset:{drop:"a/team"},querySelectorAll:()=>items};
+      Object.assign(doc, {elementFromPoint:()=>({closest:()=>zone})});
+      Object.assign(classes, {contains:(name:string)=>name==="stack" || name==="slot"});
+      const el = Object.assign(items[0]!, {closest:(q:string)=>q.includes(".slot") ? items[0] : null,
+        querySelector:()=>({dataset:{lane:"a",zone:"team",who:a.who,m:a.model}})});
+      vi.stubGlobal("cancelAnimationFrame", vi.fn());
+      const down = Object.assign(new Event("pointerdown"), {pointerId:7,button:0,isPrimary:true,clientX:20,clientY:20});
+      Object.defineProperty(down,"target",{value:el});
+      canvas.dispatchEvent(down);
+      fire("pointerup",125,20);
+    } else run();
+    if (kind === "画布同步") expect(painted).toEqual([["api-a","api-b"]]);
+    if(kind==="连拖"){expect(row.team).toEqual([b,a]);run(true)}
+    await vi.advanceTimersByTimeAsync(300);
+    if(["Esc","失去捕获"].includes(kind)){expect(row.team).toEqual([a,b]);expect(call).not.toHaveBeenCalled();return}
+    if(kind==="跨类")expect(TABLE[1]!.team[1]).toEqual({...a,model:"m2"});
+    if(kind==="进备选")expect(row.spare).toEqual([a]);
+    if(kind==="出备选")expect(row.spare).toEqual([]);
+    expect(row.team).toEqual(["移除","进备选","跨类"].includes(kind)?[b]:["连拖","备选池"].includes(kind)?[a,b]:[b,a]);
+    expect(call).toHaveBeenLastCalledWith("lanes.set",{lanes:TABLE});
+    const shown=water.slots.filter(s=>s.lane==="a"&&s.zone==="team").map(s=>s.id);
+    expect(shown).toEqual(row.team.map(x=>x.who));
+  } finally { vi.useRealTimers();vi.unstubAllGlobals() }
+});

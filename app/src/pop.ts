@@ -156,17 +156,30 @@ export function initPop() {
       const k = knob && Math.abs(ev.clientX - start) < 3 ? initial : nearest(x, width, top(s), isPlan(s));
       preview(s, k);
     };
-    const up = (ev: PointerEvent) => {
-      if (ev.pointerId !== e.pointerId) return;
-      s.removeEventListener("pointermove", move);
-      for (const type of ["pointerup", "pointercancel", "lostpointercapture"] as const) s.removeEventListener(type, up);
+    const controller = new AbortController(), options = { signal: controller.signal };
+    const finish = (up?: PointerEvent) => {
+      controller.abort();
+      // 末次移动和松手可能合在一帧。先按最终坐标定位，再恢复吸附动画。
+      if (up) move(up);
+      else preview(s, initial);
+      void s.offsetWidth;
       s.classList.remove("held");
-      if (ev.type !== "pointerup") return preview(s, initial);
-      move(ev);
-      setEffort(s, position(s), initial);
+      if (s.hasPointerCapture?.(e.pointerId)) s.releasePointerCapture(e.pointerId);
+      if (up) setEffort(s, position(s), initial);
     };
-    s.addEventListener("pointermove", move);
-    for (const type of ["pointerup", "pointercancel", "lostpointercapture"] as const) s.addEventListener(type, up);
+    s.addEventListener("pointermove", move, options);
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"] as const)
+      s.addEventListener(type, ev => {
+        if (ev.pointerId === e.pointerId) finish(type === "pointerup" ? ev : undefined);
+      }, options);
+    const view = s.ownerDocument?.defaultView;
+    view?.addEventListener("blur", () => finish(), options);
+    view?.addEventListener("keydown", ev => {
+      if (ev.key !== "Escape") return;
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      finish();
+    }, { ...options, capture: true });
   });
 }
 const isPlan = (s: HTMLElement) => s.dataset.planLane !== undefined;

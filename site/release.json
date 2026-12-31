@@ -2,10 +2,10 @@
   "mac": {
     "version": "0.3.8",
     "url": "https://github.com/1518213712-eng/shoal/releases/download/v0.3.8/Shoal-0.3.8-arm64.dmg",
-    "size": "107 MB",
+    "size": "107.1 MB",
     "minOS": "macOS 13",
     "arch": "Apple 芯片",
-    "sha256": "74b489258440ccc6c2478d42a640af31ece3f61bac06c9d4e29129af016d7601"
+    "sha256": "93f173b909047a044d9a73486689d4086295da669e9cecfde23a1176250892ad"
   },
   "iphone": {
     "version": "0.3.8",

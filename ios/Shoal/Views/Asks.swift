@@ -1,73 +1,45 @@
-// 待确认：一条一张，左右翻。能不能生效全听 AskGate 的，这里只管量和画。
+// 待确认：一条一张，点编号换下一张。能不能生效全听 AskGate 的，这里只管量和画。
 import SwiftUI
 
 struct AskDeck: View {
   let m: AppModel
   /** 最高能占多少。 */
   let room: CGFloat
-  /** 人自己展开以后能占多少。不给就和收着时一样。 */
-  var tall: CGFloat = 0
-  var desk: Desktop?
-  @State private var at: String?
-  @State private var heights: [String: CGFloat] = [:]
+  @Environment(\.accessibilityReduceMotion) var calm
   var body: some View {
-    // 看一眼 cardsTick：gate 不是可观察的
     let cards = m.cardsTick >= 0 ? m.gate.cards : []
-    let now = heights[m.gate.front ?? ""] ?? 0
-    Group {
-      // 单张不借用上一张的分页高度，避免长命令切成短问题后，按钮留在滚动视口外。
-      if cards.count == 1, let card = cards.first {
-        let boss = card.ask.sender
-        AskCard(m: m, card: card, boss: boss, place: nil, spoken: L("ask.position", 1), room: card.open ? max(room, tall) : room)
-          .id(card.ask.id)
-      } else {
-        ScrollView(.horizontal) {
-          HStack(alignment: .bottom, spacing: 0) {
-            ForEach(Array(cards.enumerated()), id: \.element.ask.id) { i, c in
-              let boss = c.ask.sender
-              AskCard(
-                m: m, card: c, boss: boss, place: cards.count > 1 ? "\(i + 1)/\(cards.count)" : nil,
-                spoken: L("ask.position", i + 1), room: c.open ? max(room, tall) : room
-              )
-              .containerRelativeFrame(.horizontal)
-              .onGeometryChange(for: CGFloat.self) {
-                $0.size.height
-              } action: {
-                heights[c.ask.id] = $0
-              }
-              .accessibilityHidden(c.ask.id != m.gate.front)
-            }
-          }.scrollTargetLayout()
-        }
-        .scrollTargetBehavior(.paging).scrollIndicators(.hidden)
-        .scrollPosition(id: $at)
-        .onScrollGeometryChange(for: CGFloat.self) {
-          $0.contentOffset.x
-        } action: { _, _ in
-          m.gate.moved()
-        }
-        .onScrollPhaseChange { _, p in m.gate.scrolling(p.slides) }
-        // 高矮不同的卡片：露出来的只有眼前这张那么高
-        .frame(height: now > 0 ? now : nil, alignment: .bottom)
-      }
+    if let c = cards.first(where: { $0.ask.id == m.gate.front }) {
+      AskCard(m:m, card:c, boss:c.ask.sender, room:room)
+        .id(c.ask.id)
+        .clipShape(.rect(cornerRadius:19)).pane(pale:true)
+        .overlay { RoundedRectangle(cornerRadius:19).stroke(Color.waiting.opacity(0.5)).allowsHitTesting(false) }
+        .transition(calm ? .opacity : .asymmetric(insertion:.move(edge:.trailing).combined(with:.opacity),removal:.identity))
+        .animation(calm ? nil : .easeOut(duration:0.2),value:c.ask.id)
+        .accessibilityElement(children:.contain).accessibilityIdentifier("asks")
     }
-    .onAppear { m.gate.reveal() }
-    .clipShape(.rect(cornerRadius: 24)).pane(pale: true).overlay {
-      RoundedRectangle(cornerRadius: 24).stroke(Color.waiting.opacity(0.52)).allowsHitTesting(false)
-    }
-    .animation(.smooth(duration: 0.28), value: now)
-    .onChange(of: at) {
-      if let at, at != m.gate.front {
-        m.gate.focus(at)
-        m.tickCards()
-      }
-    }
-    .onChange(of: m.cardFocus, initial: true) { if at != m.cardFocus { at = m.cardFocus } }
-    .onDisappear {
-      m.gate.cancel()
-      m.gate.scrolling(false)
-    }
-    .accessibilityElement(children: .contain).accessibilityIdentifier("asks")
+  }
+}
+
+private func approval(_ zh:String, _ en:String) -> String { Language.shared.code == "en" ? en : zh }
+func approvalCount(_ asks:[Ask]) -> String {
+  let ready = asks.filter { $0.busy != true }
+  let n = ready.isEmpty ? asks.count : ready.count
+  if n > 0 && ready.isEmpty { return approval("\(n) 条正在处理","\(n) processing") }
+  return ready.first?.isQuestion == true ? approval("\(n) 条等你回答","\(n) to answer") : approval("\(n) 条等你确认","\(n) pending")
+}
+struct ApprovalLink: View {
+  @Environment(\.look) private var look
+  let m:AppModel, ask:Ask
+  var excluding: String? = nil
+  let action:()->Void
+  var body: some View {
+    Button(action:action) {
+      Text(approvalCount(m.snap.asks.filter { excluding == nil || $0.talk != excluding })).font(.system(size:12,weight:.semibold))
+        .foregroundStyle(look.night ? Color.waiting : Color(0x734007))
+        .lineLimit(1).minimumScaleFactor(0.84).padding(.horizontal,7).padding(.vertical,6)
+        .background(look.night ? Color(0x07142f).opacity(0.82) : Color(0xffe9b9),in:.capsule)
+        .frame(minHeight:44).contentShape(.rect)
+    }.accessibilityIdentifier("approvalLink")
   }
 }
 
@@ -77,21 +49,30 @@ extension ScrollPhase {
   fileprivate var slides: Bool { self == .interacting || self == .decelerating }
 }
 
+private struct LineEnds: PreferenceKey {
+  static let defaultValue: [CGFloat] = []
+  static func reduce(value: inout [CGFloat], nextValue: () -> [CGFloat]) { value += nextValue() }
+}
+
 private struct AskCard: View {
-  let m: AppModel, card: AskGate.Card, boss: String?, place: String?, spoken: String, room: CGFloat
+  let m: AppModel, card: AskGate.Card, boss: String?, room: CGFloat
   @Environment(\.look) private var look
-  @State private var cut: [String: Bool] = [:]
-  @State private var below = true
+  @State private var visibleEnd: CGFloat = 0
+  @State private var ends: [CGFloat] = []
+  private var lines: Int { ends.count { $0 > visibleEnd + 0.5 } }
+  private var limit: CGFloat { room * (open && code ? 0.75 : 0.4) }
+  // 先按没有提示行量一次，避免提示自身占位把短命令挤成溢出。
+  @State private var below = false
   @State private var body_: CGFloat = 0
   @State private var header: CGFloat = 0
   @State private var footer: CGFloat = 0
   private var chrome: CGFloat { header + footer }
-  @Environment(\.verticalSizeClass) private var tall
-  /** 横屏矮，按钮并排、谁在问跟着标题走，省下来的高度给选项和命令。 */
-  private var flat: Bool { tall == .compact && !size.isAccessibilitySize }
   @State private var scroll = ScrollPosition(edge: .top)
   @State private var offset: CGFloat = 0
 
+  @State private var scope: String?
+  @State private var ready = false
+  @State private var showTarget = false
   private var a: Ask { card.ask }
   private var open: Bool { card.open }
   /** 能在手机上看的原文；手机上看不了的，说清楚去哪儿看。 */
@@ -102,18 +83,32 @@ private struct AskCard: View {
   private var code: Bool { !a.isQuestion && !a.onMacOnly }
 
   var body: some View {
+    // 发送记录是共享引用，只有状态变化时卡片本身的值不变，子视图也要跟着刷新。
+    let _ = m.cardsTick
     VStack(alignment: .leading, spacing: 0) {
-      VStack(alignment: .leading, spacing: 10) { head }
-        .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 18).padding(.top, 14)
+      head.dynamicTypeSize(...DynamicTypeSize.large)
+        .fixedSize(horizontal: false, vertical: true).padding(.horizontal,12)
         .onGeometryChange(for: CGFloat.self) {
           $0.size.height
         } action: {
           header = $0
         }
       ScrollView {
-        content.padding(.horizontal, 18).padding(.vertical, 8).frame(
+        Group {
+          if let scope { scopes(scope) } else { content }
+        }.padding(.horizontal,14).padding(.vertical,4).frame(
           maxWidth: .infinity, alignment: .leading
         )
+        // 用排版后的每条基线，包含软换行。单行字高不含行间距，长命令用它除会多算。
+        .backgroundPreferenceValue(Text.LayoutKey.self) { layouts in
+          GeometryReader { proxy in
+            Color.clear.preference(key:LineEnds.self,value:layouts.flatMap { text in
+              let top = proxy[text.origin].y
+              return text.layout.map { top + $0.origin.y + $0.typographicBounds.descent }
+            })
+          }
+        }
+        .onPreferenceChange(LineEnds.self) { ends = $0 }
         .onGeometryChange(for: CGFloat.self) {
           $0.size.height
         } action: {
@@ -122,7 +117,7 @@ private struct AskCard: View {
       }
       .scrollPosition($scroll)
       .scrollBounceBehavior(.basedOnSize)
-      .frame(height: max(20, min(body_, room - chrome)))
+      .frame(height: max(20, min(body_, limit - chrome)))
       .onScrollGeometryChange(for: [CGFloat].self) {
         [
           $0.contentSize.height - $0.visibleRect.maxY, $0.contentOffset.y, $0.containerSize.height,
@@ -132,8 +127,10 @@ private struct AskCard: View {
         if offset != g[1], a.id == m.gate.front { m.gate.moved() }
         offset = g[1]
         // 还没量出高度时不算看全
-        below = g[3] <= 1 || g[2] <= 21 || g[0] > 4
-        report()
+        guard g[3] > 1, g[2] > 1 else { return }
+        visibleEnd = g[3] - g[0]
+        below = g[0] > 4
+        if scope == nil { report() }
       }
       .onScrollPhaseChange { _, p in m.gate.scrolling(p.slides) }
       .mask {
@@ -144,15 +141,62 @@ private struct AskCard: View {
             .init(color: below && (open || size.isAccessibilitySize) ? .black.opacity(0.25) : .black, location: 1),
           ], startPoint: .top, endPoint: .bottom)
       }
-      buttons.fixedSize(horizontal: false, vertical: true).padding(.horizontal, 14).padding(.top, 6)
-        .padding(.bottom, 14)
+      VStack(spacing:4) {
+        if scope == nil && !card.answered {
+          if let retry = card.delivery.retry, a.busy != true {
+            let message = switch retry {
+            case .notSent: approval("没送到，请再点一次","Not sent. Try again.")
+            case .unknown: approval("还没收到结果，可以再点一次","No result yet. Try again.")
+            case .notSaved: approval("没存上，请再选一次","Couldn’t save. Choose again.")
+            }
+            Text(message).font(.footnote).foregroundStyle(look.paint("amber"))
+          }
+          if code && (open || (below && (lines > 0 || ends.isEmpty)) || card.preview != a.title) {
+            Button {
+              m.gate.flip(a.id,!open); m.tickCards()
+            } label: {
+              let message = open
+                ? (lines > 0 ? approval("下面还有 \(lines) 行","\(lines) more lines below") : "")
+                : (lines > 0 ? approval("还有 \(lines) 行没显示，看全部","Show all · \(lines) more lines") : approval("看全部","Show all"))
+              HStack {
+                Text(message)
+                if open { Spacer(); Text(L("ask.fold")) }
+              }.frame(maxWidth:.infinity,minHeight:30).contentShape(.rect)
+            }.font(.footnote.weight(.medium)).foregroundStyle(look.paint("amber")).accessibilityIdentifier("moreLines")
+          }
+        }
+        buttons
+      }.dynamicTypeSize(...DynamicTypeSize.large).fixedSize(horizontal:false, vertical:true).padding(.horizontal,14).padding(.bottom,8)
         .onGeometryChange(for: CGFloat.self) {
           $0.size.height
         } action: {
           footer = $0
         }
     }
-    .onChange(of: cut) { report() }
+    .task(id: [card.shownAt,card.openedAt]) {
+      ready = false
+      while !Task.isCancelled && !m.gate.ready(card) { try? await Task.sleep(for:.milliseconds(25)) }
+      if !Task.isCancelled { ready = true }
+    }
+    #if DEBUG && targetEnvironment(simulator)
+    .onAppear {
+      switch m.demo?.demoApproval {
+      case "expanded": m.gate.flip(a.id,true); m.tickCards()
+      case "menu": scope = ""
+      case "confirm": scope = "talk"
+      case "fold": m.collapsedAsk = a.id
+      default: break
+      }
+    }
+    #endif
+    .onChange(of: card.sentAt) { scope = nil }
+    .alert(Text(a.area ?? ""), isPresented:$showTarget) {
+      Button(approval("关闭","Close"), role:.cancel) {}
+    }
+    .onChange(of: scope) {
+      if scope != nil { scroll.scrollTo(edge:.top) }
+      m.gate.cancel()
+    }
     .onChange(of: open) {
       scroll.scrollTo(edge: .top)
       report()
@@ -162,49 +206,77 @@ private struct AskCard: View {
       m.gate.cancel()
       m.gate.scrolling(false)
     }
-    .onChange(of: a) {
-      cut = [:]
-      below = true
+    .onChange(of: a) { old, next in
+      scope = nil
+      guard !old.sameContent(as:next) else { return }
+      showTarget = false
+      visibleEnd = 0
+      below = false
       scroll.scrollTo(edge: .top)
     }
     .accessibilityElement(children: .contain)
   }
   private func report() {
     let was = m.gate.card(a.id)
-    let clipped = cut.isEmpty || cut.values.contains(true) || below
+    let clipped = card.preview != a.title || below
     m.gate.measured(a.id, clipped: clipped)
     m.gate.scrolled(a.id, below: below)
     let now = m.gate.card(a.id)
-    if was?.clipped != now?.clipped || was?.below != now?.below { m.tickCards() }
+    if was?.open != now?.open || was?.clipped != now?.clipped || was?.below != now?.below { m.tickCards() }
   }
 
   @Environment(\.dynamicTypeSize) private var size
   @Environment(\.reading) private var reading
   private var head: some View {
-    let layout = AnyLayout(HStackLayout(spacing: 10))
-    return layout {
-      HStack {
-        Fin().fill(look.paint("amber")).frame(width: 15, height: 12)
-        if !size.isAccessibilitySize && (!open || flat) { who }
+    HStack(spacing:6) {
+      Fin().fill(look.paint("amber")).frame(width:13,height:10)
+      if a.area != nil, let target = a.heading {
+        Text(a.who).lineLimit(1)
+        Button {
+          m.gate.cancel()
+          showTarget = true
+        } label: {
+          Text(target).lineLimit(1).truncationMode(.middle).frame(minHeight:44)
+        }.foregroundStyle(look.accent).accessibilityIdentifier("approvalTarget")
+      } else if scope == nil && m.gate.cards.count == 1 && card.number == 1 && (a.heading != nil || boss != nil) { who }
+      else { Text(a.who).lineLimit(1) }
+      let left = m.gate.cards.count-1
+      let count = approval("第 \(card.number) 条 · 另有 \(left) 条","#\(card.number) · \(left) more")
+      if left > 0 {
+        Button(count+" ›") {
+          let all = m.gate.cards
+          if let i = all.firstIndex(where:{$0.ask.id==a.id}) { m.goTo(all[(i+1)%all.count].ask) }
+        }.foregroundStyle(look.accent)
+      } else if card.number > 1 { Text(approval("第 \(card.number) 条","#\(card.number)")).foregroundStyle(look.soft) }
+      Spacer(minLength:0)
+      if scope == nil && !card.answered && open && a.options != nil {
+        Button(L(open ? "ask.fold":"ask.more")) {
+          m.gate.cancel(); m.gate.flip(a.id,!open); m.tickCards()
+        }.foregroundStyle(look.accent)
       }
-      Spacer(minLength: 0)
-      HStack {
-        if let place {
-          Text(place).font(.footnote.weight(.semibold)).monospacedDigit().foregroundStyle(look.soft).fixedSize()
-            .accessibilityLabel(spoken)
-        }
-        if a.options != nil || !a.onMacOnly, open || a.options != nil || card.clipped {
-          Press(m: m, id: a.id, button: .more, scroll: $scroll, offset: 0) {
-            HStack(spacing: 4) {
-              Text(L(open ? "ask.fold" : "ask.more")).fixedSize(horizontal: false, vertical: true)
-              DeskIcon(open ? "down" : "up").imageScale(.small)
-            }
-            .font(.footnote.weight(.semibold)).foregroundStyle(look.ink).padding(.leading, 8).frame(
-              minWidth: 44, minHeight: 44, alignment: .trailing)
-          }.accessibilityLabel(L(open ? "ask.fold" : "ask.more"))
-        }
+      Button { m.gate.cancel(); m.collapsedAsk = a.id } label: {
+        DeskIcon("down",size:14).frame(width:44,height:44)
+      }.accessibilityLabel(T("收起"))
+    }.font(.footnote.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8).frame(height:44)
+  }
+  private func scopeTitle(_ choice:String) -> String {
+    choice == "talk" ? approval("这段对话里都允许","Allow for this conversation") : approval("本项目始终允许","Always allow in this project")
+  }
+  private func scopes(_ selected:String) -> some View {
+    VStack(alignment:.leading,spacing:8) {
+      ForEach(selected.isEmpty ? ["talk","always"] : [selected],id:\.self) { key in
+        Button { scope = key } label: {
+          VStack(alignment:.leading,spacing:3) {
+            Text(scopeTitle(key)).font(.subheadline.bold()).foregroundStyle(selected.isEmpty ? look.accent:look.ink)
+            Text(key == "talk"
+              ? approval("\(a.who) 在这段对话里不再问，别的对话照旧","\(a.who) won’t ask again in this conversation only.")
+              : approval("\(a.who) 在这个项目的所有对话里都不再问","\(a.who) won’t ask again in any conversation in this project."))
+              .font(.footnote).foregroundStyle(look.soft)
+          }.frame(maxWidth:.infinity,alignment:.leading).padding(8).background(look.fill,in:.rect(cornerRadius:10))
+        }.buttonStyle(.plain).allowsHitTesting(selected.isEmpty)
       }
-    }.frame(minHeight: 32).padding(.vertical, size.isAccessibilitySize ? 2 : -4)
+      Text(approval("可在电脑的设置里收回","Revoke in settings on your computer.")).font(.footnote).foregroundStyle(look.soft)
+    }.fixedSize(horizontal:false,vertical:true)
   }
   private var who: some View {
     let people = HStack(spacing: 5) {
@@ -215,15 +287,16 @@ private struct AskCard: View {
       if let face = a.face ?? Face.known(a.who)?.key { FaceIcon(face: face, size: 18) }
       Text(a.who).foregroundStyle(look.soft)
     }.font(.footnote.weight(.medium))
-    let project = Text(a.heading ?? "").font(.footnote).foregroundStyle(look.soft)
+    let heading = a.area == nil ? a.heading : a.task
+    let project = Text(heading ?? "").font(.footnote).foregroundStyle(look.soft)
     return ViewThatFits(in: .horizontal) {
       HStack(spacing: 7) {
         people
-        if a.heading != nil { project }
+        if heading != nil { project }
       }.fixedSize()
       VStack(alignment: .leading, spacing: 4) {
         people.fixedSize()
-        if a.heading != nil { project }
+        if heading != nil { project }
       }
       VStack(alignment: .leading, spacing: 4) {
         if let boss, !boss.isEmpty, boss != a.who {
@@ -234,30 +307,38 @@ private struct AskCard: View {
         Label { Text(a.who) } icon: {
           if let face = a.face ?? Face.known(a.who)?.key { FaceIcon(face: face, size: 18) }
         }
-        if a.heading != nil { project }
+        if heading != nil { project }
       }.font(.footnote.weight(.medium)).fixedSize(horizontal: false, vertical: true)
     }
   }
   private var content: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      if size.isAccessibilitySize || (open && !flat) { who.dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
-      Clamp(text: plain(a.title, code: false), lines: open || size.isAccessibilitySize ? nil : 3, key: "title", cut: $cut).font(
-        serif(reading, heavy: true))
+    VStack(alignment: .leading, spacing: 4) {
+      if a.area != nil {
+        if a.task != nil || boss != nil { who }
+      } else if (m.gate.cards.count > 1 || card.number > 1) && a.heading != nil { who }
+      // 完整标题会折行时保留原文，不能用短预览的排版数行。
+      let title = Text(plain(a.title,code:false)).font(serif(reading,heavy:true))
+      if !open && card.preview != a.title {
+        ViewThatFits(in:.horizontal) {
+          title.fixedSize().hidden()
+            .transformPreference(Text.LayoutKey.self) { $0.removeAll() }
+            .overlay(alignment:.leading) {
+              Text(plain(card.preview,code:false)).font(serif(reading,heavy:true))
+            }
+          title.fixedSize(horizontal:false,vertical:true)
+        }
+      } else { title.fixedSize(horizontal:false,vertical:true) }
       if let why = a.why, !why.isEmpty {
-        Clamp(text: plain(why, code: false), lines: open || size.isAccessibilitySize ? nil : 2, key: "why", cut: $cut).font(
-          .footnote
-        ).foregroundStyle(look.soft)
+        Text(plain(why,code:false)).font(.footnote).foregroundStyle(look.soft)
+          .fixedSize(horizontal:false,vertical:true)
       }
       if !detail.isEmpty {
         if code {
-          Clamp(text: plain(detail, code: true), lines: open || size.isAccessibilitySize ? nil : 3, key: "detail", cut: $cut)
-            .font(.system(.subheadline, design: .monospaced))
-            .padding(12).frame(maxWidth: .infinity, alignment: .leading).background(
-              look.paint("sunk"), in: .rect(cornerRadius: 17))
-        } else {
-          Clamp(text: plain(detail, code: false), lines: open || size.isAccessibilitySize ? nil : 3, key: "detail", cut: $cut)
-            .font(.footnote).foregroundStyle(look.soft)
-        }
+          Text(plain(detail,code:true)).fixedSize(horizontal:false,vertical:true)
+            .font(.system(.footnote,design:.monospaced))
+            .padding(6).frame(maxWidth:.infinity,alignment:.leading)
+            .background(look.paint("sunk"),in:.rect(cornerRadius:10))
+        } else { Text(detail).font(.footnote).foregroundStyle(look.soft) }
       }
       if open, let options = a.options {
         VStack(spacing: 8) { ForEach(options.indices, id: \.self) { option(options[$0]) } }
@@ -268,7 +349,7 @@ private struct AskCard: View {
   }
   private func option(_ o: Ask.Option) -> some View {
     let on = card.picked.contains(Array(o.title.utf8))
-    return Press(m: m, id: a.id, button: .pick(o.title), scroll: $scroll, offset: 0) {
+    return Press(m: m, id: a.id, button: .pick(o.title)) {
       HStack(spacing: 12) {
         if let i = a.options?.firstIndex(where: { $0.title == o.title }) {
           Text(String(i + 1)).font(.system(.caption, design: .monospaced)).padding(5).background(
@@ -305,7 +386,6 @@ private struct AskCard: View {
   }
   private var buttons: some View {
     let face = m.gate.face(card)
-    let page = max(20, room - chrome)
     let title =
       switch face {
       case .choose: L("ask.choose")
@@ -313,58 +393,60 @@ private struct AskCard: View {
       case .pickSome: L("ask.pickSome")
       case .onMac: L("ask.onMac")
       case .answerOnMac: L("ask.answerOnMac")
-      case .review: L("ask.review")
-      case .readOn: L("ask.readOn")
       case .allow: L("ask.allow")
       }
-    let layout = flat ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 0))
-    return layout {
-      let on = m.gate.enabled(card, .allow)
-      if m.gate.showsAllow(card) {
-        Press(
-          m: m, id: a.id, button: .allow, scroll: $scroll, offset: offset + min(body_, page) * 0.8
-        ) {
-          label(1, title, title == L("ask.allow") ? T("下次仍会询问") : "", on).opacity(on ? 1 : 0.45)
-        }.disabled(!on).accessibilityLabel(title).accessibilityIdentifier("allow")
-      }
-      if m.gate.showsDeny(card) {
-        let deny = L(a.options != nil ? "ask.none" : "ask.deny")
-        Press(m: m, id: a.id, button: .deny, scroll: $scroll, offset: 0) {
-          label(2, deny, a.options == nil ? T("将尝试其他方式继续") : "", false)
-        }.accessibilityLabel(deny).accessibilityIdentifier("deny")
-      }
-    }
-  }
-  private func label(_ number: Int, _ title: String, _ desc: String, _ on: Bool) -> some View {
-    HStack {
-      if a.options == nil {
-        Text(String(number)).font(.system(.caption, design: .monospaced)).padding(5).background(
-          look.paint("sunk"), in: .rect(cornerRadius: 5))
-      }
-      VStack(alignment: .leading) {
-        Text(title).font(.subheadline.weight(.medium))
-        if !desc.isEmpty && !size.isAccessibilitySize {
-          Text(desc).font(.footnote).foregroundStyle(look.soft)
+    return HStack(spacing:6) {
+      if a.busy == true {
+        Text(approval("正在处理","Processing")).frame(maxWidth:.infinity,minHeight:44)
+      } else if card.answered {
+        HStack(spacing:8) { ProgressView()
+        Text(card.allowed ? (a.isQuestion ? approval("正在回答","Sending") : approval("正在允许","Allowing")) : approval("正在拒绝","Denying")) }
+          .frame(maxWidth:.infinity,minHeight:44)
+      } else if let scope {
+        if !scope.isEmpty {
+          Press(m:m,id:a.id,button:.keep(scope)) {
+            label(approval("确认允许","Confirm"),true)
+          }.accessibilityLabel(approval("确认允许","Confirm"))
         }
-      }.fixedSize(horizontal: false, vertical: true)
-      Spacer()
-    }.padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 56)
+        Button(approval("取消","Cancel")) { self.scope = nil }.frame(maxWidth:.infinity,minHeight:44)
+      } else {
+        if a.onMacOnly && a.options == nil {
+          Text(a.isQuestion ? L("ask.question") : approval("内容太长，回电脑上看","Too long. Review on computer.")).font(.footnote)
+        } else if m.gate.showsAllow(card) {
+          let on = m.gate.enabled(card,.allow)
+          Press(m:m,id:a.id,button:.allow) {
+            label(title,on).opacity(on && ready ? 1:0.45)
+          }.disabled(!on).accessibilityLabel(title).accessibilityIdentifier("allow")
+        }
+        if m.gate.showsDeny(card) {
+          let deny = L(a.options != nil ? "ask.none":"ask.deny")
+          Press(m:m,id:a.id,button:.deny) {
+            label(deny,false).opacity(ready ? 1:0.45)
+          }.accessibilityLabel(deny).accessibilityIdentifier("deny")
+        }
+        if a.area != nil && face == .allow {
+          Button { scope = "" } label: { label(approval("不再问…","Always…"),false) }.disabled(!ready)
+        }
+      }
+    }.font(.subheadline).foregroundStyle(look.ink)
+  }
+  private func label(_ title:String,_ on:Bool) -> some View {
+    Text(title).font(.subheadline.weight(.semibold)).minimumScaleFactor(0.74).lineLimit(2)
+      .frame(maxWidth:.infinity,minHeight:44)
       .foregroundStyle(on ? look.accent : look.ink)
-      .background(on ? look.paint("on") : .clear, in: .rect(cornerRadius: 11))
+      .background(on ? look.paint("on") : look.fill,in:.rect(cornerRadius:11))
   }
 }
 
 /// 按下和抬起都报给 gate 的按钮。
 private struct Press<Label: View>: View {
   let m: AppModel, id: String, button: AskGate.Button
-  @Binding var scroll: ScrollPosition
-  let offset: CGFloat
   @ViewBuilder let label: Label
   @State private var down = false
   @Environment(\.isEnabled) private var enabled
   var body: some View {
     // 单选题的「看选项」没有编号和说明，留白也必须属于同一个按下、松开区域。
-    label.contentShape(.rect).opacity(down ? 0.6 : 1).animation(.smooth(duration: 0.12), value: down)
+    label.contentShape(.rect).opacity(down ? 0.6 : 1).animation(.easeOut(duration: 0.07), value: down)
       .accessibilityHidden(true)
       .overlay {
         if enabled {
@@ -383,35 +465,6 @@ private struct Press<Label: View>: View {
       .accessibilityAction { if enabled { done(voice: true) } }
   }
   private func done(voice: Bool) {
-    if m.release(id, button, voice: voice) {
-      withAnimation(.smooth(duration: 0.3)) { scroll.scrollTo(y: offset) }
-    }
+    m.release(id, button, voice: voice)
   }
-}
-
-/// 收着时只露几行，同时量一量有没有露全。
-private struct Clamp: View {
-  let text: String, lines: Int?, key: String
-  @Binding var cut: [String: Bool]
-  @State private var shown: CGFloat = 0
-  @State private var whole: CGFloat = 0
-  var body: some View {
-    Text(text).lineLimit(lines).fixedSize(horizontal: false, vertical: true)
-      .onGeometryChange(for: CGFloat.self) {
-        $0.size.height
-      } action: {
-        shown = $0
-        tell()
-      }
-      .background(alignment: .top) {
-        Text(text).fixedSize(horizontal: false, vertical: true).hidden().accessibilityHidden(true)
-          .onGeometryChange(for: CGFloat.self) {
-            $0.size.height
-          } action: {
-            whole = $0
-            tell()
-          }
-      }
-  }
-  private func tell() { if shown > 0, whole > 0 { cut[key] = whole > shown + 1 } }
 }

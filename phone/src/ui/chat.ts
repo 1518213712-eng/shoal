@@ -170,7 +170,9 @@ export function chat(s: DeskTalk, c: Conversation, around: Around, target: strin
     lanes: () => lanesPanel(s, c.plan, plan => { c.plan = plan; }, dock.update),
   });
   const place = home ? undefined : crumb(s.project, around.home);
+  root.dataset.talk = home ? "" : s.id;
   root.replaceChildren(head, ...(place ? [place] : []), scroll, latest, dock.box);
+  document.dispatchEvent?.(new Event("approval-page"));
   if (place) scroll.classList.add("crumbed");
   const older = button(t("读取更早的内容"), () => load(true), "fold older"), tail = el("div"), leaving = el("div", "leaving");
   older.hidden = true;
@@ -550,6 +552,8 @@ export function chat(s: DeskTalk, c: Conversation, around: Around, target: strin
   const size = new ResizeObserver(() => { root.style.setProperty("--dock", dock.box.offsetHeight + "px"); by("app").style.setProperty("--compose", dock.box.offsetHeight + "px"); if (stick)
     bottom(); });
   size.observe(dock.box);
+  // 批准框展开或收起时跟住最后一条，保留用户主动上翻的位置。
+  size.observe(scroll);
   const pulse=(resized?:unknown)=>{
     if (document.hidden) return;
     const scope=by("pocket-layer").hidden ? document : by("pocket-layer");

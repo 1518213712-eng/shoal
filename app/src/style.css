@@ -424,3 +424,85 @@ html, body { overscroll-behavior: none; } #chat { flex: 1; min-height: 0; overfl
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--w-panel) 84%, transparent);
   border-radius: 4px;
 }
+
+/* 右栏标题、模型和步数同列，留给鲨鱼的区域仍能点。 */
+#rows .zone-h.prov { height:32px; padding:0 12px; gap:8px; }
+#rows .zone-h.prov .zfold { inset:0; }
+#rows .zone-h.prov > b { flex:0 1 auto; overflow:hidden; text-overflow:ellipsis; }
+#rows .row.use, #rows .pool-more {
+  padding:4px 12px 4px 36px; text-align:left; align-items:center;
+  line-height:20px; border-radius:10px; color:var(--soft);
+  transition:background-color 120ms var(--silk), opacity 120ms;
+}
+#rows .row.use:not(.parked) > span { margin:0; padding:0; background:none; }
+#rows .row.use .l1 { gap:8px; height:20px; }
+#rows .row.use .ef { gap:4px; line-height:20px; }
+#rows .row.use .lv { transform:translateY(1px); }
+#rows .row.use > span > i { height:20px; }
+#rows button:is(.row,.zfold):hover { background-color:var(--hover); }
+#rows button:is(.row,.zfold):active { background-color:var(--pick); }
+#rows button.row:focus-visible { outline:2px solid var(--soft); outline-offset:-2px; }
+#rows .pool-more::after { content:""; width:6px; height:6px; border:solid currentColor; border-width:0 1px 1px 0; transform:rotate(45deg); }
+#rows .pool-more[aria-expanded=true]::after { transform:rotate(225deg); }
+@media (prefers-reduced-motion:reduce) {
+  #rows button:active { scale:none; transform:none; }
+  #rows .zmark { transition:none; }
+}
+
+.fish-info {
+  position:fixed; z-index:35; max-width:min(320px,45vw); padding:8px 12px;
+  background:var(--w-panel); border:1px solid var(--line); border-radius:10px;
+  font-size:12px; line-height:20px; color:var(--soft); pointer-events:none;
+  overflow-wrap:anywhere; font-variant-numeric:tabular-nums;
+  box-shadow:0 4px 16px #0002; animation:fish-info-in 180ms var(--silk) backwards;
+}
+.fish-info > :first-child { color:var(--ink); font-weight:600; }
+@keyframes fish-info-in { from { opacity:0 } }
+
+#rows button.idle { pointer-events:auto; align-items:flex-start; gap:8px; padding:4px 12px; height:80px; border-radius:14px; }
+#rows button.idle > :is(b,small) { background:none; box-shadow:none; line-height:20px; }
+#rows button.idle > span { position:absolute; width:68px; height:28px; }
+#rows button.idle:hover { background:var(--hover); }
+#rows button.idle:active { background:var(--pick); }
+#rows button.idle:focus-visible { outline:2px solid var(--soft); outline-offset:-2px; }
+
+.fish-values { margin-top:4px; line-height:24px; }
+.fish-values:empty { display:none; }
+.fish-values .matrix { display:inline-block; vertical-align:middle; }
+.fish-values .matrix rect { animation:none; transform-box:fill-box; transform-origin:center; }
+.fish-values .matrix .on { animation:dot-on 180ms var(--silk) backwards; }
+.fish-values .matrix .off { opacity:0; animation:dot-off 120ms var(--out) backwards; }
+@media (prefers-reduced-motion:reduce) {
+  .fish-values .matrix :is(.on,.off) { animation:none; }
+}
+
+#rows :is(.zone-h.prov, .row.use, .pool-more) { translate:var(--pool-slide,0px) 0; }
+
+/* 分工表按实际候选次序标号，插入线不占列宽。 */
+#tags .rank { color:var(--soft); font:12px var(--mono); margin-right:4px }
+#tags .slot.out b { color:var(--soft) }
+
+#memo-search { width:clamp(164px,22vw,280px); height:32px; padding:0 12px; border:1px solid var(--line); background:var(--hover); border-radius:10px; color:var(--ink); font:14px var(--sans) }
+#memo-search:focus-visible { outline:2px solid var(--w-accent) }
+#memo .memo small { max-width:28ch; overflow-wrap:anywhere }
+#memo .txt span { overflow-wrap:anywhere }
+
+.page.has-scrolled:not(#quota) .pg-head { box-shadow:0 1px var(--line) }
+body .page.out { animation-duration:180ms }
+@media (prefers-reduced-motion:reduce) {
+  body .page:not(.out) { animation:pages-fade .18s var(--out) backwards !important }
+  body .page.out { animation:pages-fade .12s var(--out) reverse forwards !important }
+  body .page button:active { scale:none !important }
+}
+@keyframes pages-fade { from { opacity:0 } to { opacity:1 } }
+
+#memo .txt .folded { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden }
+#memo .memo small button { min-height:28px }
+
+#tags.stack > .ghost, #tags.stack > .ghost * { pointer-events:none !important }
+#tags.stack :is(.insert-before,.insert-after) { position:relative; box-shadow:none }
+#tags.stack :is(.insert-before,.insert-after)::before {
+  content:""; position:absolute; top:0; bottom:0; width:2px; border-radius:1px; background:var(--w-accent)
+}
+#tags.stack .insert-before::before { left:-4px }
+#tags.stack .insert-after::before { right:-4px }

@@ -56,3 +56,8 @@
 
 /* 每行的按钮在最右边，得和页头的按钮对齐 */
 #tray .sheet > :not(.pg-head) { max-width: 1120px; }
+
+#tray .pg-x { gap:8px }
+#tray .tr-row:has([data-tray=choose][aria-pressed=true]) { background:var(--on) }
+#tray [data-tray=choose][aria-pressed=true] { color:var(--ink) }
+#tray .tr-acts [data-tray=choose] { min-width:88px }

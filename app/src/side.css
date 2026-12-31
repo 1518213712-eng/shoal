@@ -72,9 +72,9 @@
   color: var(--faint); background: transparent; opacity: 0; pointer-events: none;
   transition: opacity .14s ease, color .14s ease, background .14s ease;
 }
-#side li:hover > .quickarc, #side li:has(> .talk > small) > .quickarc, #side .ps li.on > .quickarc { color: var(--soft); opacity: 1; pointer-events: auto; }
-#side li:has(> .quickarc):is(:hover, :focus-within) > :is(.talk, .pname) > :is(.talk-badges, .talk-status):last-child { opacity: 0; }
-#side li:has(> .talk > small) > .talk, #side .ps li.on > .pname { padding-right: 32px; }
+#side .ps li:hover > .quickarc, #side .ps li.on > .quickarc { color: var(--soft); opacity: 1; pointer-events: auto; }
+
+#side .ps li.on > .pname { padding-right: 32px; }
 #side .ps li.on > .pname > .talk-status:last-child { opacity: 1 !important; }
 @media (hover: none) { #side .quickarc { opacity: .8; pointer-events: auto; } #side li:has(> .quickarc) > :is(.talk, .pname) { padding-right: 32px; } #side li:has(> .quickarc) .talk-status { opacity: 1 !important; } }
 #side .quickarc:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 7%, transparent); }
@@ -142,3 +142,132 @@
 #side .fleet p button { flex: none; display: grid; place-items: center; width: 22px; height: 18px; border-radius: 6px; color: var(--faint); } #side .fleet p button:hover { color: var(--ink); background: var(--hover); }
 #side .fleet p .ic { width: 11px; height: 11px; transition: rotate .2s var(--silk); } #side .fleet p button[aria-expanded="true"] .ic { rotate: 180deg; }
 @media (prefers-reduced-motion: reduce) { #side .cell::before { animation: none !important; transition: none; } }
+
+/* 选中行多一行摘要，行尾操作按需显示。 */
+#side .zone, #side .pending, #side .scroll, #side .pscroll, #side ul, #side li { min-width: 0; }
+#side .pending { max-width:100%; box-sizing:border-box; padding-inline:8px }
+#side .pending span { min-width:0 }
+#side .talks .ts > li.bend { padding-left:16px }
+#side .talks .ts > li > .talk, #side .ps li .pname { box-sizing:border-box; width:100%; max-width:100%; height:36px; padding:4px 32px 4px 8px; gap:8px; flex-wrap:nowrap; }
+#side .talks .ts > li[data-row] > .talk { padding-right:8px }
+#side .talks .ts > li[data-row]:has(> .branch) > .talk { padding-right:40px }
+#side .talks .ts > li[data-row] > .talk:has(> small) { height:48px; flex-wrap:wrap; row-gap:0 }
+#side .talks .ts > li[data-row] > .talk > small { padding-left:22px }
+#side li[data-row]:has(> .talk.on) > :is(.row-menu,.branch) { top:2px }
+#side .talks .ts > li > .talk .talk-title { flex:1 1 0; min-width:0 }
+#side .branch, #side .quickarc { position:absolute; top:4px; right:4px; width:28px; height:28px; min-width:28px; padding:0; border-radius:6px; display:grid; place-items:center }
+#side .branch { width:36px }
+#side .branch:hover, #side .branch[aria-expanded=true] { background:var(--hover) }
+#side .branch .talk-badges { justify-self:end; margin-right:4px }
+#side .branch .talk-badges i { width:4px }
+#side .ps li:focus-within > .quickarc { opacity:1; color:var(--soft); pointer-events:auto }
+#side .talks ol { margin-left: 8px; padding-left:8px; border-left:1px dashed var(--rail) }
+#side [data-job].is-linked { background:var(--pick); box-shadow:inset 2px 0 var(--ink); color:var(--ink) }
+#side .glide { border-radius:10px; transition-duration: .28s,.28s,.28s,.28s,.12s; }
+#side .fuel { gap:8px; padding:8px 4px; grid-template-columns:auto repeat(3,minmax(0,1fr)); }
+#side .fuel i { gap:4px; font-style:normal }
+#side .fuel i strong { font:600 11px var(--mono); color:var(--amber); white-space:nowrap }
+#side .fuel .logo { flex:none }
+#side button.ib, .pg-head .ib, #head .ib, #pop button, .pg-done { min-width:28px; min-height:28px }
+#side button, #pop button, .pg-done, .pg-head button { transition:background-color .12s var(--out), color .12s var(--out), opacity .12s var(--out) }
+:is(#side,#head,#pop,.pg-head) button:active:enabled { background-color:var(--pick) }
+:is(#side,#head,#pop,.pg-head) button:disabled { cursor:default; opacity:.55 }
+:is(#side,#head,#pop,.pg-head) [aria-busy=true] { cursor:progress }
+body:not(.by-key) .pg-done:focus { outline:none!important; box-shadow:none!important }
+body.away #side .glide { filter:opacity(.55) }
+body.away :is(#side,#head,.pg-head) { filter:saturate(.6) }
+.new-view #dock:focus-within { animation:new-focus .28s var(--out) backwards }
+@keyframes new-focus { from { outline:2px solid var(--lagoon); outline-offset:0 } to { outline:2px solid transparent; outline-offset:4px } }
+.hud-tip,.keycap { z-index:100; position:fixed; pointer-events:none; background:var(--thick); color:var(--ink); box-shadow:inset 0 0 0 1px var(--pick-line),0 4px 16px #0003; border-radius:6px; padding:4px 8px; font: 12px/20px var(--mono); white-space:pre-line; max-width:min(380px,90vw); overflow-wrap:anywhere }
+.keycap { padding:0 4px; font-weight:600 }
+@media(prefers-reduced-motion:reduce) { #side .glide, #side button, #pop, #pop *, .new-view #dock:focus-within { animation:none!important; transition:none!important } }
+
+
+.new-view #talk .home { display:none }
+#side .talk-status { align-items:center; gap:4px }
+#side .talk-status .waiting, #side .talk-status .draft { display:inline-grid; place-items:center; width:12px; flex:none; color:var(--soft) }
+#side .talk-status .waiting::before { content:""; width:8px; height:8px; border-radius:50%; background:var(--amber) }
+#side .talk-status .draft .ic { width:12px; height:12px }
+#side .row-menu { opacity:0 }
+#side .branch > .ic { display:var(--branch-icon,none) }
+/* 操作只占行尾，仍能直接展开子任务。指到子任务上不触发父行。 */
+#side li[data-row]:has(> :is(.talk,.branch,.row-menu):is(:hover,:focus-visible), > .row-menu[aria-expanded=true]) {
+  & > .row-menu { opacity:1; pointer-events:auto }
+  & > .talk .talk-status, & > .branch .talk-badges { display:none }
+  & > .branch { right:30px; width:28px; --branch-icon:block }
+  & > .talk { padding-right:32px }
+  &:has(> .branch) > .talk { padding-right:58px }
+}
+#side .row-menu .ic { width:16px; height:16px }
+#side .talk-title, .hud-tip { overflow-wrap:anywhere }
+#side .ib:disabled, #head .ib:disabled { opacity:.45; cursor:default }
+#head #name { gap:0; padding:0 4px; border-radius:6px; min-height:28px; font-weight:600; max-width:52% }
+#head #name > span { min-width:0; text-overflow:ellipsis; overflow:hidden }
+#head #name > span + span { flex:none }
+#head #name:hover { background:var(--hover) }
+#head .back { min-width:0; min-height:28px; max-width:34% }
+#head .back span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+#head .rename { max-width:54%; border-radius:6px }
+#pool-count { white-space:nowrap; font-size:12px; color:var(--soft) }
+#pool-count.pending { color:var(--amber) }
+#side li:has(> .rename) > :is(.quickarc,.branch) { visibility:hidden }
+#chat:focus-visible { outline:2px solid var(--lagoon); outline-offset:-4px; border-radius:14px }
+body.finding :is(#chat, #side .scroll, #side .pscroll, .page) { overflow:hidden }
+#pop .in, #find :is(#fl,#fp) { overscroll-behavior:contain }
+@media (prefers-reduced-motion:reduce) {
+  #side button:active, #head button:active, #pop button:active { scale:none!important }
+  #pop, #pop.open { transform:none!important; transition:opacity 120ms!important }
+  #pop.open { transition-duration:180ms!important }
+}
+
+#toast.glass { display:flex; flex-direction:column; gap:8px; padding:0; background:none; border:0; box-shadow:none; backdrop-filter:none; pointer-events:none; align-items:center; animation:none; max-width:min(560px,90vw) }
+#toast.glass::before { display:none }
+#toast .notice { pointer-events:auto; display:flex; align-items:center; background:var(--thick); border-radius:14px; box-shadow:inset 0 0 0 1px var(--line),0 4px 16px #0002; gap:8px; padding:4px 8px 4px 16px; font-size:13px; max-width:100%; animation:notice-show .18s var(--silk) backwards }
+#toast .notice > span { overflow-wrap:anywhere; max-height:18vh; overflow:auto }
+#toast .notice button { min-width:28px; min-height:28px; flex:none }
+#toast .notice .ib { color:var(--soft); text-decoration:none }
+#toast .notice .ib:hover { color:var(--ink); background:var(--hover) }
+#toast .notice:is([data-stage=error],[data-stage=busy])::before { content:""; width:6px; height:6px; flex:none; border-radius:2px; background:var(--amber) }
+#toast .notice[data-stage=busy]::before { background:var(--lagoon) }
+@keyframes notice-show { from {opacity:0} }
+#side .talk-status .unread { background:var(--lagoon) }
+#side .fold-zone { display:inline-flex; gap:4px; height:28px; align-items:center; color:inherit; white-space:nowrap }
+#side .fold-zone .ic { width:12px; height:12px; color:var(--faint) }
+#side .fold-zone:hover .ic { color:var(--ink) }
+#side .fold-zone[aria-expanded=false] .ic { rotate:-90deg }
+#side.fold-projs .pscroll, #side.fold-talks .scroll { display:none }
+#side.fold-talks .zone.projs { max-height:none; flex:1 1 0 }
+#side.fold-talks .zone.talks { flex:none }
+#side.fold-talks.fold-projs .zone.projs { flex:none }
+#side.fold-talks.fold-projs footer { margin-top:auto }
+
+#side-handle, #side-edge { display:none }
+@media (min-width:801px) {
+  :root.side-sized:lang(en), :root.side-sized { --side-w:clamp(200px,var(--side-size),max(200px,100vw - 728px)) }
+  :root.side-sized:not(.side-off) { --x0:calc(var(--side-w) + 28px) }
+  :root:not(.side-off) #side-handle { display:grid; place-items:center; position:fixed; z-index:6; left:calc(var(--side-w) + 12px); width:16px; top:32px; bottom:32px; cursor:col-resize; touch-action:none; -webkit-app-region:no-drag }
+  #side-handle::before { content:""; width:4px; height:36px; border-radius:2px; background:var(--soft); opacity:0; transition:opacity .12s var(--out) }
+  #side-handle:is(:focus-visible,:hover,:active)::before { opacity:.7 }
+  .side-off #side-edge { display:block; position:fixed; z-index:6; width:4px; inset:0 auto 0 0 }
+  .side-off.side-peek #side { opacity:1; transform:none; pointer-events:auto; visibility:visible; z-index:24; transition:transform .28s var(--silk),opacity .18s var(--silk) }
+  .side-off.side-peek #side .in { opacity:1 }
+}
+@media (prefers-reduced-motion:reduce) {
+  .side-off.side-peek #side { transition:opacity .18s!important }
+}
+
+@media (min-width:801px) {
+  :root.side-sizing :is(#work,.page,#tbar,#tags:not(.list) > .spread) { transition:none }
+  #side-handle:focus-visible { outline-offset:-4px }
+}
+
+/* 窄栏把空间还给标题，分支和更多仍各占 28px。 */
+#side .talks { container-type:inline-size }
+@container (max-width:210px) {
+  #side .talks .ts > li > .talk { gap:4px }
+  #side .talks .ts > li[data-row] > .talk > small { padding-left:18px }
+  #side .branch { width:28px }
+  #side .talks .ts > li[data-row]:has(> .branch) > .talk { padding-right:34px }
+  #side .branch .talk-badges { gap:1px }
+  #side .branch .talk-badges i { width:3px }
+}

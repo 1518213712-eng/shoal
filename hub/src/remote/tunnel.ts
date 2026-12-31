@@ -1,6 +1,7 @@
 import { accessSync, constants, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
+import { Interactive } from "./latency";
 import { hire, killTree, plainEnv } from "../own";
 
 export function findTunnel(home = process.env.SHARK_HOME, includeSystem = true) {
@@ -18,7 +19,7 @@ export function findTunnel(home = process.env.SHARK_HOME, includeSystem = true) 
   }
 }
 
-export function tunnel(bin: string, port: number, failed: () => void) {
+export function tunnel(bin: string, port: number, failed: () => void, log: (s: string) => void) {
   const child = hire(bin, ["tunnel", "--config", "/dev/null", "--no-autoupdate", "--url", "http://127.0.0.1:" + port], { env: plainEnv(), stdio: ["ignore", "pipe", "pipe"] });
   let done = false;
   let finish: (url?: string) => void;
@@ -48,5 +49,5 @@ export function tunnel(bin: string, port: number, failed: () => void) {
       }
     });
   }
-  return { url, stop };
+  return { url, stop, priority: new Interactive(log, child) };
 }

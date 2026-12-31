@@ -1,8 +1,8 @@
-import fs from "node:fs";
+import { disks } from "../../disk";
 import path from "node:path";
 import { codexOnly, type Effort, type Job, type Member, type Project, type Ses } from "../../../../product/contract";
 import { t } from "../../../../product/i18n";
-import { clip } from "../../engine/text";
+import { clip, sessionGone } from "../../engine/text";
 import { type RunEnd } from "../../engine/types";
 import { summarize } from "../report";
 import { skillList, memoUpdate, OPINION, projectText, WORKER } from "../prompts";
@@ -115,7 +115,7 @@ export function draw(ctx: PoolState, s: Saved, p: Project, job: Job) {
 }
 
 export function hasRoom(ctx: PoolState) {
-  return ctx.autoLeads.size + [...ctx.plans.values()].filter(p => p.started && !p.sleeping && !p.job.hold).length < ALL;
+  return ctx.autoLeads.size + [...ctx.plans.values()].filter(p => p.started && !p.sleeping && !p.job.hold && !disks.problem(rootOf(ctx, p))).length < ALL;
 }
 
 export function pump(ctx: PoolState) {
@@ -123,10 +123,10 @@ export function pump(ctx: PoolState) {
   ctx.pumping = true;
   try {
     for (const p of ctx.plans.values()) {
-      if (p.started || p.job.cut || p.job.blocked || ctx.store.talks.get(p.s.talk.id) !== p.s) continue;
+      if (p.started || p.job.cut || p.job.blocked || ctx.store.talks.get(p.s.talk.id) !== p.s || disks.problem(rootOf(ctx, p))) continue;
       // 只登记额度等待时不占名额，醒来后必须重新入队。
       if (!p.job.hold) {
-        const on = [...ctx.plans.values()].filter(x => x.started && !x.sleeping && !x.job.hold);
+        const on = [...ctx.plans.values()].filter(x => x.started && !x.sleeping && !x.job.hold && !disks.problem(rootOf(ctx, x)));
         if (on.length + ctx.autoLeads.size >= ALL || on.filter(x => x.s === p.s).length >= PER_TALK ||
           on.some(x => x.job.ses === p.job.ses)) continue;
       }
@@ -160,7 +160,11 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
   delete plan.resume;
   while (p && !l.stop.has(job.id)) {
     if (ctx.closing) return;
-    if (!fs.statSync(rootOf(ctx, plan), { throwIfNoEntry: false })?.isDirectory()) {
+    const dir = rootOf(ctx, plan);
+    const directory = await disks.ready(dir, () => ctx.closing || l.stop.has(job.id));
+    if (ctx.closing) return;
+    if (l.stop.has(job.id)) break;
+    if (!directory?.dir) {
       end = { ok: false, why: "error", error: t("原来的文件夹已不在，任务已交回总控") };
       break;
     }
@@ -329,9 +333,18 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
     ses.at = Date.now();
     if (end.ok || end.stopped || end.rejected || l.stop.has(job.id) || ctx.closing) break;
     const why = end.why ?? "error";
-    if (reconnect(ctx, s, end, plan)) return;
+    // 一个字没回就断了：会话确实没了的换新会话，说不清的先在原会话重试两次。Codex 的失败另有出口
+    const odd = !end.signal && !end.silent && why === "error" && !scribe.any && !fresh && !nets && !isCodexJob(ctx, plan);
+    if (odd && (sessionGone(end) || (plan.odd ?? 0) >= 2)) {
+      nets++;
+      delete plan.odd;
+      delete nat.id;
+      again = half();
+      continue;
+    }
+    if (reconnect(ctx, s, end, plan, odd)) return;
     l.retries.delete(job.id);
-    if (why === "net") end.error = t("连续重试三次仍无法连接，请稍后再试");
+    if (why === "net" && !end.crowded) end.error = t("连续重试三次仍无法连接，请稍后再试");
     if (why === "login") end.error = t("多次重连仍无法确认登录状态，请稍后再试");
     // Codex 的失败必须停在原成员上，不能因为网络、登录、启动或模型错误自动换人。
     // 额度走下面的显式询问路径，其他失败在这里落盘并等用户明确选择。
@@ -340,13 +353,6 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
       codexFailure(ctx, plan, end, scribe?.last);
       pump(ctx);
       return;
-    }
-    // 那边的会话找不到了，或者网断了一下：同一位再来一次
-    if (!end.signal && !end.silent && why === "error" && !scribe.any && !fresh && !nets) {
-      nets++;
-      delete nat.id;
-      again = half();
-      continue;
     }
     if (why === "quota") {
       choice = ran.quotaChoice;
@@ -358,7 +364,7 @@ async function work(ctx: PoolState, plan: Plan, held = false): Promise<void> {
     if (!swap(ctx, plan, why)) break;
     again = "";
   }
-  finishJob(ctx, s, job, l.stop.has(job.id) ? { ok: false, stopped: true, why: l.stop.get(job.id)! } : end, scribe?.last);
+  finishJob(ctx, s, job, l.stop.has(job.id) ? { ok: false, stopped: true, why: l.stop.get(job.id)!, error:plan.stopMessage } : end, scribe?.last);
 }
 
 export function finishJob(ctx: PoolState, s: Saved, job: Job, end: RunEnd, last?: string) {

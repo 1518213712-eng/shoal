@@ -4,13 +4,21 @@ import { t } from "../../product/i18n";
 import { bareLocal, replyPaths } from "./references";
 import { esc, ic } from "./bits";
 import { say } from "./data";
-import { call, shell } from "./live";
-import { project, S } from "./state";
+import { workPath } from "./flow/metrics";
+import { A, call, shell } from "./live";
+import { project, sub, S } from "./state";
 import "./files.css";
 import { gallery } from "./gallery";
 import { bindReader, reader } from "./reader";
 import { documentKind } from "../../hub/src/documents";
-bindReader(() => ({ id: project().id, root: project().raw?.path }));
+function fileScope(path = "") {
+  const dir = sub()?.job.dir || project().raw?.path;
+  const absolute = workPath(path, dir);
+  const owner = A.projects.filter(p => p.path && (absolute ? absolute.startsWith(p.path + "/") : p.path === dir))
+    .sort((a,b) => b.path.length - a.path.length)[0];
+  return { id: owner?.id ?? project().id, root: owner?.path ?? dir, path: absolute };
+}
+bindReader(fileScope);
 
 const FIRST = 6;
 /** 查过的：没有的过 15 秒再看一次（可能刚写出来），有的一分钟看一次（可能改过）。 */
@@ -90,12 +98,12 @@ export function filesOf(item:{id:string;text:string}, eager=true): string {
   if (result.files.length && !eager && !earlier.has(id)) {
     return `<button type="button" class="earlier-files" data-act="earlierFiles" data-id="${esc(id)}">${ic("file")}${esc(t("查看这条消息的文件"))}</button>`;
   }
-  const had = new Set<string>(), l = result.files.map((f) => look(p, f)).filter((f): f is FileInfo => !!f && !had.has(f.path) && !!had.add(f.path));
+  const had = new Set<string>(), l = result.files.map(f => { const scope = fileScope(f); return look(scope.id,scope.path); }).filter((f): f is FileInfo => !!f && !had.has(f.path) && !!had.add(f.path));
   if (!l.length) return "";
   const k = `${id}f`, all = S.open.has(k) || l.length <= FIRST + 1;
   const group: string[] = [];
   let type = "", block: string[] = [];
-  const flush = () => { if (block.length) group.push(`<div class="${type}">${block.join("")}</div>`); block=[]; };
+  const flush = () => { if (block.length) group.push(`<div class="${type}${type === "artwork" && block.length > 1 ? " multiple" : ""}">${block.join("")}</div>`); block=[]; };
   for (const f of all ? l : l.slice(0,FIRST)) {
     const kind=f.src && !broken.has(f.src) && (f.kind==="image" || f.kind==="video") ? "artwork" : (f.kind === "file" || documentKind(f.path)) ? "paperwork" : "tracks";
     if (kind!==type) { flush(); type=kind; }
@@ -168,10 +176,11 @@ export function watchPlayers(box:HTMLElement) {
 async function act(path: string, how: "open" | "look" | "show") {
   // 网页版没有系统快速查看器，所有“预览”动作都走同一套受限阅读器。
   // 桌面版也用它处理文本和不可内嵌的文件，避免浏览器默认白底页面混进应用。
-  if (how === "look" && readerPath(path)) return reader(project().id,path,undefined,project().raw?.path);
+  const scope = fileScope(path);
+  if (how === "look" && readerPath(path)) return reader(scope.id,scope.path,undefined,scope.root);
   if (!shell?.file) { warn(t("请在桌面应用里打开")); return; }
   try {
-    const f = (await call("file.look", { project: project().id, paths: [path] })).list[0], r = f ? await shell.file(f.path, how) : "gone";
+    const f = (await call("file.look", { project: scope.id, paths: [scope.path] })).list[0], r = f ? await shell.file(f.path, how) : "gone";
     if (r === "gone") warn(t("未找到该文件，可能已移动或删除")); else if (r === "shown" && how !== "show") warn(t("没有能打开它的应用，已在访达中显示"));
     else if (r === "held") warn(t("这是可执行文件，已在访达中显示，由你决定是否运行"));
   } catch (e) { say(e); }
@@ -190,10 +199,10 @@ async function follow(button:HTMLElement) {
   if (!path) return;
   const kind=kindOf(path), how=button.dataset.how as "look"|"open"|"show"|undefined;
   if (kind && kind!=="file" && !how) {
-    const id=project().id;
-    let f=seen.get(keyOf(id,path))?.v;
-    if (!f) f=(await call("file.look",{project:id,paths:[path]}).catch(()=>undefined))?.list[0];
-    if (id!==project().id || !button.isConnected) return;
+    const scope = fileScope(path), id = scope.id;
+    let f=seen.get(keyOf(id,scope.path))?.v;
+    if (!f) f=(await call("file.look",{project:id,paths:[scope.path]}).catch(()=>undefined))?.list[0];
+    if (id!==fileScope(path).id || !button.isConnected) return;
     if (f?.src && !broken.has(f.src)) {
       const next=button.closest("#talk > [data-k]")?.nextElementSibling;
       const local=next?.matches(".got") ? next : button.closest(".got");

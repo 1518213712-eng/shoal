@@ -1,3 +1,4 @@
+import { decisions } from "./decisions";
 import { atId, forgetRows, putRow, removeRow } from "../../product/positions";
 // 和后台的连接。后台推什么就改什么，界面只读这里；要改东西一律 call()，改完的样子等后台推回来。
 import { KEY_HEADER, type AppState, type Item, type Push, type Step, type ThreadPage } from "../../product/contract";
@@ -35,6 +36,8 @@ export interface Shell {
   theme(dark: boolean, auto: boolean): void;
   /** talk：点了通知打开哪段对话。 */
   notify(title: string, body: string, talk?: string): void;
+  onGlance?(fn: () => void): void;
+  takeGlance?(): import("../../product/shell").GlanceAction | null;
   onGo(fn: (talk: string) => void): void;
 }
 declare global { interface Window { shark?: Shell } }
@@ -125,6 +128,13 @@ export function releaseThreads(parent?: string) {
     cancelLoad(id);
     calm(id);
   }
+  // 短消息也会挂着索引、排版和文件识别结果。切走后最多留二十页，当前主线不计入。
+  let room = 20 * PAGE;
+  for (const [id, list] of [...threads].reverse()) {
+    if (id === parent) continue;
+    if (list.length > room) forget(id);
+    else room -= list.length;
+  }
   trimThreads(visible, 12, 6 * 1024 * 1024);
 }
 function purge(talk: AppState["talks"][number]) {
@@ -212,7 +222,8 @@ async function fetchTail(id: string) {
 /** 手里连续那一截最早的一条。 */
 const edge = (id: string) => { const out = rest.get(id)?.ahead; return threads.get(id)?.find((x) => !out?.has(x.id))?.id; };
 /** 往前翻，翻到 enough 说够了或者到头为止，一次接上。已经在翻、手里的还没核对过就不另起。 */
-export async function older(id: string, enough: (l: Item[]) => boolean, retry = false): Promise<void> {
+export async function older(id: string, enough: (l: Item[]) => boolean, retry = false, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return;
   if (retry && retries.has(id) && !loading.has(id) && link.on) {
     calm(id);
     await fetchTail(id);
@@ -220,6 +231,9 @@ export async function older(id: string, enough: (l: Item[]) => boolean, retry = 
   }
   if (!rest.has(id) || stale.has(id) || loading.has(id) || !link.on || retries.get(id)?.timer !== undefined) return;
   const job = start(id, true), got: Item[] = [];
+  // 只取消查找自己发起的分页，不影响翻页或重新连接后的请求。
+  const cancel = () => { if (loading.get(id) === job) cancelLoad(id); };
+  signal?.addEventListener("abort", cancel, { once:true });
   let before = edge(id), p: ThreadPage;
   try {
     do {
@@ -234,7 +248,7 @@ export async function older(id: string, enough: (l: Item[]) => boolean, retry = 
     // 接不上了：手里的先留着，从末尾重新核对
     loading.delete(id); stale.add(id); missed(id);
     return;
-  }
+  } finally { signal?.removeEventListener("abort", cancel); }
   loading.delete(id); calm(id);
   const l = threads.get(id)!, r = rest.get(id)!, ahead = l.filter((x) => r.ahead.has(x.id)), now = new Map(ahead.map((x) => [x.id, x])), body = l.filter((x) => !r.ahead.has(x.id)), seen = new Set(body.map((x) => x.id));
   const more = got.filter((x) => !job.removed?.has(x.id) && !seen.has(x.id)).map((x) => now.get(x.id) ?? x);
@@ -350,25 +364,27 @@ export function take(p: Push): void {
     case "set": { const { t: _, ...v } = p; before = { ...A }; Object.assign(A, v); if (v.members) rev.members++; if (v.settings) setLang(v.settings.lang); break; }
     case "project": before = swap(A.projects, p.project); break;
     case "project-gone": for (const talk of A.talks) if (talk.project === p.id) purge(talk); A.projects = A.projects.filter((x) => x.id !== p.id); A.talks = A.talks.filter((x) => x.project !== p.id); break;
-    case "talk": before = swap(A.talks, p.talk); break;
-    case "talk-gone": for (const talk of A.talks) if (talk.id === p.id) purge(talk); A.talks = A.talks.filter((x) => x.id !== p.id); dropThread(p.id); break;
+    case "talk": before = swap(A.talks, p.talk); if (p.talk.gone === "deleted") decisions.delete(p.talk.id); break;
+    case "talk-gone": decisions.delete(p.id); for (const talk of A.talks) if (talk.id === p.id) purge(talk); A.talks = A.talks.filter((x) => x.id !== p.id); dropThread(p.id); break;
     case "oops": rev.oops++; break;
     default: onto(p);
   }
+  if (p.t === "hello" || p.t === "project-gone" || (p.t === "set" && "talks" in p))
+    decisions.retain(new Set(A.talks.filter(k => k.gone !== "deleted").map(k => k.id)));
   (hear[p.t] as ((p: Push, b?: unknown) => void) | undefined)?.(p, before);
 }
 let tries = 0;
-export function connect() {
+export function connect(ready?: () => void) {
   const ws = new WebSocket(`ws://${location.host}/ws`, ["shark", `key.${key}`]);
   // 收到状态快照才算连上，避免后端过载时反复立即重连。
   ws.onmessage = (e) => {
     try {
       const p = JSON.parse(String(e.data)) as Push;
-      if (p.t === "hello") { tries = 0; link.on = link.ever = true; take(p); hear.link?.(); } else take(p);
+      if (p.t === "hello") { tries = 0; link.on = link.ever = true; take(p); hear.link?.(); if (ready) requestAnimationFrame(ready); } else take(p);
     } catch {
       // 异常帧不能污染状态，关闭后由统一重连路径恢复快照。
       ws.close();
     }
   };
-  ws.onclose = () => { cancelLoads(); if (link.on) { link.on = false; hear.link?.(); } setTimeout(connect, Math.min(5000, 400 * 2 ** tries++)); };
+  ws.onclose = () => { cancelLoads(); if (link.on) { link.on = false; hear.link?.(); } setTimeout(() => connect(ready), Math.min(5000, 400 * 2 ** tries++)); };
 }

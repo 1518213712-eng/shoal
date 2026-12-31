@@ -68,7 +68,7 @@ interface Options {
   hidden?: () => string[];
   reread?: (sites: Site[], request: string) => void;
   /** 读取 Mac 实用工作台偏好设置 XML plist（测试注入假输出，不读宿主偏好设置）。 */
-  benchPlist?: () => string | undefined;
+  benchPlist?: () => string | undefined | Promise<string | undefined>;
 }
 type Agent = Calls["agent.add"][0] & { id: string; call: boolean };
 interface Store {
@@ -102,7 +102,7 @@ export class Accounts {
   private readonly running = new Map<string, Check>();
   private readonly fullAt = new Map<string, number>();
   private readonly retry = new Map<string, Retry & { unavailable: number }>();
-  private readonly webSlots = new ProbeSlots(2);
+  private readonly webSlots = new ProbeSlots(1);
   private readonly webJobs = new Map<Site, { task: Promise<void>; cancel: AbortController }>();
   private readonly webReply = new Map<Site, { request: string; finish(): void }>();
   private readonly webErrors = new Map<Site, Failure>();
@@ -537,6 +537,7 @@ export class Accounts {
 
   private async round(m: Member, mode: Mode) {
     const { id } = m, manual = mode === "manual";
+    const priority = () => manual || this.running.get(id)?.next === "manual";
     const inventory = manual || elapsed(this.now(), this.fullAt.get(id)) >= 60 * MIN;
     // Kimi 的短期令牌由命令行自己续期，只有到期时才补一次握手。
     const renew = m.harness === "kimi" && m.kind === "sub" && m.cli?.has && !inventory && kimiExpired(this.env.HOME!, this.now());
@@ -551,7 +552,7 @@ export class Accounts {
     const spent = this.exhausted.get(id);
     const previousQuota = m.quota;
     if (inventory) this.fullAt.set(id, this.now());
-    if (m.state !== "missing" || m.kind === "api") await this.refresh(m, undefined, full);
+    if (m.state !== "missing" || m.kind === "api") await this.refresh(m, undefined, full, priority);
     else this.retry.delete(id);
     const current = this.cache.get(id);
     if (!current || this.stopSignal.signal.aborted || (channel && !this.#store.connections.includes(channel))) return;
@@ -559,8 +560,8 @@ export class Accounts {
     const previousReport = site && this.reports.get(site);
     const retry = site && this.webRetry.get(site);
     const askWeb = manual || mode === "due" || !retry || elapsed(this.now(), retry.since) >= backoff(retry, true);
-    const web = askWeb && site && (current.kind === "api" || current.state !== "missing") && this.o.reread ? this.readSite(site) : undefined;
-    const version = inventory && current.kind === "sub" ? this.detect(current) : undefined;
+    const web = askWeb && site && (current.kind === "api" || current.state !== "missing") && this.o.reread ? this.readSite(site, priority) : undefined;
+    const version = inventory && current.kind === "sub" ? this.detect(current, priority) : undefined;
     await web;
     const updated = this.cache.get(id) ?? current;
     const result = this.withQuota(updated);
@@ -588,7 +589,7 @@ export class Accounts {
     this.webReply.get(site)?.finish();
   }
 
-  private readSite(site: Site) {
+  private readSite(site: Site, priority = () => false) {
     const pending = this.webJobs.get(site);
     if (pending) return pending.task;
     const cancel = new AbortController();
@@ -609,7 +610,7 @@ export class Accounts {
       this.webReply.set(site, { request, finish });
       try { this.o.reread?.([site], request); }
       catch { finish(); this.webFailure(site, "load"); }
-    })).catch(() => {}).finally(() => {
+    }), priority).catch(() => {}).finally(() => {
       if (this.webJobs.get(site)?.task === task) this.webJobs.delete(site);
     });
     this.webJobs.set(site, { task, cancel });
@@ -618,10 +619,10 @@ export class Accounts {
   private exec(signal: AbortSignal) {
     return this.o.exec ?? executor(this.clean(), signal);
   }
-  private async detect(m: Member) {
+  private async detect(m: Member, priority = () => false) {
     const signal = this.stopSignal.signal;
     const exec: Exec = (bin, args, options) => this.slots.use(signal, () =>
-      this.exec(signal)(bin, args, { ...options, timeout: 30000 }));
+      this.exec(signal)(bin, args, { ...options, timeout: 30000 }), priority);
     const read = async (path: string | undefined, app: boolean, previous?: Tool) => {
       const tool = await inspectTool(path, app, exec).catch(() => previous ?? { has: !!path });
       return tool.has && !tool.version && previous?.version ? { ...tool, version: previous.version } : tool;
@@ -634,7 +635,7 @@ export class Accounts {
       this.o.changed();
     }
   }
-  private async refresh(m: Member, parent?: AbortSignal, full = true) {
+  private async refresh(m: Member, parent?: AbortSignal, full = true, priority = () => false) {
     const signal = parent ? AbortSignal.any([parent, this.stopSignal.signal]) : this.stopSignal.signal;
     const c = this.#store.connections.find(c => c.id === m.id);
     const borrowed = m.id === "zcode" ? this.zhipuChannel() : undefined;
@@ -688,7 +689,7 @@ export class Accounts {
       } else if (m.state !== "missing") {
         const cwd = fs.mkdtempSync(join(os.tmpdir(), "shark-check-"));
         try {
-          const r = await probe(m.harness, { bin: findBin(m.harness, this.env)!, env: this.clean(), cwd, signal, slots: this.slots }, this.now(), full);
+          const r = await probe(m.harness, { bin: findBin(m.harness, this.env)!, env: this.clean(), cwd, signal, slots: this.slots, priority }, this.now(), full);
           patch = r.member;
           if (patch.wins?.length || patch.quota?.via === "cli") patch.quota = { via: "cli", at: this.now() };
           if (r.special && patch.wins?.length) this.special = r.special;
@@ -928,16 +929,31 @@ export class Accounts {
       );
     if (imported.length) this.save([...this.#store.connections, ...imported]);
   }
-  #bench(): BenchItem[] {
+  #plist() {
+    return this.o.benchPlist ? this.o.benchPlist() : readBenchPlist(this.env, this.exec(this.stopSignal.signal));
+  }
+  #bench(plist: string | undefined): BenchItem[] {
     // 工作台交过来的收件文件里有的排在前面（那几条不用再问钥匙串）；清单里另有的照旧。
     const inbox = readInbox(this.o.dir, this.now()).map(({ key: _key, ...item }) => item);
     const seen = new Set(inbox.map((item) => item.id));
-    return [...inbox, ...parseBenchPlist(this.o.benchPlist ? this.o.benchPlist() : readBenchPlist(this.env)).filter((item) => !seen.has(item.id))];
+    return [...inbox, ...parseBenchPlist(plist).filter((item) => !seen.has(item.id))];
   }
   bench(): { id: string; name: string }[] {
     const at = this.now();
-    if (!this.benchList || elapsed(at, this.benchList.at) >= 30000)
-      this.benchList = { at, items: this.#bench() };
+    if (!this.benchList || elapsed(at, this.benchList.at) >= 30000) {
+      const plist = this.#plist();
+      // 生成窗口快照不等系统命令。导入或下一轮刷新已更新清单时，旧结果作废。
+      if (plist instanceof Promise) {
+        const pending = this.benchList = { at, items: this.benchList?.items ?? this.#bench(undefined) };
+        void plist.then(raw => {
+          if (this.benchList !== pending || this.stopSignal.signal.aborted) return;
+          const items = this.#bench(raw);
+          if (JSON.stringify(items) === JSON.stringify(pending.items)) return;
+          this.benchList = { at, items };
+          this.o.changed();
+        }).catch(() => {});
+      } else this.benchList = { at, items: this.#bench(plist) };
+    }
     const existing = new Set(this.#store.connections.map((c) => c.name.trim()));
     return structuredClone(
       this.benchList.items
@@ -947,7 +963,7 @@ export class Accounts {
   }
   async importBench(ids: string[]): Promise<{ added: number; skipped: string[] }> {
     const want = [...new Set(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [])];
-    const items = this.#bench().filter((item) => item.brand !== "opencode");
+    const items = this.#bench(await this.#plist()).filter((item) => item.brand !== "opencode");
     this.benchList = { at: this.now(), items };
     const byId = new Map(items.map((item) => [item.id, item]));
     let added = 0;
@@ -1037,7 +1053,7 @@ export class Accounts {
     if (!stat) return;
     const key = JSON.stringify([bin, version, stat.dev, stat.ino, stat.ctimeMs, stat.size]);
     if (this.claudeHelp?.key !== key) {
-      const result = this.exec(this.stopSignal.signal)(bin, ["--help"], { timeout: 3000 }).then(({ ok, stdout }) =>
+      const result = this.exec(this.stopSignal.signal)(bin, ["--help"], { timeout: 3000, ai: true }).then(({ ok, stdout }) =>
         ok ? {
           dynamic: /^\s*--exclude-dynamic-system-prompt-sections(?:\s|$)/m.test(stdout),
           toolSearch: /\bToolSearch\b/.test(stdout),

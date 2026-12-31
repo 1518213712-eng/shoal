@@ -11,6 +11,7 @@ import { createInterface } from "node:readline";
 import { t } from "../../../product/i18n";
 import type { RemoteDevice } from "../../../shared/remote";
 import { b64, unb64 } from "../../../shared/secure";
+import { Interactive } from "./latency";
 import { hire, killTree, plainEnv } from "../own";
 
 interface Device extends RemoteDevice { kind?: "app" | "mac"; local?: true; key: string }
@@ -133,7 +134,7 @@ export class Fixed {
     fs.rmSync(f.cred, { force: true });
   }
   /** 把固定地址接到本机的网关上。连上 Cloudflare 才算通；进程没了叫 failed。 */
-  open(port: number, failed: () => void): { url: Promise<string | undefined>; stop(): void } {
+  open(port: number, failed: () => void): { url: Promise<string | undefined>; stop(): void; priority?: Interactive } {
     const f = this.v.fixed, bin = this.bin();
     if (!f || !bin) return { url: Promise.resolve(undefined), stop() {} };
     // --config /dev/null：用户自己可能有别的隧道的配置，不能带进来
@@ -144,6 +145,6 @@ export class Fixed {
     const fail = () => { if (done) return; stop(); failed(); };
     child.once("error", fail).once("exit", fail);
     for (const input of [child.stdout, child.stderr]) createInterface({ input }).on("line", (l) => { if (/Registered tunnel connection/.test(l)) { clearTimeout(timer); finish(`https://${f.host}`); } });
-    return { url, stop };
+    return { url, stop, priority: new Interactive(this.log, child) };
   }
 }

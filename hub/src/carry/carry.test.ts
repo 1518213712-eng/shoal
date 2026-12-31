@@ -118,17 +118,16 @@ it("不同连接、伪造、到期、断开不可重用", async () => {
   await expect(session().calls["file.get"]({ ref: next.ref, from: 0 })).rejects.toThrow("失效");
 });
 
-it("补算过程中并发和断开，核对所有描述符", async () => {
+it("补算过程中并发和断开，后台不持有项目描述符", async () => {
   sized(CHUNK * 12);
   const spy = vi.spyOn(fs, "openSync");
   const first = await pick();
   await pick();
-  const fds = spy.mock.results.map(r => r.value as number);
-  expect(fds.length).toBe(2);
+  expect(spy).not.toHaveBeenCalled();
   const reading = get(first.ref, 2 * CHUNK);
   await expect(get(first.ref)).rejects.toThrow("正在传");
   await carry.close();
-  for (const fd of fds) expect(() => fs.fstatSync(fd)).toThrow(/EBADF/);
+  expect(spy).not.toHaveBeenCalled();
   await expect(reading).rejects.toThrow("失效");
 });
 

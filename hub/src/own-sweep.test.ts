@@ -66,6 +66,24 @@ it("同时停止只异步查一次，另组的孙进程也先 TERM 再 KILL", as
   }
 });
 
+it("ps 卡住不回话时，两秒后照样停主进程", async () => {
+  const c = hire("/bin/sleep", ["60"], { stdio: "pipe" });
+  const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+  vi.useFakeTimers();
+  try {
+    listProcesses.mockImplementation(() => undefined);
+    killTree(c);
+    await vi.advanceTimersByTimeAsync(1900);
+    expect(kill).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(kill).toHaveBeenCalledWith(-c.pid!, "SIGTERM");
+  } finally {
+    vi.useRealTimers();
+    kill.mockRestore();
+    c.kill("SIGKILL");
+  }
+});
+
 it("强停前重新核对后代身份，不向替代进程或身份不明的进程补发", async () => {
   const c = hire("/bin/sleep", ["60"], { stdio: "pipe" });
   const pid = process.pid + 500000;

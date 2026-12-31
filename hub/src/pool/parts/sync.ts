@@ -1,3 +1,4 @@
+import { disks } from "../../disk";
 import { link, registered, terminal, validId } from "../../outside/desktop";
 import { protocol } from "../../outside/protocol";
 import { titleOf, type Session } from "../../outside/scan";
@@ -93,7 +94,7 @@ function report(ctx: PoolState, value: Sync) {
   ctx.o.push({ t: "set", syncs: syncs(ctx) });
 }
 
-export function sync(ctx: PoolState, only?: string) {
+export function sync(ctx: PoolState, only?: string, check = disks.directories()) {
   if (ctx.closing) return;
   const at = Date.now();
   for (const m of ctx.o.accounts.members()) {
@@ -107,7 +108,7 @@ export function sync(ctx: PoolState, only?: string) {
     )
       continue;
     report(ctx, { who, at, state: "run" });
-    void align(ctx, who, at, only !== undefined).then(
+    void align(ctx, who, at, only !== undefined, check).then(
       (counts) => report(ctx, { who, at, state: "ok", ...counts }),
       () => report(ctx, { who, at, state: "fail", note: t("无法读取这家命令行的对话记录") }),
     );
@@ -119,12 +120,17 @@ export function accountUsage(ctx: PoolState, s: Saved, batch: Batch, legacy = fa
   if (!batch.usage?.length) return false;
   // 老对话的 end 只由本地回合写入，补历史时排除这些已实时记账的区间。
   const ends = legacy && s.back.here && batch.cursor.kind !== "time" ? ctx.store.thread(k.id).filter((x) => x.t === "end") : [];
+  // 补账可以早于本地回合，但不能用旧请求覆盖之后的实测上下文。
+  const lastLocal = ends.at(-1)?.at ?? 0;
   let changed = false;
   for (const d of batch.usage) {
     if (ends.some((e) => d.at >= e.at - e.ms && d.at <= e.at)) continue;
     ctx.store.spend(s, k.boss, d, d.at);
-    k.used = Math.min(k.cap, d.in + d.read + d.write);
     changed = true;
+    // OpenCode 只给会话累计差额。分类冲销即使合计为正也不是单次请求。
+    if (k.boss === "opencode" || d.at <= lastLocal || d.in < 0 || d.read < 0 || d.write < 0 || d.out < 0) continue;
+    const input = d.in + d.read + d.write;
+    if (Number.isSafeInteger(input) && input > 0) k.used = input;
   }
   if (changed) spent(ctx);
   return changed;

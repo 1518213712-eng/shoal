@@ -6,20 +6,31 @@ import XCTest
     private let run = Ask(id: "a", who: "Codex", title: "npm test", detail: "npm test"), other = Ask(id: "b", who: "Claude", title: "build")
     override func setUp() async throws { clock = FakeClock(); gate = AskGate(clock: clock) }
     private func show(_ list: [Ask], seen: Bool = true) { gate.update(list, live: true); if seen { for a in list { gate.measured(a.id, clipped: false) } }; clock.pass(1000) }
-    private func press(_ id: String, _ b: AskGate.Button, hold: Double = 60) -> AskGate.Move { gate.down(id, b); clock.pass(hold); return gate.up(id, b) }
+    private func press(_ id: String, _ b: AskGate.Button, hold: Double = 60) -> AskGate.Move { gate.down(id, b); clock.pass(hold)
+        let move = gate.up(id,b)
+        if case let .answer(ok,_) = move { gate.card(id)?.delivery.record(ok,at:clock.now,sent:true) }
+        return move
+    }
     private let yes = AskGate.Move.answer(ok: true, picks: nil)
 
     func testAllowOnceWhenEverythingIsVisible() { show([run]); XCTAssertEqual(press("a", .allow), yes); clock.pass(2000); XCTAssertEqual(press("a", .allow), .nothing, "一张只答一次") }
-    func testNotMeasuredCountsAsNotSeen() { show([run], seen: false); XCTAssertEqual(gate.face(gate.card("a")!), .review); XCTAssertEqual(press("a", .allow), .expand) }
-    func testMustReadToTheEnd() {
-        show([run], seen: false); gate.measured("a", clipped: true)
-        XCTAssertEqual(press("a", .allow), .expand)
-        XCTAssertEqual(press("a", .allow), .scrollOn, "下面还有，只往下翻"); clock.pass(1000); XCTAssertEqual(press("a", .allow), .scrollOn)
-        gate.scrolled("a", below: false)
-        XCTAssertEqual(press("a", .allow), .nothing, "刚翻完就按的那一下不算"); clock.pass(1000)
-        XCTAssertEqual(press("a", .allow), yes)
+    func testUnmeasuredCanApprove() { show([run],seen:false); XCTAssertEqual(press("a",.allow),yes) }
+    func testLongCommandOneTap() {
+        show([run],seen:false)
+        gate.measured("a",clipped:true)
+        XCTAssertEqual(press("a",.allow),yes)
     }
-    func testDoubleTapCannotOpenAndApprove() { show([run]); gate.measured("a", clipped: true); _ = press("a", .allow, hold: 20); gate.scrolled("a", below: false); clock.pass(60); XCTAssertEqual(press("a", .allow, hold: 20), .nothing) }
+    func testRememberExpansionOnlyInThisTalk() {
+        var a = run, b = other
+        a.talk = "one"; b.talk = "two"
+        show([a,b]); gate.flip("a",true)
+        XCTAssertFalse(gate.prefersExpanded(b))
+        b.talk = "one"
+        gate.update([b],live:true); gate.measured("b",clipped:true)
+        XCTAssertEqual(gate.card("b")?.open,true)
+        gate.flip("b",false); XCTAssertFalse(gate.prefersExpanded(a))
+    }
+    func testDoubleTapCannotOpenAndApprove() { show([run]); gate.measured("a", clipped: true); _ = press("a", .more, hold: 20); gate.scrolled("a", below: false); clock.pass(60); XCTAssertEqual(press("a", .allow, hold: 20), .nothing) }
     func testJustAppearedDoesNotCount() { gate.update([run], live: true); gate.measured("a", clipped: false); clock.pass(200); XCTAssertEqual(press("a", .allow), .nothing); clock.pass(1000); XCTAssertEqual(press("a", .allow), yes) }
     /** 从刚露面一直按到保护期过去，也不放行。 */
     func testLongPressThroughTheGuardDoesNotCount() { gate.update([run], live: true); gate.measured("a", clipped: false); clock.pass(100); XCTAssertEqual(press("a", .allow, hold: 3000), .nothing) }
@@ -35,7 +46,7 @@ import XCTest
     }
     func testChangedWhileHeldStartsOver() {
         show([run]); gate.down("a", .allow); var x = run; x.detail = "rm -rf /"; gate.update([x], live: true); clock.pass(1000)
-        XCTAssertEqual(gate.up("a", .allow), .nothing); XCTAssertEqual(gate.face(gate.card("a")!), .review, "换了内容要重新看")
+        XCTAssertEqual(gate.up("a", .allow), .nothing); XCTAssertEqual(gate.face(gate.card("a")!), .allow, "换内容只取消旧手势")
     }
     func testClippedWhileHeldDoesNotCount() { show([run]); gate.down("a", .allow); gate.measured("a", clipped: true); XCTAssertEqual(gate.up("a", .allow), .nothing) }
     func testMashingNeverApproves() { show([run]); for _ in 0..<12 { gate.down("a", .deny); clock.pass(40); gate.cancel(); _ = press("a", .more, hold: 40); clock.pass(80); XCTAssertNotEqual(press("a", .allow, hold: 40), yes) } }
@@ -71,9 +82,9 @@ import XCTest
         gate.moved(); XCTAssertEqual(press("q", .allow), .nothing, "回答还是要停稳"); clock.pass(1000)
         XCTAssertEqual(press("q", .allow), .answer(ok: true, picks: ["1", "2"]))
     }
-    /** 旁白没有按下这一步，但看没看全、是不是刚露面照样管。 */
+    /** 旁白没有按下这一步，刚露面照样不算。 */
     func testVoiceOverFollowsTheSameRules() {
-        gate.update([run], live: true); XCTAssertEqual(gate.up("a", .allow, voice: true), .expand); XCTAssertEqual(gate.up("a", .allow, voice: true), .scrollOn); gate.scrolled("a", below: false)
+        gate.update([run], live: true)
         XCTAssertEqual(gate.up("a", .allow, voice: true), .nothing); clock.pass(1000); XCTAssertEqual(gate.up("a", .allow, voice: true), yes)
     }
     func testGoneOnTheMac() { show([run, other]); XCTAssertTrue(gate.update([other], live: true).gone); XCTAssertEqual(gate.front, "b"); XCTAssertTrue(gate.update([other, run], live: true).fresh); XCTAssertEqual(gate.front, "b", "新来的不抢眼前这张"); gate.update([other], live: false); XCTAssertTrue(gate.cards.isEmpty) }
@@ -107,5 +118,80 @@ extension GateTests {
         gate.update([Ask(id: "a", who: "Codex", title: "changed")], live: true)
         show([run])
         XCTAssertEqual(gate.up("a", .allow), .nothing)
+    }
+}
+
+extension GateTests {
+    func testApprovalSequence() {
+        for i in 0..<20 {
+            let id="a"+String(i)
+            let a=Ask(id:id,who:"Codex",title:String(repeating:"x",count:60)+String(i),talk:"one")
+            gate.update([a],live:true)
+            gate.measured(id,clipped:false)
+            clock.pass(180)
+            XCTAssertEqual(press(id,.allow,hold:30),.nothing)
+            gate.update([a,other],live:true)
+            gate.reveal()
+            clock.pass(190)
+            XCTAssertEqual(press(id,.allow,hold:30),yes)
+            XCTAssertEqual(gate.card(id)?.number,i+1)
+            if i>0 { XCTAssertTrue(gate.card(id)?.preview.hasPrefix("…")==true) }
+            clock.pass(4570)
+        }
+    }
+    func testScopeCannotFollowNewCard() {
+        var a=run
+        a.area="Weather"
+        show([a,other])
+        gate.down("a",.keep("talk"))
+        gate.update([other],live:true)
+        clock.pass(500)
+        XCTAssertEqual(gate.up("b",.keep("talk")),.nothing)
+        XCTAssertEqual(press("b",.keep("always")),.nothing)
+    }
+    func testDroppedAnswer() {
+        show([run])
+        XCTAssertEqual(press("a",.allow),yes)
+        let sent=gate.card("a")!.sentAt
+        clock.pass(3000)
+        gate.timeout("a",sentAt:sent)
+        XCTAssertTrue(gate.card("a")!.failed)
+        XCTAssertEqual(press("a",.allow),yes)
+        gate.timeout("a",sentAt:sent)
+        XCTAssertEqual(press("a",.allow),.nothing)
+    }
+}
+
+extension GateTests {
+    func testScopeFollowsConversation() {
+        let m=AppModel(demo:Demo(.asks,water:"abyss"))
+        let p=Pocket(m)
+        m.approvalTalk=p.approvalID
+        XCTAssertEqual(m.gate.cards.map(\.ask.talk),["t1"])
+        let ask=m.snap.asks.first { $0.talk=="t2" }!
+        p.approve(ask)
+        XCTAssertEqual(p.approvalID,"t2")
+        XCTAssertEqual(m.gate.front,ask.id)
+        for page in [1,-1] {
+            p.page=page
+            m.approvalTalk=p.approvalID
+            XCTAssertTrue(m.gate.cards.isEmpty)
+        }
+    }
+}
+
+extension GateTests {
+    func testTargetWithTask() {
+        let target = "天气小站（工作/天气）"
+        let a = Ask(id:"a", who:"Codex", title:"build", task:"打包", area:target)
+        XCTAssertTrue(a.heading?.contains(target) == true)
+    }
+
+    func testPreviewKeepsAllLines() {
+        let prefix = String(repeating:"echo hello\n", count:18)
+        for id in ["a","b"] {
+            gate.update([Ask(id:id, who:"Codex", title:prefix+id)],live:true)
+            XCTAssertEqual(gate.card(id)?.preview, prefix+id)
+        }
     }
 }

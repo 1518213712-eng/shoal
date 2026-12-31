@@ -37,22 +37,22 @@
 .got .artwork .picture:focus-visible { outline:2px solid var(--lagoon); outline-offset:3px; }
 .got .artwork .picture img { width:auto; height:auto; max-width:100%; max-height:min(400px,50vh); object-fit:contain; border-radius:12px; }
 .got .artwork video { width:100%; background:#080b0e; }
-.got .artwork:has(.file+.file) :is(.picture,video) {
+.got .artwork.multiple :is(.picture,video) {
   width:100%; height:clamp(195px,35cqw,300px); background:color-mix(in srgb,var(--desk-soft) 7%,transparent);
   box-shadow:inset 0 0 0 1px var(--hair); object-fit:contain;
 }
-.got .artwork:has(.file+.file) .picture img { width:100%; height:100%; max-height:clamp(195px,35cqw,300px); }
-.got .artwork:has(.file+.file) video { background:#090b0e; }
+.got .artwork.multiple .picture img { width:100%; height:100%; max-height:clamp(195px,35cqw,300px); }
+.got .artwork.multiple video { background:#090b0e; }
 .got .artwork .file:only-child .picture { align-self:start; }
 .got :is(.artwork,.tracks) .fl { flex-wrap:wrap; gap:4px 7px; margin-inline:0; padding-inline:3px; }
 .got :is(.artwork,.tracks) .fl b { flex:1 1 70px; min-width:0; font-size:12px; }
 .got :is(.artwork,.tracks) .fl > span { margin-left:0; }
-.got .tracks .file:has(audio) { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; padding-block:4px; }
+.got .tracks .file[data-kind="audio"] { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; padding-block:4px; }
 .got .tracks audio { flex:1 1 250px; height:36px; width:auto; max-width:100%; }
-.got .tracks .file:has(audio) .fl { flex:1 1 175px; min-width:0; }
-.got .file:has(audio) .fl b { max-width:180px; }
+.got .tracks .file[data-kind="audio"] .fl { flex:1 1 175px; min-width:0; }
+.got .file[data-kind="audio"] .fl b { max-width:180px; }
 @container (max-width:385px) {
-  .got .artwork:has(.file+.file) :is(.picture,video),.got .artwork:has(.file+.file) .picture img { height:auto; max-height:310px; }
+  .got .artwork.multiple :is(.picture,video),.got .artwork.multiple .picture img { height:auto; max-height:310px; }
   .got :is(.artwork,.tracks) .fl { row-gap:0; }
   .got .file .fl button { padding-inline:6px; min-height:32px; }
 }

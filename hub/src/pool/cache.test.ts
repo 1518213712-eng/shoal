@@ -41,8 +41,8 @@ it("总控工具各层都不用组合 schema，派活每项只要求 task", () =
 // 同一进程内比较两次引用，抓不到模块加载时混入的日期、目录和随机数。
 it("角色和工具定义逐字节固定，改文案后须核对再更新指纹", () => {
   const hash = (s:string) => createHash("sha256").update(s).digest("hex").slice(0,16);
-  expect([LEAD, SOLO, WORKER].map(hash)).toEqual(["898427925f1c9580","956af8b78a2846b2","b3196a91952946b0"]);
-  expect(hash(JSON.stringify([APPROVE, DISPATCH, STOP, REPORT, ASK, SPEAK, REMEMBER, READ_SKILL]))).toBe("f2c1446046ff7e55");
+  expect([LEAD, SOLO, WORKER].map(hash)).toEqual(["7a46bfe42cabaa42","1ac74cd058fcb45c","761cadbcb1a1ac26"]);
+  expect(hash(JSON.stringify([APPROVE, DISPATCH, STOP, REPORT, ASK, SPEAK, REMEMBER, READ_SKILL]))).toBe("b51dbb1f7bc9b3c6");
 });
 
 it.each(["claude","codex"] as const)("%s 真实拼装续轮只在新消息里追加额度和记忆增量", async harness => {

@@ -1,13 +1,13 @@
 import { choice } from "../../language";
 import { type Ask, type ItemOf } from "../../../../product/contract";
 import { t } from "../../../../product/i18n";
-import { clip, firstLine, str } from "../../engine/text";
+import { clip, firstLine, question, str } from "../../engine/text";
 import { clipsOf } from "../../accounts/speech";
 import { PLAN_ONLY } from "../prompts";
 import { newId, type Native, type Saved } from "../store";
 import { isDone, bad, lively, PoolState } from "./state";
 import { getProject, addMemo } from "./projects";
-import { stopOne } from "./control";
+import { stopJob } from "./control";
 import { refresh } from "./settle";
 import { dispatch } from "./dispatch";
 import { pushAsks } from "./approval";
@@ -67,6 +67,17 @@ export function digest(ctx: PoolState, s: Saved, skip: string[], told: string[])
     .join("\n\n");
 }
 
+// offset 与 JS 字符串下标一致。代理对中间不能起页，也不能在这里截断。
+function reportPage(text: string, offset: unknown = 0): string {
+  const splitsPair = (i: number) => i > 0 && text.codePointAt(i - 1)! > 0xffff;
+  if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0 ||
+      offset > text.length || splitsPair(offset)) return bad("Invalid report offset.");
+  let end = offset + 4000;
+  if (end >= text.length) return text.slice(offset);
+  if (splitsPair(end)) end--;
+  return text.slice(offset, end) + `\n[Next: report with the same job and offset ${end} of ${text.length}.]`;
+}
+
 // ---------- 总控的工具 ----------
 export async function tool(
   ctx: PoolState,
@@ -92,13 +103,13 @@ export async function tool(
       l = ctx.store
         .thread(j.ses)
         .filter((x) => x.at >= j.from && (!j.to || x.at <= j.to) && x.t === "say" && !x.by) as ItemOf<"say">[];
-    return clip(l.at(-1)?.text ?? j.result ?? "(no report)", 12000);
+    return reportPage(l.at(-1)?.text ?? j.result ?? "(no report)", a.offset);
   }
   if (name === "stop_job") {
     const j = s.talk.jobs[Number(String(a.job ?? "").replace(/\D/g, "")) - 1];
     if (!j || j.ext) return bad("No such job.");
     if (isDone(j)) return "That job had already ended.";
-    stopOne(ctx, s, j, "lead");
+    stopJob(ctx, s.talk.id, j.id, "lead");
     // 等它真停下再回话：它占着的文件这时才放得出来，总控可以接着派
     for (let i = 0; i < 50 && !isDone(j); i++) await new Promise((r) => setTimeout(r, 100));
     return `Stopped.${j.files.length ? ` It had already changed: ${j.files.slice(0, 20).join(", ")}.` : " It had not changed any files."}`;
@@ -108,10 +119,9 @@ export async function tool(
     const q = str(a.question) ?? bad("question is empty"),
       options = (Array.isArray(a.options) ? a.options : [])
         .filter((x) => str(x?.title))
-        .slice(0, 4)
         .map((x) => ({
-          title: clip(String(x.title), 60),
-          ...(str(x.why) ? { why: clip(String(x.why), 160) } : {}),
+          title: String(x.title),
+          ...(str(x.why) ? { why: String(x.why) } : {}),
           ...(x.best === true ? { best: true } : {}),
         }));
     const ask: Ask = {
@@ -121,12 +131,19 @@ export async function tool(
       who: s.talk.boss,
       at: Date.now(),
       kind: "choice",
-      title: clip(q, 400),
-      ...(options.length ? { options } : {}),
+      ...question(q, options),
       ...(a.multi === true ? { multi: true } : {}),
     };
     s.back.open = ask.id;
     s.back.asked = ask;
+    const state = s.talk.state;
+    s.talk.state = "wait";
+    if (!ctx.store.commit(s)) {
+      delete s.back.open;
+      delete s.back.asked;
+      s.talk.state = state;
+      return bad("Could not save question. Try again.");
+    }
     ctx.asks.push(ask);
     pushAsks(ctx);
     refresh(ctx, s);
@@ -137,8 +154,9 @@ export async function tool(
     if (s.talk.perm === "plan") return bad(PLAN_ONLY);
     const by = ctx.o.accounts.speaker?.() ?? bad("No OpenAI channel is available.");
     if (s.back.open || lively(ctx, s).voice) return bad("Something is already waiting. End your turn.");
-    const clips = clipsOf(p.path, a.clips),
+    const clips = await clipsOf(p.path, a.clips),
       n = clips.reduce((x, c) => x + c.text.length, 0);
+    if (ctx.closing || s.back.open || lively(ctx, s).halt || lively(ctx, s).voice) return bad("Stopped");
     const ask = choice({
       id: newId("a"),
       project: p.id,

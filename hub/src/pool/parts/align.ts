@@ -2,8 +2,7 @@ import { grokAnchor } from "../../outside/grok";
 import { protocol } from "../../outside/protocol";
 import { type Session } from "../../outside/scan";
 import { importBatch } from "../import";
-import fs from "node:fs";
-import path from "node:path";
+import { disks } from "../../disk";
 import { LEADS, type Member } from "../../../../product/contract";
 import { DAY, DISCOVER, PoolState } from "./state";
 import { getMember } from "./models";
@@ -12,7 +11,7 @@ import { subscription, handoff, accountUsage, usageBaseline, read } from "./sync
 import { openJobs, workingJobs, claimWorkers, sessionOwners, attach } from "./adopt";
 import { syncExternalSettings, track } from "./follow";
 
-export async function align(ctx: PoolState, who: string, at: number, manual: boolean) {
+export async function align(ctx: PoolState, who: string, at: number, manual: boolean, check = disks.directories()) {
   // 起点按「哪一家 + 哪个项目」各记各的：后来才加进来的项目，头一轮同样往前看 7 天。
   // 只按家记的话，应用一启动（或者别的项目）先跑过一轮，新项目里前几天开的对话就再也不会自动进来了（2026-12-18 本机实测撞到的）。
   const base = ctx.store.base,
@@ -37,15 +36,8 @@ export async function align(ctx: PoolState, who: string, at: number, manual: boo
       const mark = "found:" + who,
         since = base.floors[mark] ?? at - 7 * DAY;
       foundMark = mark;
-      const dirs = await ctx.scanner.folders(who, since);
-      const norm = (dir: string) => {
-        try {
-          return fs.realpathSync(dir);
-        } catch {
-          return path.resolve(dir);
-        }
-      };
-      const existing = new Set([...base.projects.map((p) => norm(p.path)), ...(base.dropped ?? []).map(norm)]);
+      const dirs = await ctx.scanner.folders(who, since, check);
+      const existing = new Set([...base.projects.map(p => p.path), ...(base.dropped ?? [])]);
       for (const { cwd } of dirs) {
         if (ctx.closing || made >= 12) break;
         if (existing.has(cwd)) continue;
@@ -61,7 +53,7 @@ export async function align(ctx: PoolState, who: string, at: number, manual: boo
   }
   const open = openJobs(ctx, who);
   for (const p of base.projects) {
-    if (ctx.closing || p.quiet || !fs.existsSync(p.path)) continue;
+    if (ctx.closing || p.quiet || !(await check(p.path))) continue;
     const cwd = p.path,
       owners = sessionOwners(ctx, true),
       mark = who + ":" + p.id,
@@ -73,7 +65,7 @@ export async function align(ctx: PoolState, who: string, at: number, manual: boo
     const working = workingJobs(ctx, who);
     const owned = new Set([...talks.map((s) => s.talk.native!), ...working.keys()]);
     const eligible = (id: string, time: number) => !owners.has(id) && (time >= floor || pending.has(id));
-    const rows = await ctx.scanner.scan(cwd, true, who, { owned, accept: eligible, deferTitles: true });
+    const rows = await ctx.scanner.scan(cwd, true, who, { check, owned, accept: eligible, deferTitles: true });
     const index = new Map(rows.map((r) => [r.id, r]));
     const claimed = await claimWorkers(ctx, who, cwd, rows, open, owners, eligible, working, (id) => next.add(id));
     for (const row of rows)

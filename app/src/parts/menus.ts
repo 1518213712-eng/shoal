@@ -63,8 +63,8 @@ const talkMenu = (t: Talk, b: HTMLElement): Opt[] =>
           do: () =>
             retitle(
               t,
-              b.matches(".talk")
-                ? $(`#side ${still(b)}`)
+              b.matches(".talk,.row-menu,.branch")
+                ? $(`#side .talk[data-id="${CSS.escape(t.id)}"]`)
                 : (b.closest(".node")?.querySelector<HTMLElement>(".t") ?? $("#name")),
             ),
         },

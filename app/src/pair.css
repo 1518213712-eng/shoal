@@ -114,9 +114,7 @@
   height: 100%;
 }
 #pair .pair-qr-flip {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: pair-qr-cell-flip 0.44s var(--silk) var(--d, 0ms) backwards;
+  animation: pair-qr-cell-flip .12s var(--out) var(--d, 0ms) backwards;
 }
 #pair .pair-qr-meta {
   margin-top: 16px;
@@ -332,9 +330,8 @@
   to { opacity: 1; translate: 0 0; }
 }
 @keyframes pair-qr-cell-flip {
-  0% { opacity: 0; transform: scaleX(0); }
-  60% { opacity: 1; transform: scaleX(1.06); }
-  100% { opacity: 1; transform: scaleX(1); }
+  from { opacity: 0 }
+  to { opacity: 1 }
 }
 @keyframes pair-blink {
   50% { opacity: 0.25; }
@@ -371,6 +368,7 @@
 
 /* 减少动态效果：不做位移、不闪烁 */
 @media (prefers-reduced-motion: reduce) {
+  #pair .pair-qr-flip { animation:none }
   #pair :is(.pair-stage-in, .pair-qr-flip, .pair-badge::before) {
     opacity: 1;
     translate: none;
@@ -514,3 +512,11 @@
 #pair .pair-code small.done { color: var(--ink); }
 #pair #fold-cx-add { margin-top: 10px; color: var(--ink); }
 #pair #fold-pair-fixed { font-size: 14px; color: var(--ink); }
+
+#pair { scroll-padding-top:100px }
+#pair .pg-head { position:sticky; top:0; z-index:4; border-bottom:0 }
+#pair .pg-head::before {
+  content:""; position:absolute; inset:0 calc(-1 * var(--pg-gut)); z-index:-1;
+  background:var(--air) 100% 0 / 100vw 100vh no-repeat; pointer-events:none
+}
+#pair .pair-qr-frame { border-radius:6px }

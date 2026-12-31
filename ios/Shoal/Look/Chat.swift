@@ -487,6 +487,17 @@ import SwiftUI
     page = 0
   }
   /** 项目先到总览，不直接进哪一段对话。 */
+  var approvalID: String? {
+    guard page == 0, !home, !fresh else { return nil }
+    return desk == nil ? m.talkPath.last ?? m.snap.talks.first?.id : talk?.id
+  }
+  func approve(_ a: Ask) {
+    guard let id = a.talk else { return }
+    m.panel = nil
+    board.close()
+    if approvalID != id { select(id) }
+    m.goTo(a)
+  }
   func open(project id: String) {
     hit = nil
     highlight = nil
@@ -772,18 +783,25 @@ struct Chat: View {
             } else {
               Spacer()
             }
-            if p.page == 0 && !m.snap.asks.isEmpty && keyboard == 0 && !p.board.active {
-              // 顶栏、项目名那一条和输入框留着，剩下的都给它。横屏本来就矮，收着也按这个算，短命令一眼看全。
-              let most = g.size.height - insets.top - insets.bottom - (tall == .compact ? 134 : 166)
-              AskDeck(m: m, room: max(g.size.height * (size.isAccessibilitySize ? 0.65 : 0.53), tall == .compact ? most : 0),
-                      tall: most, desk: p.desk).padding(.horizontal, 8)
+            if let id = p.approvalID, id == m.approvalTalk, !p.board.active,
+               m.cardsTick >= 0, let front = m.gate.front {
+              if keyboard > 0 || m.collapsedAsk == front { waiting }
+              else {
+                AskDeck(m: m, room: max(1,g.size.height - insets.top - insets.bottom))
+                  .padding(.horizontal,8)
+              }
             }
-            if p.page == 0 && !m.snap.asks.isEmpty && keyboard > 0 && !p.board.active { waiting }
             if p.nudging && !m.notice.on && m.snap.asks.isEmpty && keyboard == 0 { Nudge(p: p).padding(.horizontal, 8) }
             if p.desk != nil {
               Composer(p: p).padding(.horizontal, 8)
             }
         }
+          .overlay(alignment:.topTrailing) {
+            if !cramped, let other = m.snap.asks.first(where:{ $0.talk != p.approvalID }) {
+              ApprovalLink(m:m,ask:other,excluding:p.approvalID) { p.approve(other) }
+                .padding(.trailing,14).padding(.top,44)
+            }
+          }
           .environment(\.underMenu, p.board.active || p.page == -1)
           .opacity(p.board.active ? Mobile.look.hush.menu : 1)
           .modifier(RestBlur(active: p.board.active))
@@ -897,11 +915,12 @@ struct Chat: View {
   /** 键盘开着摆不下卡片，留一行。点了收键盘，卡片就出来，写的字还在。 */
   private var waiting: some View {
     Button {
+      m.collapsedAsk = nil
       UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     } label: {
       HStack(spacing: 8) {
         Fin().fill(Color.waiting).frame(width: 14, height: 12)
-        Text(T("等你点头") + " · " + String(m.snap.asks.count)).font(.subheadline.weight(.medium)).monospacedDigit()
+        Text(approvalCount(m.gate.cards.map { $0.ask })).lineLimit(1).minimumScaleFactor(0.75).font(.subheadline.weight(.medium)).monospacedDigit()
         Spacer(minLength: 0)
         DeskIcon("up", size: 13).foregroundStyle(l.soft)
       }.padding(.horizontal, 14).frame(minHeight: 44).pane(14, small: true)

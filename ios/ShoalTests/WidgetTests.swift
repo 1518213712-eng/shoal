@@ -21,6 +21,49 @@ import XCTest
 
     // MARK: 找共用的文件夹
 
+    func testWidgetWaitingLabels() {
+        var g = glance(1)
+        g.ask = 1
+        g.question = false
+        XCTAssertEqual(g.waiting(en:false),"条等你确认")
+        g.question = true
+        XCTAssertEqual(g.waiting(en:false),"条等你回答")
+    }
+
+    func testBackgroundSummaryKeepsQuestionAndSkipsBusy() {
+        let a = Ask(id:"a",who:"x",title:"",talk:"a",question:true,notice:"one")
+        let b = Ask(id:"b",who:"x",title:"",talk:"b",question:true,notice:"two")
+        let busy = Ask(id:"c",who:"x",title:"",talk:"c",notice:"saving",busy:true)
+        var cards = WidgetAsks([busy,a,b])
+        cards.received(DeskCall(id:"two",kind:"ask",title:"",talk:"b"))
+        cards.reconcile(["b","a","c"])
+        let (count, first) = WidgetAsks.summary(cards)
+        XCTAssertEqual(count,2)
+        XCTAssertEqual(first?.question,true)
+        XCTAssertEqual(first?.notice,"one")
+        cards.reconcile(["b","c"])
+        XCTAssertEqual(WidgetAsks.summary(cards).first?.notice,"two")
+        cards.reconcile(["c"])
+        XCTAssertEqual(WidgetAsks.summary(cards).first?.busy,true)
+        cards.reconcile([])
+        XCTAssertEqual(WidgetAsks.summary(cards).count,0)
+    }
+
+    func testBackgroundNoticeAfterDeskSummary() {
+        for body in ["1 条等你回答","1 question to answer","1 条等你确认"] {
+            var cards = WidgetAsks()
+            cards.reconcile(["a"])
+            let note = DeskCall(id:"one",kind:"ask",title:"",body:body,talk:"a")
+            cards.received(note)
+            cards.received(note)
+            cards.reconcile(["a"])
+            let (count, first) = WidgetAsks.summary(cards)
+            XCTAssertEqual(count,1)
+            XCTAssertEqual(first?.notice,"one")
+            XCTAssertEqual(first?.question,body != "1 条等你确认")
+        }
+    }
+
     func testGroupsComeFromBothSides() throws {
         let app = folder.appending(path: "Shoal.app"), widget = app.appending(path: "PlugIns/ShoalWidget.appex")
         try FileManager.default.createDirectory(at: widget, withIntermediateDirectories: true)
@@ -85,6 +128,23 @@ import XCTest
         XCTAssertEqual(clock.waiting, 0)
     }
 
+    func testWidgetKeepsQuestionWhenLeaving() {
+        let feed = Feed(clock:FakeClock(), file:file, box:box) {}
+        var now = glance(1)
+        now.ask = 1
+        now.question = true
+        var localHide = false
+        feed.read = { localHide ? nil : ("o",now) }
+        feed.touched()
+        localHide = true
+        feed.leave()
+        XCTAssertEqual(Glance.load(file)?.question,true)
+        localHide = false
+        now.question = false
+        feed.touched()
+        XCTAssertEqual(Glance.load(file)?.question,false)
+    }
+
     func testRemovedMacLeavesNothing() {
         let feed = Feed(clock: FakeClock(), file: file, box: box) {}
         var kept = true
@@ -109,6 +169,24 @@ import XCTest
         XCTAssertEqual(Moment.plan(g, from: g.at.addingTimeInterval(7200)).first?.age, .old)
         var tide = g; tide.water = "tide"
         XCTAssertGreaterThan(Moment.plan(tide, from: g.at).count, list.count)
+    }
+    func testProcessingGlance() throws {
+        let old = Glance(mac:"Mac",work:0,ask:1,rows:[],talk:"t1",notice:"n",water:nil,night:nil,lang:"zh",at:Date())
+        var data = try XCTUnwrap(JSONSerialization.jsonObject(with:JSONEncoder().encode(old)) as? [String:Any])
+        data["busy"] = true
+        let busy = try JSONDecoder().decode(Glance.self,from:JSONSerialization.data(withJSONObject:data))
+        XCTAssertFalse(old.same(busy))
+        XCTAssertEqual(busy.waiting(en:false),"条正在处理")
+        XCTAssertEqual(busy.approvalURL,old.approvalURL)
+    }
+    @MainActor func testLockScreenApproval() throws {
+        let route = Launch()
+        let g = Glance(mac:"Mac",work:0,ask:1,rows:[],talk:"t1",notice:"second",water:nil,night:nil,lang:"zh",at:Date())
+        route.open(try XCTUnwrap(g.approvalURL))
+        XCTAssertEqual(route.pending,.notice(kind:"ask",talk:"t1",origin:nil))
+        XCTAssertEqual(route.noticeID,"second")
+        route.open(try XCTUnwrap(URL(string:"shoal://talk?id=t1&ask=1")))
+        XCTAssertNil(route.noticeID)
     }
     func testLinks() {
         XCTAssertEqual(Destination(url: URL(string: "shoal://talk?id=t-1&ask=1")!), .notice(kind: "ask", talk: "t-1", origin: nil))

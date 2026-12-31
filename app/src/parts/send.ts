@@ -17,7 +17,7 @@ import {
 import { S, project } from "../state";
 import { $ } from "../bits";
 import { drawBox, grow, who, editor } from "./composer";
-import { shell } from "../live";
+import { link, shell } from "../live";
 import { toast } from "./notice";
 import { t as tr } from "../../../product/i18n";
 import { rememberLocalImage, forgetLocalImage } from "../files";
@@ -26,10 +26,15 @@ import { colorOf, pool, splash, pulses } from "../water";
 import { calm } from "./chrome";
 import { scatter } from "../atoms";
 import { chatView } from "./chat";
-import { reply } from "./questions";
+
 import { target, send } from "../act";
 import { go } from "./loop";
 
+export const fileSizes = new Map<string, number>();
+function preview(path: string, file: File) {
+  rememberLocalImage(path, file);
+  fileSizes.set(path, file.size);
+}
 export const attach = (l: string[], owner = draftId) => {
   if (owner !== draftId) {
     const d = draftFor(owner);
@@ -50,25 +55,36 @@ addEventListener("dragover", (e) => {
   if (S.page === "skills") return;
   if (e.dataTransfer?.types.includes("Files")) {
     e.preventDefault();
+    if (S.page || S.sub || $("#box").hidden) return;
+    addEventListener("blur", clearDrop, { once: true });
+    document.body.dataset.dropHere = tr("松手放进这段对话");
     $("#dock").classList.add("take");
   }
 });
 addEventListener("dragleave", (e) => {
-  if (!e.relatedTarget) $("#dock").classList.remove("take");
+  if (!e.relatedTarget) clearDrop();
 });
-addEventListener("drop", (e) => {
+function clearDrop() {
+  if (!document.body?.dataset.dropHere) return;
+  delete document.body.dataset.dropHere;
   $("#dock").classList.remove("take");
+}
+addEventListener("dragend", clearDrop);
+addEventListener("drop", (e) => {
+  clearDrop();
   if (S.page === "skills") return;
   const l = [...(e.dataTransfer?.files ?? [])];
   if (!l.length) return;
   e.preventDefault();
-  if (!shell || !project().id) return;
+  if (S.page || S.sub || $("#box").hidden || !shell || !project().id) return;
+  if ([...(e.dataTransfer?.items ?? [])].some(item => item.webkitGetAsEntry()?.isDirectory))
+    return toast(tr("不能附加文件夹，请选择里面的文件"));
   if (boxAsk()) return toast(tr("先回答当前问题，再发送附件"));
   const paths: string[] = [];
   for (const f of l) {
     const at = shell.pathOf(f);
     if (at) {
-      rememberLocalImage(at, f);
+      preview(at, f);
       paths.push(at);
     }
   }
@@ -83,14 +99,16 @@ $("#text").addEventListener("paste", (e) => {
   for (const f of l) {
     const at = shell.pathOf(f);
     if (at) {
-      rememberLocalImage(at, f);
+      preview(at, f);
       attach([at]);
-    } else
+    } else if (!/^image\/(png|jpeg|gif|webp)$/.test(f.type)) toast(tr("不支持该图片格式"));
+    else if (f.size > 20 << 20) toast(tr("图片超过 20 MB，无法附加"));
+    else
       void f
         .arrayBuffer()
         .then((b) => shell!.keepImage(b, f.type))
         .then((x) => {
-          rememberLocalImage(x, f);
+          preview(x, f);
           attach([x], owner);
         }, say);
   }
@@ -125,19 +143,16 @@ export function submit() {
     a = boxAsk();
   if (sending.has(draftId)) return;
   if (!v && !S.files.length) return;
+  if (!link.on) {
+    drawBox();
+    return;
+  }
   if (a && S.files.length) return toast(tr("先回答当前问题，再发送附件"));
   chatView.stick = true;
   typing.typedAt = performance.now();
-  // 输入框让给了等你拿主意的那条，写的这句就是回答它
-  if (a) {
-    if (reply(a.kind === "choice" ? { do: "choose", text: v } : { do: "no", text: v }, true)) {
-      t.value = "";
-      grow(t);
-      drawBox();
-    }
-    return;
-  }
   if (draftId.split("/")[2]) return;
+  const problem = project().raw?.diskProblem;
+  if (problem) return toast(problem);
   if (!member(who())) return toast(tr("请重新选择收件人"));
   if (target().kind === "same") S.draft = null;
   const owner = draftId,
@@ -159,7 +174,10 @@ export function submit() {
     if (!ok) restoreDraft(owner, original, f, route, retry);
     else {
       const keep = draftFiles();
-      for (const x of f) if (!keep.has(x)) forgetLocalImage(x);
+      for (const x of f) if (!keep.has(x)) {
+        forgetLocalImage(x);
+        fileSizes.delete(x);
+      }
       // 第一句发出去就进了新对话，紧接着敲的字也带进去
       const now = project().id + "/" + (S.talk ?? "");
       if (draftId === owner && now !== owner && written(inBox())) carry(now);

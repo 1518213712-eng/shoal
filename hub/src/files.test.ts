@@ -1,3 +1,4 @@
+import { disks } from "./disk";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -81,16 +82,11 @@ it("发过地址的文件后来被换成指向外面的软链接时返回 404", 
 it("播放器用 HEAD 问长度时不读视频，打开前防止管道阻塞", async () => {
   fs.writeFileSync(path.join(dir, "a.mp4"), "123");
   const src = (await files.look(dir, ["a.mp4"]))[0]!.src!;
-  const original = fs.promises.open, stream = vi.fn();
-  const open = vi.spyOn(fs.promises, "open").mockImplementation(async (...args) => {
-    const handle = await original(...args);
-    vi.spyOn(handle, "createReadStream").mockImplementation(stream);
-    return handle;
-  });
+  const read = vi.spyOn(disks, "read"), open = vi.spyOn(fs.promises, "open");
   try {
     const res = await fetch(at + src, { method: "HEAD" });
     expect(res.headers.get("content-length")).toBe("3");
-    expect(Number(open.mock.calls[0]![1]) & fs.constants.O_NONBLOCK).toBe(fs.constants.O_NONBLOCK);
-    expect(stream).not.toHaveBeenCalled();
-  } finally { open.mockRestore(); }
+    expect(open).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+  } finally { open.mockRestore(); read.mockRestore(); }
 });

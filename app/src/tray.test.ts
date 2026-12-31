@@ -155,3 +155,27 @@ it("4 缩略图随删除刷新和关页释放", async () => {
     }
   }
 });
+
+it("多选删除取消后保留选择，确认只提交原先选中的编号", async () => {
+  const h = page(), on = vi.spyOn(h, "addEventListener");
+  view.openTray(h);
+  await view.loadTray();
+  const { confirmDanger } = await import("./confirm");
+  const click = on.mock.calls.find(([k]) => k === "click")![1] as EventListener;
+  const press = (tray: string, id?: string) =>
+    click({ target: { closest: () => ({ dataset: { tray, id } }) } } as unknown as Event);
+  press("select");
+  press("choose", "a");
+  press("choose", "c");
+  vi.mocked(confirmDanger).mockResolvedValueOnce(false);
+  press("remove");
+  await Promise.resolve();
+  expect(call).not.toHaveBeenCalledWith("tray.clear", expect.anything());
+  let confirm!: (ok: boolean) => void;
+  vi.mocked(confirmDanger).mockImplementationOnce(() => new Promise(resolve => { confirm = resolve; }));
+  press("remove");
+  view.trayPush({ t: "tray", item: row("d", 40, phone) });
+  confirm(true);
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("tray.clear", { ids: ["c", "a"] }));
+  view.closeTray();
+});

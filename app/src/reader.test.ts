@@ -58,3 +58,10 @@ it("预览拒绝的路径即使能查到也不交给访达", async () => {
   expect(file).not.toHaveBeenCalled();
   expect(say).toHaveBeenCalled();
 });
+
+it("代码行之间不额外插入换行，空行也保留独立编号", async () => {
+  const { area } = await open("demo.ts", { path: "demo.ts", text: "first\n\nlast" });
+  expect(area.innerHTML.match(/class="code-line"/g)).toHaveLength(3);
+  expect(area.innerHTML).toContain("<i>2</i> </span><span");
+  expect(area.innerHTML).not.toContain("</span>\n");
+});

@@ -183,7 +183,7 @@ extension DeskTalk.Work {
         switch state {
         case .cut: why?.label ?? T("断了")
         case .work: hold?.label
-        case .ask: T("等你点头")
+        case .ask: T("待确认")
         case .done: T("已交回")
         case .unknown: nil
         }

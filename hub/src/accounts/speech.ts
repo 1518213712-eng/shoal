@@ -1,5 +1,5 @@
 // 用已添加的 OpenAI 官方密钥生成配音。密钥只在后台这一步用，总控看不到；要不要花这笔钱由 pool.ts 先问过人。
-import fs from "node:fs";
+import { disks } from "../disk";
 import path from "node:path";
 import { t } from "../../../shared/i18n";
 import type { Channel } from "./api";
@@ -14,7 +14,7 @@ export const canSpeak = (c: Channel) => { const u = URL.parse(c.baseUrl); return
 
 const odd = (why: string): never => { throw new Error(why); };
 /** 总控给的清单先验一遍。给模型看的话用英文。 */
-export function clipsOf(root: string, raw: unknown): Clip[] {
+export async function clipsOf(root: string, raw: unknown): Promise<Clip[]> {
   const list = Array.isArray(raw) ? raw as Record<string, unknown>[] : [], had = new Set<string>();
   if (!list.length || list.length > MOST) odd(`clips must have 1 to ${MOST} items`);
   const out = list.map((x) => {
@@ -25,21 +25,12 @@ export function clipsOf(root: string, raw: unknown): Clip[] {
     if (!text || text.length > EACH) odd(`text must have 1 to ${EACH} characters: ${file}`);
     if (!VOICES.includes(voice)) odd(`voice must be one of ${VOICES.join(", ")}`);
     if (style.length > 1500) odd(`style is longer than 1500 characters: ${file}`);
-    if (fs.existsSync(path.join(root, file))) odd(`the file already exists, use a new name: ${file}`);
     return { file, text, voice, ...(style ? { style } : {}) };
   });
   if (out.reduce((n, x) => n + x.text.length, 0) > ALL) odd(`all texts together must stay under ${ALL} characters`);
+  const files = await disks.inspect(out.map(x => path.join(root, x.file)));
+  for (const { file } of out) if (files.get(path.join(root, file))) odd(`the file already exists, use a new name: ${file}`);
   return out;
-}
-
-/** 写之前看真实位置：中间有软链接指到项目外面的不写。 */
-function place(root: string, file: string): string {
-  const real = fs.realpathSync(root), dir = path.join(real, path.dirname(file));
-  let up = dir; while (!fs.existsSync(up)) up = path.dirname(up);
-  if (fs.realpathSync(up) !== up) odd(t("保存位置经过软链接，未写入"));
-  fs.mkdirSync(dir, { recursive: true });
-  if (fs.realpathSync(dir) !== dir) odd(t("保存位置经过软链接，未写入"));
-  return path.join(dir, path.basename(file));
 }
 
 /** 它边生成边发，wav 文件头里的长度是占位的，播放器会读不出时长。收完了补上真的。 */
@@ -66,7 +57,7 @@ async function one(c: Channel, root: string, x: Clip, signal: AbortSignal) {
   const parts: Uint8Array[] = []; let size = 0;
   for await (const b of res.body as unknown as AsyncIterable<Uint8Array>) { size += b.length; if (size > LIMIT) odd(t("返回的声音文件过大")); parts.push(b); }
   if (!size) odd(t("语音接口没有返回声音"));
-  fs.writeFileSync(place(root, x.file), trueSize(Buffer.concat(parts)), { flag: "wx" });
+  if (!await disks.create(root, x.file, trueSize(Buffer.concat(parts)))) odd(t("保存位置经过软链接，未写入"));
 }
 
 /** 一段失败不连累别的；不自动重试，重试也要花钱。 */

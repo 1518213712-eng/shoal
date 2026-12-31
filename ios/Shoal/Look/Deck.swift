@@ -78,7 +78,9 @@ struct Deck: View {
         dimFish: p.scrolled
       ).accessibilityHidden(true)
       pages.opacity(panel ? 0 : 1).allowsHitTesting(!panel).accessibilityHidden(panel)
-      if m.panel == .settings {
+      if m.panel == .quota {
+        QuotaPage(p: p).padding(frame.insets)
+      } else if m.panel == .settings {
         SettingsPage(m: m).padding(frame.insets)
       } else if m.panel == .computer {
         Computer(p: p).padding(frame.insets)
@@ -183,29 +185,14 @@ struct Deck: View {
       if p.page == -1 && p.board.mounted {
         BoardView().environment(p.board).padding(frame.insets).padding(8)
       }
-      if !m.snap.asks.isEmpty && p.page == -1 && !p.board.active {
-        AskDeck(m: m, room: frame.full.height * 0.48, desk: p.desk)
-          // 底下是列表，光靠玻璃两层字会叠在一起
-          .background(l.paint("thick"), in: .rect(cornerRadius: 24)).frame(width: left - 8).padding(
-          .leading, 8
-        ).padding(
-          .bottom, max(8, frame.insets.bottom) + p.entries + 8
-        ).frame(maxHeight: .infinity, alignment: .bottom)
-      }
       screen.geometryGroup().modifier(Slide(pull: pull, page: p.page, index: 1, width: width))
         .opacity(calm && p.page != 1 ? 0 : 1)
         .allowsHitTesting(p.page == 1).accessibilityElement(children: .contain).accessibilityHidden(
           p.page != 1)
-      if p.page == 0 && !p.board.active, let ask = m.snap.asks.first {
-        Button {
-          // 键盘开着时卡片不摆，先收起来。
-          UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-          m.goTo(ask)
-        } label: {
-          Fin().fill(Color.waiting).frame(width: 16, height: 14).frame(width: 44, height: 44)
-        }.accessibilityLabel(T("等你的")).padding(.top, frame.insets.top + 39)
-          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-      }
+    }
+    .onChange(of:p.approvalID,initial:true) { m.approvalTalk = p.approvalID }
+    .onChange(of:m.requestedAsk) {
+      if let a = m.requestedAsk { m.requestedAsk = nil; p.approve(a) }
     }
   }
   private var screen: some View {

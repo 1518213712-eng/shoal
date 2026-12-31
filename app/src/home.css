@@ -253,3 +253,20 @@
 }
 .onboard-todo{width:min(100%,400px);margin:22px auto 0;border-top:1px solid var(--line);padding-top:12px;text-align:left}.todo-head{display:flex;align-items:center;justify-content:space-between;color:var(--soft);font-size:13px}.todo-close{width:26px;height:26px;border-radius:8px;color:var(--faint);font-size:18px}.todo-close:hover{background:var(--hover);color:var(--ink)}.onboard-todo ul{list-style:none;padding:4px 0 0}.onboard-todo li button{display:flex;align-items:center;gap:9px;width:100%;min-height:30px;color:var(--soft);text-align:left}.onboard-todo li button:hover:not(:disabled){color:var(--ink)}.onboard-todo li i{display:grid;place-items:center;width:15px;height:15px;border:1px solid var(--rail);border-radius:50%;font-style:normal;font-size:10px;color:var(--ink)}.onboard-todo li.done{opacity:.55}.onboard-todo li.done i{background:var(--w-accent);border-color:var(--w-accent);color:var(--w-on)}
 .empty canvas[hidden]{display:none}.empty p.warn{color:var(--amber)}.empty-go{display:flex;gap:8px;margin-top:12px}
+
+.home .pie p { pointer-events:none }
+.home .pie [data-share] { pointer-events:visiblePainted; transition:stroke-width .12s var(--out) }
+.home .pie .linked { stroke-width:18 }
+.home .parts li { border-radius:6px; transition:background-color .12s var(--out) }
+.home .parts li.linked { background:color-mix(in srgb,var(--who) 18%,transparent) }
+.home .task .st.halt { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:12px }
+#chat:has(.home) { mask-image:linear-gradient(transparent,black 16px calc(100% - var(--raft-h,120px) - 60px),transparent calc(100% - var(--raft-h,120px) - 8px)) }
+#chat:has(.home) .home { padding-bottom:32px }
+
+.home .about dl > div { position:relative; border-radius:10px; transition:background-color .12s var(--out) }
+.home .about dt button { font:inherit; color:inherit }
+.home .about dt button::after { content:""; position:absolute; inset:0; border-radius:10px }
+.home .about dl > div:has(button:hover) { background:var(--hover) }
+.home .about dl > div:has(button:active) { background:var(--on) }
+.home .about dl > div:has(button:focus-visible) { outline:2px solid var(--w-accent) }
+.home :is(.lineage,.spend) { scroll-margin-top:32px }

@@ -140,8 +140,6 @@
 "ask.choiceTag" = "Your choice";
 "ask.allow" = "Allow once";
 "ask.deny" = "Deny";
-"ask.review" = "Review first";
-"ask.readOn" = "Keep reading";
 "ask.fold" = "Less";
 "ask.more" = "Details";
 "ask.onMac" = "Review on Mac";

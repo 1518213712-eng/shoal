@@ -1,3 +1,4 @@
+import { missingResult } from "./flow/metrics";
 // 界面自己的状态：正在看哪儿、下一句怎么说。后台的数据在 live.ts，换算成画面要的在 data.ts。
 import { askJobs } from "../../product/asks";
 import { codexOnly, EFFORTS, type Effort, type Mode, type Step, type Verb } from "../../product/contract";
@@ -5,7 +6,7 @@ import { t } from "../../product/i18n";
 import { A, latest, rev, stepsBefore, threads } from "./live";
 import { ai, cutOf, effortsOf, here, holdText, LEADS, member, members, modelsOf, poolOf, PROJECTS, TABLE, whoOf, type Lane, type Project, type State, type Sub, type Talk } from "./data";
 
-export type Status = "idle" | "think" | "work" | "wait" | "visit" | "done" | "fail";
+export type Status = "idle" | "think" | "work" | "wait" | "visit" | "done" | "missing" | "fail";
 /** 池子里这会儿游着的一条。id 是鲨鱼的名字，sub 是它手上那件活，n 是做了几步。 */
 export interface Run { id: string; by?: string; sub?: string; status: Status; now: string; n: number; called?: boolean; wait?: string; /** 停着等额度。 */ hold?: boolean }
 export type Page = "" | "memo" | "table" | "skills" | "settings" | "quota" | "pair" | "tray";
@@ -131,7 +132,7 @@ export function runs(): Run[] {
   list.push({ id: k.boss, n, ...(k.state === "done" ? { status: cut ? "fail" : "think", now: cut ? t("已停止") : t("已完成") } : ask ? { status: "wait", now: ask.title, wait: ask.id } : k.raw.quotaWait ? { status: "think", now: holdText(k.raw.quotaWait.until), hold: true } : d.status === "work" ? d : busy ? { status: "think", now: t("等待 {n} 份结果", { n: busy }) } : d) });
   for (const u of subs) {
     const q = A.asks.find((a) => askJobs(a).includes(u.id)), e = doing(u.sid);
-    const r: Run = { id: u.who, by: k.boss, sub: u.id, n: u.steps, ...(going.has(u.id) ? { status: "visit", now: u.result } : u.state === "done" ? { status: u.cut ? "fail" : "done", now: u.result } : q ? { status: "wait", now: q.title, wait: q.id } : u.job.hold ? { status: "think", now: holdText(u.job.hold.until), hold: true } : e), ...(coming.has(u.id) ? { called: true } : {}) };
+    const r: Run = { id: u.who, by: k.boss, sub: u.id, n: u.steps, ...(going.has(u.id) ? { status: "visit", now: u.result } : u.state === "done" ? { status: u.cut ? "fail" : missingResult(u.job) ? "missing" : "done", now: u.result } : q ? { status: "wait", now: q.title, wait: q.id } : u.job.hold ? { status: "think", now: holdText(u.job.hold.until), hold: true } : e), ...(coming.has(u.id) ? { called: true } : {}) };
     const i = list.findIndex((x) => x.id === r.id); if (i > 0) list[i] = r; else list.push(r); // 同一条鲨鱼接了下一件，只看手上这件
   }
   return list;

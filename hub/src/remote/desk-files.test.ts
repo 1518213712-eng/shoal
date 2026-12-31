@@ -56,9 +56,9 @@ it("越界、折返、大小写别名、软硬链接、目录和凭据不读也�
   for (const name of secrets) write(name);
   for (const name of [...secrets, "local", "escape/private", "alias/a", "../private", "Dir/../Exact", "exact", "dir/a", "Dir", "hard", path.join(home, "private")]) {
     await expect(read(name)).rejects.toThrow();
-    expect(() => files.attachment(root, name)).toThrow();
+    await expect(files.attachment(root, name)).rejects.toThrow();
   }
-  expect(files.attachment(root, "Dir/a")).toBe(path.join(root, "Dir/a"));
+  expect(await files.attachment(root, "Dir/a")).toBe(path.join(root, "Dir/a"));
 });
 
 it("截短 UTF-8 文本保留完整字符和标记，拒绝二进制", async () => {
@@ -70,7 +70,7 @@ it("截短 UTF-8 文本保留完整字符和标记，拒绝二进制", async () 
   await expect(read("binary")).rejects.toThrow("这种文件手机上看不了，可以存到手机");
 });
 
-it("乱序、重复块、大小或名字改变、错误结束标记、非法编码、超过 1 GB 都不能写", () => {
+it("乱序、重复块、大小或名字改变、错误结束标记、非法编码、超过 1 GB 都不能写", async () => {
   expect(() => files.put(last)).toThrow();
   for (const a of [{ size: 1024 ** 3 + 1 }, { size: -1 }, { from: 0.5 }, { data: "YQ@=" }, { data: "" }, { last: true as const }]) {
     expect(() => files.put({ ...first, ...a })).toThrow();
@@ -83,17 +83,17 @@ it("乱序、重复块、大小或名字改变、错误结束标记、非法编�
   expect(path.dirname(file)).toBe(path.join(home, "pasted"));
   expect(path.basename(file)).toMatch(/-a__\.txt$/);
   expect(fs.readFileSync(file, "utf8")).toBe("abc");
-  expect(files.attachment(root, file)).toBe(file);
+  expect(await files.attachment(root, file)).toBe(file);
   files.put(first);
   const second = files.put(last).path!;
   expect(second).not.toBe(file);
   expect(fs.readFileSync(file, "utf8")).toBe("abc");
   fs.unlinkSync(file);
   fs.symlinkSync(second, file);
-  expect(() => files.attachment(root, file)).toThrow();
+  await expect(files.attachment(root, file)).rejects.toThrow();
 });
 
-it("最多四份并行，断开只清理本连接没传完和没用上的", () => {
+it("最多四份并行，断开只清理本连接没传完和没用上的", async () => {
   const other = new DeskFiles(home);
   other.put(first);
   for (const id of ["a", "b", "c", "d"]) files.put({ ...first, id, size: 1024 ** 3 });
@@ -101,7 +101,7 @@ it("最多四份并行，断开只清理本连接没传完和没用上的", () =
   files.close();
   expect(fs.readdirSync(path.join(home, "pasted"))).toHaveLength(1);
   const file = other.put(last).path!;
-  other.attachment(root, file);
+  await other.attachment(root, file);
   other.close();
   expect(fs.existsSync(file)).toBe(true);
   expect(() => files.put(first)).toThrow();
@@ -185,7 +185,7 @@ it("同一配对续传，过期、放弃和重启都收得干净", () => {
   uploads.close();
 });
 
-it("传好没发的附件，断线后同一台设备 15 分钟内还能发，别的设备拿不到", () => {
+it("传好没发的附件，断线后同一台设备 15 分钟内还能发，别的设备拿不到", async () => {
   let now = 0;
   const uploads = new Uploads(home, () => now), folder = path.join(home, "pasted"), all = () => fs.readdirSync(folder).length;
   const send = (owner: string) => { const f = new DeskFiles(home, uploads, owner); f.put(first); return { f, file: f.put(last).path! }; };
@@ -194,10 +194,10 @@ it("传好没发的附件，断线后同一台设备 15 分钟内还能发，别
   now += 899999;
   const other = new DeskFiles(home, uploads, "d:two");
   expect(other.isUpload(file)).toBe(false);
-  expect(() => other.attachment(root, file)).toThrow();
+  await expect(other.attachment(root, file)).rejects.toThrow();
   other.close();
   const back = new DeskFiles(home, uploads, "d:one");
-  expect(back.attachment(root, file)).toBe(file);
+  expect(await back.attachment(root, file)).toBe(file);
   // 发出去的归对话管，之后怎么断都不删
   back.close(true);
   expect(all()).toBe(1);
@@ -217,7 +217,7 @@ it("传好没发的附件，断线后同一台设备 15 分钟内还能发，别
   uploads.close();
 });
 
-it("只列能取的改动，按最近时间去重，五百个后标明还有", () => {
+it("只列能取的改动，按最近时间去重，五百个后标明还有", async () => {
   const list = Array.from({ length: 501 }, (_, i) => {
     const what = i + ".txt";
     write(what);
@@ -229,14 +229,14 @@ it("只列能取的改动，按最近时间去重，五百个后标明还有", (
   const items: Item[] = [{ t: "steps", at: 1, id: "s", list: [...list,
     ...["0.txt", ".env", "shadow", "link", "../a", "lost"].map(what => ({ ...list[0], at: 888, what })),
   ] }];
-  const result = files.list(root, k, () => items);
+  const result = await files.list(root, k, () => items);
   expect(result.more).toBe(true);
   expect(result.files).toHaveLength(500);
   expect(result.files.slice(0, 2)).toEqual([{ path: "0.txt" }, { path: "500.txt" }]);
   expect(result.files[499].path).toBe("2.txt");
 });
 
-it("刚传完、校验值对不上的能删掉，用过的和别人的删不掉", () => {
+it("刚传完、校验值对不上的能删掉，用过的和别人的删不掉", async () => {
   const send = (id: string) => { files.put({ ...first, id }); return files.put({ ...last, id }).path!; };
   const bad = send("bad"), used = send("used");
   expect(files.use(used)).toBe(true);
@@ -244,12 +244,12 @@ it("刚传完、校验值对不上的能删掉，用过的和别人的删不掉"
   expect(fs.existsSync(bad)).toBe(false);
   expect(fs.existsSync(used)).toBe(true);
   expect(files.use(bad)).toBe(false);
-  expect(() => files.attachment(root, bad)).toThrow();
+  await expect(files.attachment(root, bad)).rejects.toThrow();
   const kept = send("kept");
   const other = new DeskFiles(home);
   other.drop("kept");
   other.close();
-  expect(files.attachment(root, kept)).toBe(kept);
+  expect(await files.attachment(root, kept)).toBe(kept);
   files.drop("kept");
   expect(fs.existsSync(kept)).toBe(true);
   // 收完以后被换成链接，不跟着链接去删
@@ -300,7 +300,7 @@ it("看不了的说人话；不准看的在不在都是同一句", async () => {
   expect(new Set(await Promise.all(refused.map(reason)))).toEqual(new Set(["只能取这段对话提到或改过的项目普通文件，不能取凭据"]));
 });
 
-it("问在不在：一条不准看只空那一条，凭据、链接、项目外的和不在的分不出来", () => {
+it("问在不在：一条不准看只空那一条，凭据、链接、项目外的和不在的分不出来", async () => {
   write("a");
   write(".env");
   write("shadow");
@@ -308,5 +308,5 @@ it("问在不在：一条不准看只空那一条，凭据、链接、项目外�
   fs.symlinkSync("/etc", path.join(root, "etc"));
   const bad = ["lost", ".env", "shadow", "link", "etc/hosts", "etc/nowhere", "/etc/hosts", "/etc/nowhere", "~/.ssh", "../a", paste("x.txt"),
     "a\0", "", 1, null, {}, "x".repeat(5000)];
-  expect(files.look(root, ["a", ...bad, path.join(root, "a")])).toEqual([path.join(root, "a"), ...bad.map(() => undefined), path.join(root, "a")]);
+  expect(await files.look(root, ["a", ...bad, path.join(root, "a")])).toEqual([path.join(root, "a"), ...bad.map(() => undefined), path.join(root, "a")]);
 });

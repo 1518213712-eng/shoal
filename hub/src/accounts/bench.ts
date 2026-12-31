@@ -1,6 +1,6 @@
 // 从 Mac 实用工作台读取 API 连接清单（偏好设置 XML plist 里的 apiPool.v1）。
 // 清单不含密钥；密钥只在用户点了导入之后才取：优先从工作台自己交过来的收件文件里取（见文件末尾），没有才经 /usr/bin/security 从钥匙串按条读。
-import { execFileSync } from "node:child_process";
+import type { Exec } from "../setup/tools";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -50,19 +50,12 @@ export function parseBenchPlist(xml: string | undefined): BenchItem[] {
 }
 
 /** 仅在 macOS 真实主目录下调用 defaults export，避免测试时误读宿主的真实偏好设置。 */
-export function readBenchPlist(env: NodeJS.ProcessEnv): string | undefined {
+export function readBenchPlist(env: NodeJS.ProcessEnv, exec: Exec) {
   if (process.platform !== "darwin") return undefined;
   const home = env.HOME || os.homedir();
   if (home !== os.userInfo().homedir) return undefined;
-  try {
-    return execFileSync("/usr/bin/defaults", ["export", BENCH_DOMAIN, "-"], {
-      encoding: "utf8",
-      timeout: 5000,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-  } catch {
-    return undefined;
-  }
+  return exec("/usr/bin/defaults", ["export", BENCH_DOMAIN, "-"], { timeout: 5000 })
+    .then(r => r.ok ? r.stdout : undefined, () => undefined);
 }
 
 export function benchToChannel(item: BenchItem, key: string): { add: Calls["api.add"][0]; protocol?: ConnectionProtocol } {

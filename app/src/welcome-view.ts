@@ -67,7 +67,7 @@ function view(step: number, data: WelcomeData): [string, string, string] {
   }
   if (step === 2) return [head("选择项目", "群游在这个文件夹里读写文件。") + project(data), later, `${back}${next("继续", !data.projectPath)}`];
   if (step === 3) return [head("确认分工", "以下是默认安排，之后可以在「分工表」里修改。") + lanes(data), later, `${back}${next()}`];
-  return [head("发送第一项任务", "选择一个示例填入输入框，由你确认后发送。") + `<div class="welcome-examples">${EXAMPLES.map((x) => act(x, "example", "welcome-example", `data-example="${esc(tr(x))}"`)).join("")}</div>`, "", `${back}${act("进入首页", "done", "btn ink")}`];
+  return [head("发送第一项任务", "选择一个示例填入输入框，由你确认后发送。") + `<div class="welcome-examples">${EXAMPLES.map((x) => act(x, "example", "welcome-example", `data-example="${esc(tr(x))}"`)).join("")}</div>`, later, `${back}${act("进入首页", "done", "btn ink")}`];
 }
 
 const rgb = (c: string) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16)) as [number, number, number];
@@ -125,7 +125,7 @@ let tank: Tank | null = null, drawn = -1;
 
 export function stepWelcome(dt: number) { tank?.tick(calm.matches ? 0 : Math.min(dt, 0.05)); }
 
-export function closeWelcomeView(root: HTMLElement) { tank?.end(); tank = null; drawn = -1; root.replaceChildren(); }
+export function closeWelcomeView(root: HTMLElement) { root.onkeydown = null; tank?.end(); tank = null; drawn = -1; root.replaceChildren(); }
 
 export function renderWelcome(root: HTMLElement, data: WelcomeData = {}, actions: WelcomeActions = {}): void {
   const step = Math.max(0, Math.min(WELCOME_STEPS.length - 1, data.step ?? savedWelcomeStep()));
@@ -140,11 +140,17 @@ export function renderWelcome(root: HTMLElement, data: WelcomeData = {}, actions
   root.querySelector(".welcome-progress")!.innerHTML = NAMES.map((n, i) => `<li class="${i === step ? "current" : i < step ? "done" : ""}"${i === step ? ' aria-current="step"' : ""}>${tr(n)}</li>`).join("");
   body.dataset.step = WELCOME_STEPS[step]!; body.innerHTML = html; body.scrollTop = at; bar[0]!.innerHTML = left; bar[1]!.innerHTML = right;
   if (held) root.querySelector<HTMLElement>(held)?.focus({ preventScroll: true });
-  else if (fresh && drawn >= 0) body.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
+  else if (fresh) body.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
   drawn = step;
   tank.show([...(data.accounts ?? []).filter((a) => a.state === "ready").map((a) => a.id), ...(data.apis ?? []).filter((a) => a.state === "ready").map((a) => a.id)].slice(0, 6));
 
   const go = (to: number) => { saveWelcomeStep(to); actions.onStep?.(to); };
+  root.onkeydown = (e) => {
+    if (e.key !== "Enter" || e.isComposing || e.repeat || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    if ((e.target as HTMLElement).closest("button, textarea, a, [contenteditable]")) return;
+    e.preventDefault();
+    root.querySelector<HTMLButtonElement>(".welcome-actions .ink:enabled")?.click();
+  };
   root.oninput = (e) => {
     const input = (e.target as HTMLElement).closest<HTMLInputElement>("[data-welcome-path]"); if (!input) return;
     actions.onProjectPath?.(input.value);

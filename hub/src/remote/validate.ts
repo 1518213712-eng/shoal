@@ -183,7 +183,8 @@ export function phone(v: unknown): v is PhoneMsg {
       return only(v, "t", "talk") && (v.talk === null || (str(v.talk, 256) && v.talk.length > 0));
     case "answer":
       return (
-        only(v, "t", "id", "ok", "picks") &&
+        only(v, "t", "id", "ok", "picks", "keep") &&
+        (v.keep === undefined || (v.ok === true && v.picks === undefined && (v.keep === "talk" || v.keep === "always"))) &&
         str(v.id, 256) &&
         typeof v.ok === "boolean" &&
         (v.picks === undefined || (Array.isArray(v.picks) && v.picks.length <= 32 && v.picks.every((p) => str(p, 4096))))

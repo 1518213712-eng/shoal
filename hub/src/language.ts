@@ -16,6 +16,14 @@ export function choice(base: Omit<Ask, keyof Labels>, render: () => Labels): Ask
   return ask;
 }
 
+export function reissue(ask: Ask, id: string) {
+  const next = { ...ask, id };
+  delete next.area;
+  const labels = versions.get(ask);
+  if (labels) versions.set(next, labels);
+  return next;
+}
+
 export function translated(ask: Ask) {
   const labels = versions.get(ask)?.[language.getStore() ?? lang()];
   return labels ? { ...ask, ...labels } : ask;

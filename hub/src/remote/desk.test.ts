@@ -6,6 +6,10 @@ import { TALK_MOST, type Item, type Member, type Push, type Talk, type WorkerLan
 import { OPEN, FRAME_MAX, PAGE, type Desk, type DeskCalls, type DeskPush, type PowerState } from "../../../product/desk";
 import type { RunEnd, RunOpts } from "../engine/types";
 import { Pool } from "../pool/pool";
+import { Finder } from "../pool/find";
+import { dayOf, Store } from "../pool/store";
+import { Accounts } from "../accounts/accounts";
+import { harnesses } from "../accounts/subscriptions";
 import { DeskSession, type DeskOptions } from "./desk";
 
 const boss: Member = { id: "claude", base: "claude", kind: "sub", harness: "claude", name: "C", models: [{ id: "m", name: "M" }], state: "ready" };
@@ -25,13 +29,16 @@ const listeners = new Set<(p: Push) => void>();
 const fire = (p: Push) => listeners.forEach(fn => fn(p));
 function device(opts: Partial<DeskOptions> = {}) {
   const pushes: DeskPush[] = [], logs: string[] = [], seen: string[] = [];
-  const calls = Object.fromEntries(OPEN.map(op => [op, vi.fn(() => {
+  const calls = Object.fromEntries([...OPEN, "member.check"].map(op => [op, vi.fn(() => {
     seen.push(op);
-    if (op === "talk.find") return { hits: [{ talk: "a" }, { talk: "dead" }], more: false, talks: 2 };
     if (op === "file.look") return { list: [{ path: "x.txt", src: "private", size: 1, kind: "file" }] };
     return {};
   })])) as unknown as DeskOptions["calls"];
   const session = new DeskSession({
+    finder: { cancel() {}, async find() {
+      seen.push("talk.find");
+      return { hits: ["a", "dead"].map(talk => ({ talk, at: 1, item: "i", who: "me", text: "" })), more: false, talks: 2 };
+    } },
     state: () => state, calls, thread: key => lines[key] ?? [], cached: key => lines[key],
     root: key => key === "p" ? root : undefined, home, now: () => now,
     log: line => logs.push(line), mac: { name: "test", os: "mac", app: "test" },
@@ -73,6 +80,7 @@ afterEach(() => {
 });
 
 const allowed: Record<string, object> = {
+  "member.check": { id: "claude" },
   "talk.send": send, "talk.unsay": { talk: "a", item: "i" }, "talk.stop": { talk: "a", waitOnly: true },
   "talk.resume": { talk: "a" }, "talk.move": { talk: "a", job: "j" }, "job.stop": { talk: "a", job: "j" },
   "talk.plan": { talk: "a", model: "m", effort: "high", fast: true, jobs: [{ job: "j", model: "m", fast: null, effort: null }] },
@@ -980,4 +988,141 @@ it("合并卡：分页、推送窗口和总数都按全部待确认的活算", a
   expect(page.jobs.map(j=>j.state)).toEqual(["ask","ask"]);
   expect(row.jobs.map(j=>j.state)).toEqual(["ask","ask"]);
   expect(row.count?.ask).toBe(2);
+});
+
+describe("手机额度和搜索", () => {
+  const tokens = (out: number) => ({ in: 1, read: 2, write: 3, out });
+  it("Q1 额度字段、七天归属、缺省与隐私", async () => {
+    now = new Date(2026, 0, 2, 0, 1).getTime();
+    const privateText = ["sk-probe-only", "test@example.invalid", "https://api.example.invalid", "/Users/fixture", "acct-private"];
+    const hidden = { key: privateText[0], email: privateText[1], baseUrl: privateText[2], path: privateText[3], account: privateText[4] };
+    const win = { name: "5h" as const, left: 0, reset: 7, guess: true };
+    const api: Member = {
+      ...boss, ...hidden, id: "api", kind: "api", name: "api.example.invalid", plan: "Pro", spent: 321, wins: [{ ...win, ...hidden }],
+      money: { ...hidden, left: 0, unit: "USD", at: 6, note: "不提供余额" },
+      quota: { via: "web", page: privateText[2], need: false, none: true, at: 4 },
+      refreshing: true, refreshError: { at: 5, why: "官网读取超时，请稍后重试" },
+    };
+    const leak = privateText.join(" ");
+    state.members = [boss, api, { ...boss, id: "mine", kind: "agent", agent: { of: "api", model: "m", effort: "low", job: leak, call: true },
+      plan: leak, money: { unit: leak, note: leak }, refreshError: { at: 8, why: leak } }];
+    const d = device();
+    const plain = (await d.ok<Desk>("desk.open")).members[0];
+    expect(JSON.parse(JSON.stringify(plain))).toEqual({ id: boss.id, name: boss.name, ready: true, face: boss.base, state: "ready", lead: true, kind: "sub", models: boss.models });
+    state.days = {
+      "2025-12-26": { api: tokens(99) }, "2025-12-27": { api: tokens(1) },
+      "2026-01-01": { mine: tokens(2) }, "2026-01-02": { api: tokens(3) },
+    };
+    const opened = await d.ok<Desk>("desk.open", { lang: "en" });
+    expect(opened.quota).toBe(true);
+    expect(opened.members[1]).toMatchObject({
+      kind: "api", plan: "Pro", spent: 321, wins: [win], refreshing: true, days: [7,0,0,0,0,0,9],
+      quota: { at: 4, need: false, none: true }, refreshError: { at: 5, why: "Website timed out. Try again later." },
+      money: { unit: "USD", left: 0, at: 6, note: "No balance available" },
+    });
+    expect(opened.members[2]).toMatchObject({ kind: "api", days: [0,0,0,0,0,8,0] });
+    expect(opened.members[1].quota).not.toHaveProperty("via");
+    for (const value of [...privateText, "api.example.invalid"]) expect(JSON.stringify(opened).includes(value)).toBe(false);
+    expect((await d.ok<Desk>("desk.open", { lang: "zh" })).members[1].refreshError?.why).toBe("官网读取超时，请稍后重试");
+  });
+
+  it("Q2 拒绝越界刷新，连点20次只查一次", async () => {
+    const invalid = device();
+    state.members.push({ ...boss, id: "tool", tool: true });
+    for (const arg of [{}, { id: "tool" }, { id: "missing" }, { id: boss.id, soft: true }]) {
+      expect((await invalid.call("member.check", arg)).ok).toBe(false);
+    }
+    expect(invalid.seen).toEqual([]);
+    const env: NodeJS.ProcessEnv = { HOME: home, SHARK_HOME: home, PATH: home };
+    for (const h of harnesses) env["SHARK_" + h.toUpperCase() + "_BIN"] = path.join(home, "absent");
+    env.SHARK_AGY_BIN = path.join(home, "fixture-agy.stub");
+    fs.writeFileSync(env.SHARK_AGY_BIN, `#!/bin/sh
+case "$1" in
+  models) echo 'gemini-4-neon-high	Gemini 4 Neon (High)' ;;
+  usage) echo hit >> "$HOME/count"; echo 'Gemini Models	Five Hour Limit Remaining	67%	2030-12-18T00:00:00Z' ;;
+  --version) echo 1.2.3 ;;
+esac`, { mode: 0o700 });
+    const accounts = new Accounts({ dir: home, env, changed() {}, log() {} });
+    try {
+      const tasks: Promise<void>[] = [];
+      const d = device({ state: () => ({ ...state, members: accounts.members() }) });
+      d.calls["member.check"] = ({ id }) => { tasks.push(accounts.check(true, id)); return {}; };
+      const replies = await Promise.all(Array.from({ length: 20 }, () => d.ok("member.check", { id: "gemini" })));
+      expect(replies).toEqual(Array(20).fill({}));
+      await Promise.all(tasks);
+      expect(tasks).toHaveLength(1);
+      expect(fs.readFileSync(path.join(home, "count"), "utf8").trim()).toBe("hit");
+    } finally { accounts.stop(); }
+  });
+
+  it("Q3 百次用量只推一次，窗口余额和刷新即时推", async () => {
+    vi.useFakeTimers();
+    const d = device(), today = dayOf(now);
+    state.days = { [today]: { claude: tokens(0) } };
+    await d.ok("desk.open");
+    const tick = (ms: number) => { now += ms; vi.advanceTimersByTime(ms); };
+    for (let i = 1; i <= 100; i++) {
+      state.days[today].claude = tokens(i);
+      fire({ t: "set", days: state.days });
+      if (i === 50) {
+        state.members = [{ ...boss, wins: [{ name: "week", left: 12 }], refreshing: true, money: { left: 3, unit: "CNY" } }];
+        fire({ t: "set", members: state.members });
+      }
+      tick(600);
+      if (i === 50) expect(d.pushes).toMatchObject([{ t: "desk", members: [{
+        wins: [{ left: 12 }], refreshing: true, money: { left: 3 }, days: [0,0,0,0,0,0,6],
+      }] }]);
+    }
+    expect(d.pushes).toHaveLength(2);
+    expect(d.pushes[1]).toMatchObject({ t: "desk", members: [{ days: [0,0,0,0,0,0,106] }] });
+    fire({ t: "set", days: state.days });
+    tick(60000);
+    expect(d.pushes).toHaveLength(2);
+    fire({ t: "set", days: state.days });
+    d.session.close();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  function searchFixture(hidden: number) {
+    const store = new Store(home, () => {});
+    state.projects[1].quiet = true;
+    state.talks = Array.from({ length: hidden + 2 }, (_, i) => ({
+      ...talk("s" + i, i < hidden ? "other" : "p"), touched: 100 - i,
+    }));
+    for (const k of state.talks) {
+      store.saveTalk({ talk: k, back: { queue: [], inbox: [], ses: {}, round: 0 } });
+      store.item(k.id, { id: "i", at: 10, t: "me", text: "term" });
+    }
+    const desktop = new Finder(store), finder = new Finder(store);
+    const d = device({ finder });
+    return { store, desktop, d, search: () => d.ok<Awaited<ReturnType<Finder["find"]>>>("talk.find", { q: "term" }) };
+  }
+
+  it("S1 两端独立，同端取消，断开即停", async () => {
+    const { store, desktop, search, d } = searchFixture(0);
+    try {
+      const [pc, mobile] = await Promise.all([desktop.find("term"), search()]);
+      expect(pc.hits).toHaveLength(2);
+      expect(mobile).toEqual(pc);
+      const [old, current] = await Promise.all([search(), search()]);
+      expect(old).toMatchObject({ hits: [], more: true });
+      expect(current).toEqual(pc);
+      const reads = vi.spyOn(store, "peek");
+      const pending = d.call("talk.find", { q: "term" });
+      d.session.close();
+      expect((await pending).ok).toBe(false);
+      expect(reads).toHaveBeenCalledTimes(1);
+    } finally { store.freeze(); }
+  });
+
+  it("S2 跳过前30条隐藏命中再计数", async () => {
+    const { store, desktop, search } = searchFixture(30);
+    try {
+      expect((await desktop.find("term")).hits).toHaveLength(30);
+      const reads = vi.spyOn(store, "peek");
+      const result = await search();
+      expect(result).toMatchObject({ hits: [{ talk: "s30" }, { talk: "s31" }], more: false, talks: 2 });
+      expect(reads).toHaveBeenCalledTimes(2);
+    } finally { store.freeze(); }
+  });
 });

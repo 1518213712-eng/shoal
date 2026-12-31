@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { DeskPush } from "../../../product/desk";
 import type { NotifyCalls, Reminder } from "../../../product/extras";
-import { message, webBody, type Notice } from "./message";
+import { noticeKey, message, webBody, type Notice } from "./message";
 import { InvalidTarget, post, resolveTarget, target, type Packet } from "./network";
 import { t } from "../../../product/i18n";
 import { Refusal } from "../carry/files";
@@ -256,7 +256,7 @@ export class Notify {
     if (event && !shouldSend(event, id, this.saved.get(id)?.on ?? [], this.now(), this.options.current(event))) return;
     const { title, body } = language.run(this.saved.get(id)?.lang, () => message(event));
     // 编号只用来让手机认出同一件，不带出内部的编号。
-    const key = event ? createHash("sha256").update(JSON.stringify([event.kind, event.talk, event.id])).digest("base64url").slice(0, 22) : randomBytes(12).toString("base64url");
+    const key = event ? noticeKey(event) : randomBytes(12).toString("base64url");
     const note: Note = { t: "note", id: key, kind: event?.kind ?? "test", title, body, ...(event?.talk ? { talk: event.talk } : {}) };
     const list = this.held.get(id) ?? [];
     this.keep(id, [...list, { note, event, expires: event?.expires ?? this.now() + 60_000 }].filter(x => this.now() < x.expires).slice(-50));

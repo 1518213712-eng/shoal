@@ -8,7 +8,37 @@ import { grokDigest, grokLines, grokStart, grokTimes, type GrokCursor } from "./
 import { dbEnd, dbLines, legacyLines } from "./zcode";
 export { ms, parse, query, text, type Row } from "./records";
 export type { Line } from "./events";
+
+// 新旧两版 dispatchNudge 都是独立段落。只认完整文案，保留其它 note、行内引用和助手原文。
+const nudge = /(^|\r?\n\r?\n)<note>Last round you did [1-9]\d* steps yourself and handed out nothing\. (?:For this request, dispatch suitable work first\. Skip simple answers and lead-only work\.|If this request includes changes, hand out whatever would cost you more to do yourself than to describe and check\.)<\/note>(?:\r?\n\r?\n|$)/;
+function withoutNudge(body: string) {
+  if (!body.includes("<note>Last round you did ")) return body;
+  return body.replace(nudge, (match, before) => match.endsWith("\n") ? before : "");
+}
+
+// 原生记录也可能把提醒单独存成一个文本块，拼接后就分不清块边界了。
+function joinText(parts: Row[], user: boolean) {
+  const blocks = parts.map(part => text(part?.text));
+  if (user && blocks.length > 1) {
+    const i = blocks.findIndex(body => body && !withoutNudge(body));
+    if (i >= 0) blocks.splice(i, 1);
+  }
+  return blocks.join("\n");
+}
+
+function cleanMessage(line: Line) {
+  if (line.t !== "me") return line;
+  const body = withoutNudge(line.text);
+  if (body === line.text) return line;
+  if (body) return { ...line, text: body };
+}
+
 export function message(who: string, row: Row): Line | undefined {
+  const line = nativeMessage(who, row);
+  return line && cleanMessage(line);
+}
+
+function nativeMessage(who: string, row: Row): Line | undefined {
   let role, value;
   let at = ms(row.timestamp);
   if (who === "workbuddy") {
@@ -25,7 +55,7 @@ export function message(who: string, row: Row): Line | undefined {
     const p = row.payload;
     if (row.type === "event_msg" && p?.type === "item_completed") {
       role = p.item?.type === "UserMessage" ? "user" : p.item?.type === "AgentMessage" ? "assistant" : "";
-      value = Array.isArray(p.item?.content) ? p.item.content.map((part: Row) => text(part?.text)).join("\n") : "";
+      value = Array.isArray(p.item?.content) ? joinText(p.item.content, role === "user") : "";
       at = ms(p.completed_at_ms) || at;
     } else if (row.type === "event_msg") {
       role = p?.type === "user_message" ? "user" : p?.type === "agent_message" ? "assistant" : "";
@@ -44,7 +74,7 @@ export function message(who: string, row: Row): Line | undefined {
   if (role !== "user" && role !== "assistant") return;
   if (Array.isArray(value)) {
     if (value.some(b => b?.type === "tool_result")) return;
-    value = value.filter(b => ["text", "input_text", "output_text"].includes(b?.type)).map(b => text(b.text)).join("\n");
+    value = joinText(value.filter(b => ["text", "input_text", "output_text"].includes(b?.type)), role === "user");
   }
   const body = text(value);
   if (!body || /^(?:\[Request interrupted by user|Caveat: The messages below|This session is being continued from a previous conversation|# AGENTS\.md instructions for |<(?:bash-(?:input|stdout|stderr)>|environment_context|system-reminder|local-command-|command-name|task-notification|permissions instructions|turn_aborted))/.test(body)) return;
@@ -76,7 +106,9 @@ export interface Batch { modified?: number; usage?: RequestUsage[]; settings?: H
 
 export function counted(lines: Line[], previous?: Cursor, total = lines.length): Batch {
   const n = previous && previous.kind !== "count" ? 0 : Math.max(0, total - (previous?.pos ?? 0));
-  return { ...recent(lines.slice(Math.max(0, lines.length - n))), cursor: { kind: "count", pos: total } };
+  // 先按原始条数切片，避免过滤提示后把旧消息当成新消息。
+  const batch = lines.slice(Math.max(0, lines.length - n)).flatMap(line => cleanMessage(line) ?? []);
+  return { ...recent(batch), cursor: { kind: "count", pos: total } };
 }
 
 export async function readHistory(who: string, file: string, id: string, previous?: Cursor, endOnly = false, baseline = previous?.usage): Promise<Batch> {
@@ -200,7 +232,7 @@ export async function readHistory(who: string, file: string, id: string, previou
         if (prefix && (!countedBefore || endOnly)) continue;
         const isGrokRow = grok && !r.params?.update;
         const extra = isGrokRow ? grokLines(r, offset, pending) : details(who, r);
-        const line = extra ? undefined : message(who, r);
+        const line = extra ? undefined : nativeMessage(who, r);
         const list = extra ?? (line ? [line] : []);
         if (who === "claude" && !r.isSidechain) {
           if (list.some(x => x.t === "cut")) cursor.open = false;

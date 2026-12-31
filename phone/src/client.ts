@@ -1,3 +1,4 @@
+import { askSignature, type AnswerState } from "./approval";
 import type { Can, DeskPush, RemoteCall, RemoteCalls, CallMsg } from "../../product/desk";
 import type {} from "../../product/far";
 import { ui } from "./gen";
@@ -260,7 +261,9 @@ export class RemoteClient {
   private lastPicture = 0;
   /** 要了画面，第一张还没到。 */
   private awaiting = false;
-  private sentAnswers = new Set<string>();
+  private sentAnswers = new Map<string,AnswerState & {signature:string}>();
+  private resumingAnswers = false;
+  answerState(id:string): AnswerState | undefined { return this.sentAnswers.get(id); }
   private watchingTalkId: string | null = null;
 
   private snap: ClientSnapshot = {
@@ -532,11 +535,19 @@ export class RemoteClient {
     this.sendJson({ t: "look", display: this.snap.display || undefined, quality });
   }
 
-  answerAsk(id: string, ok: boolean, picks?: string[]): void {
-    if (this.snap.phase !== "live" || this.sleeping || document.hidden || !this.connected() || !this.snap.asks.some(a=>a.id===id && !(ok && a.desktopOnly && !(a.options && picks?.length)))) return;
-    this.sentAnswers.add(id);
-    this.sendJson({ t: "answer", id, ok, ...(picks ? { picks } : {}) });
-    this.setSnap({ asks: this.snap.asks.filter((a) => a.id !== id) });
+  answerAsk(id: string, ok: boolean, picks?: string[], keep?: "talk"|"always"): boolean {
+    const ask=this.snap.asks.find(a=>a.id===id);
+    if (!ask || ask.busy || (ok && (ask.options ? !picks?.length : ask.desktopOnly))) return false;
+    if (keep!==undefined && (!ok || picks || !ask.area || ask.question || !["talk","always"].includes(keep))) return false;
+    const now=Date.now(), prior=this.sentAnswers.get(id);
+    if (prior && prior.ok===ok && now<prior.until) return false;
+    // 先登记再发送，回环里同步收到的撤卡也能清掉记录。
+    const state={ok,until:now+3000,signature:askSignature(ask)};
+    this.sentAnswers.set(id,state);
+    if(this.snap.phase==="live" && !this.sleeping && !document.hidden && this.connected() &&
+      this.sendJson({ t:"answer", id, ok, ...(picks ? {picks} : {}), ...(keep ? {keep} : {}) })) return true;
+    state.until=0;
+    return false;
   }
 
   watchTalk(talkId: string | null): void {
@@ -565,6 +576,7 @@ export class RemoteClient {
 
   /** 断开后重新按优先级选钥匙并连接（给记住的手机用）。 */
   restart(): void {
+    this.sentAnswers.clear();
     this.clearAllTimers();
     this.closePeer();
     this.closeSocket();
@@ -584,6 +596,7 @@ export class RemoteClient {
   }
 
   disconnect(): void {
+    this.sentAnswers.clear();
     this.releaseKeys?.();
     const wasDevice = this.deviceId !== null || this.snap.usingDevice;
     this.stopped = true;
@@ -694,6 +707,7 @@ export class RemoteClient {
     if (this.pairing) return;
     this.clearAllTimers();
     if (this.connected() && this.snap.phase === "live") {
+      this.resumingAnswers = true;
       this.setSnap({ asks: [] });
       this.sendJson({ t: "rest" });
       this.closePeer();
@@ -798,6 +812,7 @@ export class RemoteClient {
 
   /** 要一个新的配对码。旧钥匙这时已经没用，或者人说了不用它。 */
   pair(): void {
+    this.sentAnswers.clear();
     this.clearAllTimers();
     this.clearPairTimer();
     this.closePeer();
@@ -1088,7 +1103,7 @@ export class RemoteClient {
         if (this.ws) this.armDeadline(this.ws, WAIT_MS);
         break;
       case "ok": {
-        this.sentAnswers.clear();
+        this.resumingAnswers = true;
         this.fresh = false;
         if (!this.deviceId) {
           this.token = msg.token;
@@ -1254,8 +1269,21 @@ export class RemoteClient {
         break;
       case "asks":
         // 发出后可能还有旧列表在路上，等网关把这一版移走再取消屏蔽。
-        for (const id of this.sentAnswers) if (!msg.list.some(a => a.id === id)) this.sentAnswers.delete(id);
-        if (!this.sleeping) this.setSnap({ asks: msg.list.filter(a => !this.sentAnswers.has(a.id)) });
+        if (this.sleeping) break;
+        for (const id of this.sentAnswers.keys()) {
+          if(!msg.list.some(a=>a.id===id)) this.sentAnswers.delete(id);
+        }
+        for (const ask of msg.list) {
+          const state=this.sentAnswers.get(ask.id);
+          if (!state && !ask.busy) continue;
+          const signature=askSignature(ask);
+          if (ask.busy) this.sentAnswers.set(ask.id,{signature,saving:"busy",until:0});
+          else if (state?.signature!==signature) this.sentAnswers.delete(ask.id);
+          else if (state.saving==="busy") this.sentAnswers.set(ask.id,{signature,saving:"failed",until:0});
+          else if (this.resumingAnswers) state.until=0;
+        }
+        this.resumingAnswers=false;
+        this.setSnap({ asks: msg.list });
         break;
       case "board":
         this.setSnap({ talks: msg.talks });
@@ -1466,9 +1494,12 @@ export class RemoteClient {
     }, delay);
   }
 
-  private sendJson(msg: PhoneMsg): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.channel) return;
-    this.ws.send(this.channel.seal(FRAME.json, utf8(JSON.stringify(msg))));
+  private sendJson(msg: PhoneMsg): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.channel) return false;
+    try {
+      this.ws.send(this.channel.seal(FRAME.json, utf8(JSON.stringify(msg))));
+      return true;
+    } catch { return false; }
   }
 
   private closePeer(): void {

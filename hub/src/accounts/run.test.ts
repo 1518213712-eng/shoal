@@ -67,3 +67,28 @@ test("命令起不来、立刻退出、应用停止时运行和排队的命令�
   expect(slots["waiting"]).toHaveLength(0);
   expect(slots["free"]).toBe(1);
 }, 30000);
+
+test("命令行两家并行，压力升高减为一家，手动优先，失败放行", async () => {
+  let limit = 2;
+  const slots = new ProbeSlots(() => limit);
+  const order: number[] = [], release: (() => void)[] = [];
+  const submit = (id: number) => slots.use(new AbortController().signal, async () => {
+    order.push(id);
+    await new Promise<void>(resolve => { release[id] = resolve; });
+    if (id === 3) throw new Error("timeout");
+  }, () => id === 3);
+  const tasks = [0, 1, 2, 3].map(submit);
+  expect(order).toEqual([0, 1]);
+  limit = 1;
+  release[0]();
+  await tasks[0];
+  expect(order).toEqual([0, 1]);
+  release[1]();
+  await tasks[1];
+  expect(order).toEqual([0, 1, 3]);
+  release[3]();
+  await expect(tasks[3]).rejects.toThrow("timeout");
+  expect(order).toEqual([0, 1, 3, 2]);
+  release[2]();
+  await tasks[2];
+});

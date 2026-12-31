@@ -192,6 +192,9 @@ it("合并 agy 强度，按自建成员的选择启动，额度跟账号走", as
   expect(a.members()).toHaveLength(10);
 });
 it("慢命令不阻塞别家，首次超时不标不可用", async () => {
+  // 验证两个位置可并行探测。高负载或低内存时只留一个位置，Grok 的下一条命令会排在 Kimi 后面。
+  vi.spyOn(os, "loadavg").mockReturnValue([0, 0, 0]);
+  vi.spyOn(os, "freemem").mockReturnValue(2 ** 33);
   fake("grok", "echo 'logged in'; echo ' * grok-4.6'");
   fake("kimi", '[ "$1" = --version ] || exec /bin/sleep 90');
   a = new Accounts(options());
@@ -917,21 +920,28 @@ it("空闲一小时内每分钟唤醒，Antigravity 只起 4 次 usage、一次 
   expect(ran().slice(-3)).toEqual(["models", "usage", "--version"]);
 });
 
-it("所有成员及版本检测共用三个进程位置，排队时间不占命令期限", async () => {
+it("所有成员及版本检测共用两个进程位置，排队时间不占命令期限", async () => {
   for (const name of ["kimi", "qwen", "minimax", "workbuddy"]) fake(name, `
     if [ "$1" = --version ]; then exit; fi
     echo start >> "$HOME/ran"; exec /bin/sleep 90`);
+  // 位置数跟着系统负载和空闲内存变，这里固定成不忙，免得跑测试的机器一忙就只剩一个。
+  const load = vi.spyOn(os, "loadavg").mockReturnValue([0, 0, 0]);
+  const free = vi.spyOn(os, "freemem").mockReturnValue(2 ** 33);
   a = new Accounts(options());
   const count = () => fs.existsSync(join(dir, "ran")) ? fs.readFileSync(join(dir, "ran"), "utf8").trim().split("\n").length : 0;
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
     const task = a.check();
-    await vi.waitFor(() => expect(count()).toBe(3), { timeout: 5000 });
+    await vi.waitFor(() => expect(count()).toBe(2), { timeout: 5000 });
     vi.advanceTimersByTime(60000);
     await vi.waitFor(() => expect(count()).toBe(4), { timeout: 5000 });
     expect(a.members().find(m => m.id === "workbuddy")?.refreshError).toBeUndefined();
     vi.advanceTimersByTime(60000);
     await task;
     expect(a.members().filter(m => m.refreshError?.why.includes("超时"))).toHaveLength(4);
-  } finally { vi.useRealTimers(); }
+  } finally {
+    vi.useRealTimers();
+    load.mockRestore();
+    free.mockRestore();
+  }
 });

@@ -11,7 +11,8 @@ const files = async (dir) => (await readdir(dir).catch(() => [])).filter((f) => 
 
 /** 后台的换算代码引到的、只有 Node 里才有的东西，都指到 stub.ts。 */
 const inside = { name: "in-memory", setup(b) {
-  b.onResolve({ filter: /^\.\/store$/ }, a => a.importer === top("hub/src/pool/board.ts") ? { path: at("stub.ts") } : undefined);
+  b.onResolve({ filter: /^(\.\/store|\.\.\/pool\/store)$/ }, a =>
+    path.resolve(a.resolveDir, a.path) === top("hub/src/pool/store") ? { path: at("stub.ts") } : undefined);
   b.onResolve({ filter: /^(node:.*|\.\.\/carry(\/files|\/link)?|\.\.\/power\/actions|\.\.\/language|\.\/desk-files)$/ }, (a) => a.importer.includes(`${path.sep}hub${path.sep}`) ? { path: at("stub.ts") } : undefined);
 } };
 /** 手机网页：连电脑那一层换成 frame/client.ts；水的光照文件和 phone/build.mjs 一样按文字读。 */

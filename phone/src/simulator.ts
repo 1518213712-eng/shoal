@@ -70,6 +70,16 @@ export function simulator(push: (p: DeskPush) => void, mac: () => { dark: boolea
     if (lag && !m.do.startsWith("desk.put")) await new Promise(ok => setTimeout(ok, lag));
     if (deny.delete(m.do)) throw Error(t("请求超时"));
     const at = Date.now();
+    if (m.do === "member.check" && !q.has("old")) {
+      await new Promise(resolve => setTimeout(resolve, 550));
+      const member = desk.members.find(x => x.id === m.arg.id);
+      if (!member) throw Error(t("刷新失败，请检查电脑连接"));
+      if (member.id === "openai" && member.wins?.[1]) member.wins[1].left = 14;
+      if (member.money) member.money.at = Date.now();
+      else member.quota = { ...member.quota, at: Date.now() };
+      push({ t: "desk", members: structuredClone(desk.members) });
+      return {};
+    }
     switch (m.do) {
       case "desk.open": {
         const list = weather(lang), project = list[0].project;
@@ -101,10 +111,17 @@ export function simulator(push: (p: DeskPush) => void, mac: () => { dark: boolea
         desk={mac:{name:"MacBook Pro",os:"macOS",app:"Shoal"},lang,night:false,projects,talks,
           members:["Claude","Codex","Antigravity","Grok","OpenCode","MiniMax"].map((name,i)=>{
             const face=["claude","openai","antigravity","xai","opencode","minimax"][i];
-            return {id:face,face,name,ready:true,lead:true,wins:[{name:"5h",left:[38,71,92,13,21,55][i]}],
+            return {id:face,face,name,ready:true,lead:true,wins:[{name:i===1?"week":"5h",left:[38,71,92,13,21,55][i],reset:at+(i+1)*5400000}],
               models:[["Opus 5.5","GPT-6.3 Astra","Gemini 4 Neon","Grok 4.7","OpenCode","MiniMax"][i],"Sonnet 5.5","Haiku 5.5"].map(id=>({id,name:id,efforts:["low","medium","high","max"]}))};
           })};
         if (!q.has("old")) {
+          Object.assign(desk, { quota: true });
+          for (const member of desk.members) Object.assign(member, { kind: "sub", quota:{at}, wins:undefined });
+          Object.assign(desk.members[0],{ plan:"Max",wins:[{name:"5h",left:76,reset:at+7200000},{name:"week",left:64,reset:at+259200000}] });
+          Object.assign(desk.members[1],{ plan:"Pro",wins:[{name:"5h",left:58,reset:at+3600000},{name:"week",left:12,reset:at+86400000}],days:[31000,48000,23000,18000,64000,55000,13000] });
+          Object.assign(desk.members[2],{ plan:"Ultra",wins:[{name:"day",left:0,reset:at+14400000,guess:true}] });
+          Object.assign(desk.members[3],{ quota:{at,need:true} });
+          Object.assign(desk.members[4],{ kind:"api",money:{left:18.42,unit:"USD",at} });
           desk.lanes = table();
           desk.sendId = true;
           // 这一家当不了总控

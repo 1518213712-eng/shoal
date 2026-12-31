@@ -409,3 +409,24 @@ it("xAI：管理密钥单独验证，余额按负美分计算，失效或移除�
     expect(r.url + r.body).not.toContain(mgmt);
   }
 });
+
+it("窗口快照不等偏好设置命令，读完再推一次，过期结果不能覆盖新清单", async () => {
+  const changed = vi.fn();
+  const pending: ((s: string) => void)[] = [];
+  const benchPlist = () => new Promise<string>(resolve => pending.push(resolve));
+  a = new Accounts({ dir, env, log, now: () => now, changed, benchPlist });
+  const list = (id: string) => {
+    const value = Buffer.from(JSON.stringify({ personal: [{ id, name: id, brand: "openai" }] })).toString("base64");
+    return `<key>apiPool.v1</key><data>${value}</data>`;
+  };
+  expect(a.bench()).toEqual([]);
+  now += 31000;
+  expect(a.bench()).toEqual([]);
+  pending[1]!(list("new"));
+  await Promise.resolve();
+  expect(a.bench()).toEqual([{ id: "new", name: "new" }]);
+  pending[0]!(list("old"));
+  await Promise.resolve();
+  expect(a.bench()).toEqual([{ id: "new", name: "new" }]);
+  expect(changed).toHaveBeenCalled();
+});

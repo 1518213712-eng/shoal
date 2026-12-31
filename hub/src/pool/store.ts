@@ -21,7 +21,8 @@ import {
   type Trust,
 } from "../../../product/contract";
 import { plus, none } from "../engine/types";
-import { backward, Edits, extendLog, load, rewrite, syncFile, verify, WHOLE, type Row } from "./segments";
+import { backward, Edits, extendLog, load, rewrite, syncFile, verify, WHOLE } from "./segments";
+import { CACHE_BYTES, itemBytes, readerBytes, stepBytes, threadBytes, trimReaders, type Reader } from "./thread-cache";
 
 /** 各家自己那边的会话。told：已经告诉过它的分工表、技能和共同记忆，变了才再说一遍。 */
 export interface Native {
@@ -37,6 +38,8 @@ export type Delivery = Pick<Talk, "model" | "perm" | "effort" | "fast" | "ultrac
 export interface Back {
   /** 按发送当时的选项排队。新消息换速度或权限，不能把旧消息一起改掉。 */
   deliveries?: Record<string, Delivery>;
+  /** 插进这一轮的话带着的新设置：这一轮已经按旧的在跑，下一轮起用它。 */
+  next?: Delivery;
   /** 上一次开口时的模式，独立于厂商会话，来回切换不写多余的记录。 */
   lastMode?: Talk["mode"];
   rich?: boolean;
@@ -124,8 +127,8 @@ const read = <T>(file: string): T | undefined => {
 };
 /** 一段对话的状态每次整份重写。派过很多活的有上百 KB，派活时动静又多，压到每秒 200 KB 左右。 */
 const gap = (size: number) => Math.min(10_000, size / 200);
-const write = (file: string, v: unknown, durable = false) => {
-  const tmp = `${file}.${process.pid}.tmp`,
+const write = (file: string, v: unknown, durable = false, suffix = "") => {
+  const tmp = `${file}.${process.pid}${suffix}.tmp`,
     raw = Buffer.from(JSON.stringify(v));
   fs.writeFileSync(tmp, raw, { mode: 0o600 });
   verify(tmp, raw.length, durable);
@@ -139,7 +142,8 @@ export const pulse = (k: Talk) =>
     k.marks.length, k.marks.at(-1), k.rounds.length, k.rounds.at(-1), k.leads?.length, k.ses.length,
     k.jobs.map((j) => [j.id, j.state, j.cut, j.hold, j.blocked, j.worker, j.who]),
   ]);
-const PAGE = 120,
+const IDLE = 5000,
+  PAGE = 120,
   BYTES = 300_000,
   WIDE = 1_000_000;
 const weigh = (it: Item): number => {
@@ -147,6 +151,14 @@ const weigh = (it: Item): number => {
   if (it.t === "steps") return it.list.reduce((n, s) => n + 100 + Buffer.byteLength(s.what) + Buffer.byteLength(s.out ?? ""), 60);
   return 200;
 };
+
+function scopeKey(x: Trust) {
+  return JSON.stringify([x.project, x.who, x.talk]);
+}
+
+export function sameScope(a: Trust, b: Trust) {
+  return a.project === b.project && a.who === b.who && a.talk === b.talk;
+}
 
 export class Store {
   base: Base;
@@ -156,6 +168,7 @@ export class Store {
   private readonly touched = new Map<string, number>();
   private expiry?: NodeJS.Timeout;
   private readonly costs = new Map<string, number>();
+  private readonly resident = new Map<string, number>();
   /** 等着写的，和最晚什么时候写。 */
   private readonly dirty = new Map<string, { save: (durable: boolean) => void; due: number }>();
   private readonly wrote = new Map<string, { at: number; size: number; pulse: string }>();
@@ -169,7 +182,7 @@ export class Store {
   /** 每条线改过几次。从盘上读一页是异步的，读完发现中途改过就重读。 */
   private readonly turns = new Map<string, number>();
   /** 正往前翻的几条线读到了哪儿，接着翻不用从末尾重来。 */
-  private readonly readers = new Map<string, { turn: number; page: Row[]; pending: Row[]; rows: AsyncGenerator<Row>; next?: Row }>();
+  private readonly readers = new Map<string, Reader>();
   private timer?: NodeJS.Timeout;
   private alarm = 0;
   /** 删掉的。还在路上的写入到了也不算，免得又写回去。 */
@@ -195,7 +208,10 @@ export class Store {
       } catch (e) {
         this.log(`留不下备用的 state.json：${(e as Error).message}`);
       }
-    else if ((b = good(bak))) this.log("state.json 读不出来，用了上一次打开时的那份");
+    else if ((b = good(bak))) {
+      b.trusts = [];
+      this.log("state.json 读不出来，用了上一次打开时的那份");
+    }
     else b = {};
     this.base = {
       ...(b.quit === true ? { quit: true } : {}),
@@ -210,6 +226,13 @@ export class Store {
       trusts: b.trusts ?? [],
       days: b.days ?? {},
     };
+    // 撤销时主文件写不进，独立留下失效编号。读不到撤销记录时也不能自动放行。
+    try {
+      const revoked = new Set(fs.readFileSync(path.join(dir,"revoked"),"utf8").split("\n"));
+      this.base.trusts = this.base.trusts.filter(x=>!revoked.has(x.id));
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") this.base.trusts = [];
+    }
     const settings = this.base.settings;
     if (settings.handoff !== undefined) {
       if (settings.handoff === false) (settings.sync ??= {}).claude = "manual";
@@ -293,8 +316,10 @@ export class Store {
   freeze() {
     this.flush();
     this.frozen = true;
+    clearTimeout(this.retryTrust);
     clearTimeout(this.timer);
     clearTimeout(this.expiry);
+    this.readers.clear();
   }
   private later(file: string, save: (durable: boolean) => void, from = 0) {
     if (this.frozen || this.gone.has(file)) return;
@@ -310,7 +335,7 @@ export class Store {
     this.timer = due < Infinity ? setTimeout(() => this.flush(false), Math.max(0, due - Date.now())) : undefined;
   }
   private saveJson(file: string, v: unknown, durable: boolean, pulse = "") {
-    const size = write(file, v, durable);
+    const size = write(file, v, durable, this.writingTrust && v === this.base ? ".base" : "");
     this.dirty.delete(file);
     this.wrote.set(file, { at: Date.now(), size, pulse });
   }
@@ -369,6 +394,7 @@ export class Store {
     this.timer = undefined;
     const now = Date.now(),
       body = (f: string) => path.basename(path.dirname(f)) === "threads";
+    let until: number | undefined;
     for (const [f, d] of [...this.dirty].sort(([a], [b]) => +body(b) - +body(a))) {
       // 即使退出时强制写盘，正文写失败也不能把同步游标存到它前面。
       if (!body(f)) {
@@ -380,6 +406,11 @@ export class Store {
         }
       }
       if (!all && d.due > now) continue;
+      // 多段对话同时刷盘时，在文件之间让出事件循环。arm 会立即续写到期项，强制落盘仍一次写完。
+      if (!all) {
+        until ??= performance.now() + 8;
+        if (performance.now() >= until) break;
+      }
       try {
         d.save(false);
       } catch (e) {
@@ -390,6 +421,115 @@ export class Store {
     this.trim();
     this.arm();
   }
+  private writingTrust = false;
+  private trustWrites = Promise.resolve();
+  private retryTrust?: NodeJS.Timeout;
+
+  /** 授权先写候选快照。异步写入期间普通设置仍可变，不能用旧快照盖掉更新。 */
+  private persistTrust(change?: (base:Base)=>void, valid = () => true,
+    check?: () => Promise<boolean>, publish?: () => void) {
+    const file = path.join(this.dir, "state.json"), tmp = file + "." + process.pid + ".tmp";
+    const task = this.trustWrites.then(async () => {
+      this.writingTrust = true;
+      let published = false;
+      try {
+        while (!this.frozen && valid()) {
+          const before = JSON.stringify(this.base);
+          const next = JSON.parse(before) as Base;
+          change?.(next);
+          const raw = JSON.stringify(next);
+          const handle = await fs.promises.open(tmp, "w", 0o600);
+          try {
+            await handle.writeFile(raw);
+            if ((await handle.stat()).size !== Buffer.byteLength(raw)) throw Error("Incomplete write");
+            await handle.sync();
+          } finally { await handle.close(); }
+          if (check && !await check()) return false;
+          // 最后一次检查到放行之间不能插进停止或删除。只在本机数据目录内同步换名。
+          if (this.frozen || !valid()) return false;
+          if (JSON.stringify(this.base) !== before) continue;
+          fs.renameSync(tmp, file);
+          change?.(this.base);
+          this.dirty.delete(file);
+          published = true;
+          publish?.();
+          return true;
+        }
+        return false;
+      } catch (e) {
+        if (published) throw e;
+        this.log("写不进 state.json：" + ((e as NodeJS.ErrnoException).code ?? "IO"));
+        return false;
+      } finally { this.writingTrust = false; }
+    });
+    this.trustWrites = task.then(() => undefined, () => undefined);
+    return task;
+  }
+
+  /** 新目录和撤销旧授权必须在同一次换名中生效。 */
+  rebind(project:Project, next:Project, publish: () => void) {
+    const before = JSON.stringify(project);
+    return this.persistTrust(base => {
+      const target = base.projects.find(p => p.id === project.id)!;
+      Object.assign(target, next);
+      delete target.diskProblem;
+      delete target.lost;
+      if (base.dropped) base.dropped = base.dropped.filter(x => x !== next.path);
+      base.trusts = base.trusts.filter(x => x.project !== project.id &&
+        (!x.talk || this.talks.get(x.talk)?.talk.project !== project.id));
+    }, () => this.project(project.id) === project && JSON.stringify(project) === before &&
+      !this.base.projects.some(p => p !== project && p.path === next.path), undefined, publish);
+  }
+
+  // 只拦收回前已接收的决定，重启后没有在途请求。
+  private readonly withdrawals = new Map<string, number>();
+  trustVersion(trust: Trust) {
+    return this.withdrawals.get(scopeKey(trust)) ?? 0;
+  }
+
+  async grant(trust: Trust, valid: () => boolean, check: () => Promise<boolean>, publish: () => void, version: number) {
+    const withdrawn = () => this.trustVersion(trust) !== version;
+    if (!await this.persistTrust(base => {
+      const prior = base.trusts.find(x => sameScope(x,trust));
+      if (prior) trust.id = prior.id;
+      base.trusts = base.trusts.filter(x => !sameScope(x,trust));
+      base.trusts.push(trust);
+    }, () => !withdrawn() && valid(), check, publish)) {
+      const text = withdrawn() ? t("授权刚被收回，请重新选择") : valid() ? t("授权未保存，请检查磁盘空间后重试") : t("此请求已处理或已过期");
+      this.push({t:"oops", text});
+      throw Error(text);
+    }
+    this.push({t:"set", trusts:this.base.trusts});
+  }
+
+  revoke(match: (x: Trust) => boolean) {
+    const removed = this.base.trusts.filter(match);
+    if (!removed.length) return;
+    for (const x of removed) this.withdrawals.set(scopeKey(x),this.trustVersion(x)+1);
+    this.base.trusts = this.base.trusts.filter(x=>!match(x));
+    return this.persistTrust().then(async saved => {
+      if (!saved) {
+        try {
+          await fs.promises.appendFile(path.join(this.dir,"revoked"), removed.map(x=>x.id+"\n").join(""), {mode:0o600,flush:true});
+        } catch { /* 主目录也不可写，继续重试 */ }
+        this.retryRevocation();
+        const text = t("已暂停免确认，收回尚未保存，正在重试");
+        this.push({t:"oops",text});
+        throw Error(text);
+      }
+      this.push({t:"set",trusts:this.base.trusts});
+    });
+  }
+
+  private retryRevocation() {
+    if (this.retryTrust || this.frozen) return;
+    this.retryTrust = setTimeout(async () => {
+      this.retryTrust = undefined;
+      if (await this.persistTrust()) this.push({t:"set",trusts:this.base.trusts});
+      else this.retryRevocation();
+    },3000).unref();
+  }
+
   saveBase() {
     const file = path.join(this.dir, "state.json");
     this.later(file, (durable) => this.saveJson(file, this.base, durable));
@@ -410,7 +550,7 @@ export class Store {
   }
   dropProject(id: string) {
     this.base.projects = this.base.projects.filter((p) => p.id !== id);
-    this.base.trusts = this.base.trusts.filter((x) => x.project !== id);
+    const revoked = this.revoke(x => x.project === id || (!!x.talk && this.talks.get(x.talk)?.talk.project === id));
     for (const s of [...this.talks.values()])
       if (s.talk.project === id) {
         this.forgetSends(s);
@@ -419,10 +559,14 @@ export class Store {
       }
     this.saveBase();
     this.push({ t: "project-gone", id });
-    this.push({ t: "set", trusts: this.base.trusts });
+    return revoked;
   }
   /** 只去掉群游里的这条记录（比如误接进来的一段），那一家的会话不动。 */
+  revokeTalk(id: string) {
+    return this.revoke(x=>x.talk===id);
+  }
   dropTalk(id: string) {
+    void this.revokeTalk(id)?.catch(() => {});
     const s = this.talks.get(id);
     if (!s) return;
     this.forgetSends(s);
@@ -491,7 +635,7 @@ export class Store {
     return this.threads.get(id);
   }
   /** 搜索逐条读，不挤占浏览缓存，也不改动坏文件。等待磁盘时可能刚好发生编辑或删除。 */
-  async peek(id: string): Promise<Item[] | undefined> {
+  async peek(id: string, enough?: (row: Item) => boolean): Promise<Item[] | undefined> {
     if (this.deferred.has(id)) return this.requireThread(id);
     const live = this.threads.get(id);
     if (live) return live;
@@ -500,7 +644,10 @@ export class Store {
     const turn = this.turns.get(id),
       out: Item[] = [];
     try {
-      for await (const { row } of backward(file, this.logOf(id))) out.push(row);
+      for await (const { row } of backward(file, this.logOf(id))) {
+        out.push(row);
+        if (enough?.(row)) break;
+      }
     } catch (e) {
       if (this.gone.has(file)) return;
       if ((e as NodeJS.ErrnoException).code && this.turns.get(id) === turn) throw this.unavailable();
@@ -556,6 +703,8 @@ export class Store {
         return [];
       }
       v = got.items;
+      this.readers.delete(id);
+      this.resident.set(id, threadBytes(v));
       this.costs.set(id, got.size);
       this.waste.set(id, got.waste);
       if (got.retired) this.changes(id).full = true;
@@ -607,6 +756,7 @@ export class Store {
       }
     }
     const l = this.threads.get(id) ?? this.requireThread(id);
+    if (this.threads.has(id)) this.touch(id, l);
     let end = l.length;
     if (o.before !== undefined && (end = l.findLastIndex((x) => x.id === o.before)) < 0) return { items: [], lost: true };
     let start = end;
@@ -618,13 +768,14 @@ export class Store {
   private async cold(id: string, turn: number, limit: number, bytes: number, before?: string): Promise<ThreadPage> {
     let r = this.readers.get(id);
     this.readers.delete(id);
-    const index = before && r?.turn === turn ? r.page.findIndex(x => x.row.id === before) : -1;
-    if (r && index >= 0) {
+    const newest = before !== undefined && r?.newest === before;
+    const index = newest ? -1 : r?.page.findIndex(x => x.row.id === before) ?? -1;
+    if (r && r.turn === turn && (newest || index >= 0)) {
       // 手机回包有独立的字节上限。上一页没装下的先交回，避免每翻一页都从文件末尾重扫。
       for (let i = r.page.length - 1; i > index; i--) r.pending.push(r.page[i]!);
       r.page = [];
     } else {
-      r = { turn, page: [], pending: [], rows: backward(this.file("threads", id), this.logOf(id)) };
+      r = { turn, page: [], pending: [], touched: 0, bytes: 0, rows: backward(this.file("threads", id), this.logOf(id)) };
       r.next = (await r.rows.next()).value ?? undefined;
       if (before !== undefined) {
         while (r.next && r.next.row.id !== before) r.next = (await r.rows.next()).value ?? undefined;
@@ -640,9 +791,15 @@ export class Store {
     }
     const items = r.page.map(x => x.row).reverse();
     if (!r.next && !r.pending.length) return { items };
-    if ((this.turns.get(id) ?? 0) === turn) {
+    if ((this.turns.get(id) ?? 0) === turn && !this.threads.has(id) && !this.frozen) {
+      // 最新一条只可能当游标，不会再补发正文。一页只有一条超长输出时尤其省。
+      r.newest = r.page.shift()!.row.id;
+      r.bytes = readerBytes(r);
+      r.touched = Date.now();
+      this.readers.delete(id);
       this.readers.set(id, r);
-      if (this.readers.size > 4) this.readers.delete(this.readers.keys().next().value!);
+      trimReaders(this.readers, r.touched - IDLE);
+      this.scheduleExpiry();
     }
     return { items, more: true };
   }
@@ -673,12 +830,12 @@ export class Store {
 
   // 界面按需拉取正文，没有关闭通知。全池只用一个定时器，空缓存不轮询。
   private scheduleExpiry() {
-    if (this.expiry || this.frozen || !this.threads.size) return;
+    if (this.expiry || this.frozen || (!this.threads.size && !this.readers.size)) return;
     this.expiry = setTimeout(() => {
       this.expiry = undefined;
       this.trim();
       this.scheduleExpiry();
-    }, 5000).unref();
+    }, IDLE).unref();
   }
 
   private forget(id: string) {
@@ -687,15 +844,17 @@ export class Store {
     this.threads.delete(id);
     this.touched.delete(id);
     this.costs.delete(id);
+    this.resident.delete(id);
     this.edits.delete(id);
     this.waste.delete(id);
   }
 
   private trim(keep?: string) {
     let size = 0;
-    for (const n of this.costs.values()) size += n;
-    const cutoff = Date.now() - 5000;
-    const over = () => this.threads.size > 24 || size > 8 * 1024 * 1024;
+    for (const n of this.resident.values()) size += n;
+    const cutoff = Date.now() - IDLE;
+    trimReaders(this.readers, cutoff);
+    const over = () => this.threads.size > 24 || size > CACHE_BYTES;
     const oldest = this.threads.keys().next().value;
     if (oldest === undefined || (!over() && this.touched.get(oldest)! > cutoff)) return;
     const active = new Set<string>();
@@ -718,7 +877,7 @@ export class Store {
     for (const id of this.threads.keys()) {
       if (!over() && this.touched.get(id)! > cutoff) break;
       if (id === keep || active.has(id) || this.dirty.has(this.file("threads", id))) continue;
-      size -= this.costs.get(id) ?? 0;
+      size -= this.resident.get(id) ?? 0;
       this.forget(id);
     }
   }
@@ -726,6 +885,10 @@ export class Store {
     let e = this.edits.get(id);
     if (!e) this.edits.set(id, (e = new Edits()));
     return e;
+  }
+  private resize(id: string, delta: number) {
+    const size = this.resident.get(id);
+    if (size !== undefined) this.resident.set(id, size + delta);
   }
   private keep(id: string, durable = false) {
     const file = this.file("threads", id),
@@ -739,6 +902,7 @@ export class Store {
     if (this.defer(id, () => this.item(id, it))) return;
     const old = putRow(list, it, (old) => old.at !== it.at),
       moved = !old || old.at !== it.at;
+    this.resize(id, itemBytes(it) - (old ? itemBytes(old) : 0));
     this.changes(id).remember(it.id, old);
     this.changes(id).row(it.id, moved, !!old);
     this.keep(id, durable);
@@ -758,6 +922,7 @@ export class Store {
       this.replace(id, all);
     })) return;
     forgetRows(items);
+    this.resident.set(id, threadBytes(items));
     this.touch(id, items);
     this.changes(id).full = true;
     this.keep(id);
@@ -769,6 +934,7 @@ export class Store {
     if (this.defer(id, () => this.unitem(id, item))) return;
     const old = removeRow(list, item);
     if (old) {
+      this.resize(id, -itemBytes(old));
       this.changes(id).remember(item, old);
       this.changes(id).gone(item);
     }
@@ -782,6 +948,7 @@ export class Store {
     this.changes(id).remember(item, it);
     const from = it.text.length;
     it.text += text;
+    this.resize(id, Buffer.byteLength(text));
     this.changes(id).text(item, from);
     this.keep(id);
     this.push({ t: "add", thread: id, id: item, from, text });
@@ -791,7 +958,9 @@ export class Store {
     if (this.defer(id, () => this.step(id, item, step))) return;
     if (it?.t !== "steps") return;
     this.changes(id).remember(item, it);
-    this.changes(id).step(item, step.id, !!putRow(it.list, step));
+    const old = putRow(it.list, step);
+    this.resize(id, stepBytes(step) - (old ? stepBytes(old) : 0));
+    this.changes(id).step(item, step.id, !!old);
     this.keep(id);
     this.push({ t: "step", thread: id, id: item, step });
   }

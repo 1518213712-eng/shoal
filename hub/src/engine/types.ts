@@ -6,6 +6,10 @@ export interface AskReq {
   kind: Ask["kind"]; title: string; detail?: string; extra?: string; why?: string;
   /** 改的文件全在项目里，而且改成什么都看得到：「改文件不问」这一档可以直接放行。 */
   plain?: boolean;
+  /** 未裁剪的目标。空串表示给了无法验证的路径。 */
+  targets?: string[];
+  rawBytes?: number;
+  cut?: number;
   /** 只有明确的单文件读取才带原始路径，不能从显示文字推断。 */
   readFile?: string;
   /** Claude 要开一个工作流。它的子 agent 跟着这一轮的权限走，所以「只出方案」时也可以问。 */
@@ -24,7 +28,8 @@ export interface RunEvents {
   think(delta: string): void;
   /** 一段话说完了，后面的另起一段。 */
   pause(): void;
-  step(id: string, verb: Verb, what: string, file?: string): void;
+  /** 一个工具调用拆成多条文件记录时，callId 指向同一次调用。 */
+  step(id: string, verb: Verb, what: string, file?: string, callId?: string): void;
   /** 要跑很久的那一步换了进度，还没做完。 */
   progress?(id: string, what: string): void;
   stepEnd(id: string, ok: boolean, out: string): void;
@@ -35,6 +40,8 @@ export interface RunEvents {
   context(used: number, limit?: number): void;
   /** 运行中补的那句，它读到了。 */
   heard(id?: string): void;
+  /** 内部提醒的回执。写入管道不代表引擎已接收。 */
+  reminded?(ok: boolean): void;
   /** 本轮开头的整批输入已由引擎确认。 */
   accepted?(): void;
   ask(q: AskReq): Promise<AskAns>;
@@ -50,6 +57,7 @@ export interface RunOpts {
   /** 有服务但无说明时，启动时禁用这些服务。 */
   computerUse?: { servers: string[]; instructions?: string };
   skillRoots?: string[];
+  projectFiles?: Map<string, string>;
   launch: Launch; name: string; cwd: string; prompt: string;
   /** 接着哪段说；不给就新开。 */
   session?: string;
@@ -61,7 +69,9 @@ export interface RunOpts {
   tools: Tool[];
   on: RunEvents;
 }
-export interface RunEnd { silent?: boolean; ok: boolean; detail?: string; signal?: NodeJS.Signals; /** 发送前的配置校验未通过，不自动换会话。 */ rejected?: boolean; stopped?: boolean; why?: Why; error?: string }
+export interface RunEnd { silent?: boolean; /** 这台电脑的进程名额用完了，和对话、账号都没关系。 */ crowded?: true; ok: boolean; detail?: string; signal?: NodeJS.Signals; /** 发送前的配置校验未通过，不自动换会话。 */ rejected?: boolean; stopped?: boolean; why?: Why; error?: string }
+/** 仅在引擎内占回显的位置，不能确认任何用户输入。 */
+export const INTERNAL = "shoal-internal";
 export interface Run {
   done: Promise<RunEnd>;
   /** 往正在跑的这一轮里补一句。返回 false 就是这家（或者这会儿）插不进去。 */

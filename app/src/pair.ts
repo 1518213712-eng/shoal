@@ -85,7 +85,8 @@ function renderQrSvg(text: string, flipping: boolean): string {
     );
   }
 
-  // 数据与功能点阵模块：圆角 1px 的方格
+  // 同一时刻出现的格子共用一条路径，避免给每个像素单独创建动画层。
+  const bands = Array.from({ length: flipping ? 16 : 1 }, () => "");
   for (let r = 0; r < n; r++) {
     for (let c = 0; c < n; c++) {
       if (!mat[r][c]) continue;
@@ -93,13 +94,14 @@ function renderQrSvg(text: string, flipping: boolean): string {
       if (Math.abs(r - mid) <= holeHalf && Math.abs(c - mid) <= holeHalf) continue;
       const x = (c + quiet) * cell;
       const y = (r + quiet) * cell;
-      const delay = ((r + c) % 16) * 14;
-      const cls = flipping ? ` class="pair-qr-flip" style="--d:${delay}ms"` : "";
-      parts.push(
-        `<rect x="${x + 0.35}" y="${y + 0.35}" width="${cell - 0.7}" height="${cell - 0.7}" rx="1" ry="1" fill="#0d1014"${cls}/>`,
-      );
+      const band = (r + c) % bands.length;
+      bands[band] += `M${x + 1.35} ${y + 0.35}h3.3q1 0 1 1v3.3q0 1 -1 1h-3.3q-1 0 -1 -1v-3.3q0 -1 1 -1z`;
     }
   }
+  bands.forEach((path, index) => {
+    const cls = flipping ? ` class="pair-qr-flip" style="--d:${index * 10}ms"` : "";
+    if (path) parts.push(`<path d="${path}" fill="#0d1014"${cls}/>`);
+  });
 
   // 中央 7×7 留白垫底 + 5×5 像素鲨鱼鳍标记
   const padX = (mid - holeHalf + quiet) * cell;
@@ -367,7 +369,7 @@ const demoPair = async (code: string): Promise<{ name: string } | { no: "none" |
 };
 const typed = (e: Event) => {
   const input = e.target as HTMLInputElement;
-  if (input.id !== "pair-pin") return;
+  if (input.id !== "pair-pin" || (e as InputEvent).isComposing) return;
   const code = input.value.normalize("NFKC").replace(/\D/g, "").slice(0, 6);
   if (input.value !== code) input.value = code;
   if (code && codeNote) { codeNote = undefined; redrawPair(); }
@@ -464,16 +466,18 @@ export function redrawPair() {
   shown = s.stage; drawn = s.url ?? "";
 }
 function copyUrl(button: HTMLElement) {
+  if (button.dataset.copying) return;
   const value = current().url;
   if (!value) return;
+  button.dataset.copying = "true";
   const done = (text: string) => {
     const before = button.textContent;
     button.textContent = text;
-    setTimeout(() => { if (button.isConnected) button.textContent = before; }, 1400);
+    setTimeout(() => { delete button.dataset.copying; if (button.isConnected) button.textContent = before; }, 1400);
   };
   const write = navigator.clipboard?.writeText(value);
   if (!write) return done(t("无法复制"));
-  void write.then(() => done(t("已复制")), () => done(t("无法复制")));
+  void write.then(() => done("✓ " + t("已复制")), () => done(t("无法复制")));
 }
 const ACT: Record<string, (id: string, trigger?: HTMLElement) => void> = {
   via: (id) => { if (id === "fixed") { if (via !== "fixed") lastNonFixedVia = via; via = "fixed"; } else { via = id === "lan" ? "lan" : "tunnel"; lastNonFixedVia = via; } try { localStorage.setItem(VIA_KEY, via); } catch { /* ignore */ } redrawPair(); },
@@ -487,20 +491,22 @@ const ACT: Record<string, (id: string, trigger?: HTMLElement) => void> = {
     if (value) void call("remote.fixed", { host: value }).catch(say);
   },
   unfix: (_id, trigger) => {
+    const address = current().fixed?.host;
+    if (!address) return;
     void confirmDanger({
-      title: t("删除固定地址？"),
+      title: t("删除固定地址「{host}」？", { host: address }),
       body: t("这会删除 Cloudflare 隧道和本机凭据，并移除通过固定地址记住的设备。域名解析记录需在 Cloudflare 中自行删除。"),
       action: t("删除固定地址"), trigger,
-    }).then((ok) => { if (!ok) return;
+    }).then((ok) => { if (!ok || current().fixed?.host !== address) return;
       if (demoConnect) { sample = { ...current(), fixed: undefined }; redrawPair(); return; }
       void call("remote.unfix", {}).catch(say); });
   },
   forget: (id, trigger) => {
     const device = current().devices.find((d) => d.id === id);
     void confirmDanger({
-      title: t("移除这台设备？"),
+      title: t("移除「{name}」？", { name: device?.name ?? t("这台设备") }),
       body: t("将移除「{name}」的记住状态。它保存的配对密钥将不能再连接，需要重新配对并在电脑上允许。", { name: device?.name ?? t("这台设备") }),
-      action: t("移除设备"), trigger,
+      action: t("移除这台设备"), trigger,
     }).then((ok) => {
       if (!ok) return;
       if (demoConnect) { sample = { ...current(), devices: current().devices.filter((d) => d.id !== id) }; redrawPair(); return; }
@@ -528,7 +534,16 @@ const click = (e: Event) => {
   const b = (e.target as HTMLElement).closest<HTMLElement>("[data-pair]");
   if (b) ACT[b.dataset.pair!]?.(b.dataset.id ?? "", b);
 };
-const WIRES: [string, (e: Event) => void][] = [["click", click], ["click", connectClick], ["input", typed], ["focusin", paintPin], ["focusout", () => requestAnimationFrame(paintPin)], ["keyup", paintPin]];
+function pasteCode(e: Event) {
+  const input = e.target as HTMLInputElement;
+  if (input.id !== "pair-pin" || codeBusy) return;
+  const code = (e as ClipboardEvent).clipboardData?.getData("text/plain").normalize("NFKC").replace(/\D/g,"");
+  if (code?.length !== 6) return;
+  e.preventDefault();
+  input.value = code;
+  typed(e);
+}
+const WIRES: [string, (e: Event) => void][] = [["paste",pasteCode],["click", click], ["click", connectClick], ["input", typed], ["focusin", paintPin], ["focusout", () => requestAnimationFrame(paintPin)], ["keyup", paintPin]];
 export function openPair(h: HTMLElement) {
   host = h; shown = drawn = ""; fixedHost = undefined; codeNote = undefined; waitingCodes = 0;
   delete h.dataset.h;
@@ -540,8 +555,9 @@ export function openPair(h: HTMLElement) {
 export function closePair() {
   if (!host) return;
   for (const [name, fn] of WIRES) host.removeEventListener(name, fn);
-  delete host.dataset.h; host.innerHTML = ""; host = null;
+  delete host.dataset.h; host.innerHTML = ""; host = null; drawn = "";
 }
+let renewed = 0;
 let second = 0, waiting = "", since = 0, nudged = false;
 export function stepPair(dt: number) {
   if (host && (lastRemote !== A.remote || lastInstall !== A.remoteInstall || online !== link.on)) {
@@ -550,7 +566,22 @@ export function stepPair(dt: number) {
   }
   clock += dt; drawTunnel(clock);
   const s = Math.floor(Date.now() / 1000); if (s === second || !host) return;
-  second = s; const e = host.querySelector("[data-countdown]"); if (e) e.textContent = left(current());
+  second = s; const e = host.querySelector("[data-countdown]"); if (e) {
+    const r = current(), deadline = r.expires ?? 0, remaining = deadline - Date.now();
+    e.textContent = left(r);
+    e.classList.toggle("soon", remaining <= 30000);
+    // 后台到点即关门。只在扫码页仍可见、尚无人接入时，在最后一个时钟格续码。
+    if (deadline && renewed !== deadline && remaining <= 1000 && r.stage === "ready" && !document.hidden && S.page === "pair") {
+      renewed = deadline;
+      if (demoConnect) {
+        sample = { ...r, expires: Date.now() + 300000, url: r.url?.split("#")[0] + "#demo-only-" + Date.now() };
+        redrawPair();
+      } else if (r.perms.screen && r.perms.input && r.url && remaining > 0) {
+        const address = r.via === "lan" ? r.lan?.find(ip => new URL(r.url!).hostname === ip) : undefined;
+        void call("remote.start", { via: r.via, address }).catch(say);
+      }
+    }
+  }
   // 二维码挂了 20 秒还没人连，把排查那几条摊开，每张码只摊一次。
   const remote = current();
   if (remote.stage !== "ready" || !remote.url) { waiting = ""; return; }

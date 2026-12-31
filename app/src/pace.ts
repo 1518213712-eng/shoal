@@ -1,6 +1,6 @@
 // 画多快。水面和鲨鱼一直在动，原来不管有没有事，屏幕给多少帧就画多少帧（有的屏幕是 120）：开着窗口什么都不做，页面进程也占六成 CPU。
 // 有活在跑、手在动的时候照常；闲着就慢下来，窗口不在最前面再慢一档。隐藏时不再提交画面，恢复焦点时立即补一帧。
-let touched = 0, drawn = 0, gap = 0, nap = 0, next: FrameRequestCallback | undefined;
+let touched = 0, drawn = -Infinity, gap = 0, nap = 0, next: FrameRequestCallback | undefined;
 const reduced = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : undefined;
 let low = false, revision = 0;
 export const calm = new class extends EventTarget {

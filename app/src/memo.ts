@@ -8,22 +8,41 @@ import { esc, ic, pageHead, rewrite, toggle } from "./bits";
 
 let host: HTMLElement | null = null, toast = (_: string, _u?: () => void) => {}, editing = false;
 let failedFiles: string[] = [];
+let draft = "", draftProject = "";
+function filterMemo() {
+  const input = host?.querySelector<HTMLInputElement>("#memo-search");
+  if (!input || !host) return;
+  const key = input.value.trim().toLowerCase();
+  for (const list of host.querySelectorAll("#memo section ul")) {
+    let count = 0;
+    for (const row of list.querySelectorAll<HTMLElement>("li.memo")) {
+      row.hidden = !!key && ![row.querySelector(".txt"), row.querySelector("small")].some(el => el?.textContent?.toLowerCase().includes(key));
+      if (!row.hidden) count++;
+    }
+    const empty = list.querySelector<HTMLElement>(".memo-no-hit");
+    if (empty) empty.hidden = !key || count > 0;
+  }
+}
 
 export function redrawMemo(focus = "") {
   if (!host || editing) return;
   const p = project(), a = load(p), from = (m: Memo) => p.talks.find((k) => k.id === m.from && k.gone !== "deleted");
   const row = (m: Memo) => {
-    const k = from(m), by = k ? `<button type="button" data-m="from" data-id="${k.id}">${esc(t("来自「{name}」", { name: k.title }))}</button>` : m.file ? esc(m.when) : esc(t("手动添加，{at}", { at: m.when }));
-    return `<li class="memo${m.off ? " off" : ""}"><button type="button" class="txt" data-m="${m.file ? "file" : "edit"}" data-id="${m.id}" title="${m.file ? esc(m.text) : t("点击编辑")}">${m.file ? ic("file") : ""}<span>${esc(m.name)}</span></button><small>${by}</small>${toggle(!m.off, "", `data-m="off" data-id="${m.id}"`, t("新对话携带此条"))}<button type="button" class="ib" data-m="del" data-id="${m.id}" aria-label="${t("删除此条")}">${ic("close")}</button></li>`;
+    const more = !m.file && m.name.length > 160;
+    const open = S.open.has("memo:" + m.id);
+    const k = from(m), by = k ? `<button type="button" data-m="from" data-id="${k.id}">${esc(t("来自「{name}」", { name: k.title }))}</button> · ${esc(m.when)}` : m.file || m.from ? esc(m.when) : esc(t("手动添加，{at}", { at: m.when }));
+    return `<li class="memo${m.off ? " off" : ""}"><button type="button" class="txt" data-m="${m.file ? "file" : "edit"}" data-id="${m.id}" title="${m.file ? esc(m.text) : t("点击编辑")}">${m.file ? ic("file") : ""}<span class="${more && !open ? "folded" : ""}">${esc(m.name)}</span></button><small>${by}${more ? ` <button type="button" data-m="expand" data-id="${m.id}" aria-expanded="${open}">${open ? t("收起") : t("展开")}</button>` : ""}</small>${toggle(!m.off, "", `data-m="off" data-id="${m.id}"`, t("新对话携带此条"))}<button type="button" class="ib" data-m="del" data-id="${m.id}" aria-label="${t("删除此条")}">${ic("close")}</button></li>`;
   };
   const notes = p.memo.filter((m) => !m.file), files = p.memo.filter((m) => m.file);
-  rewrite(host, `<div class="sheet">${pageHead(S.side, t("共同记忆"), t("「{name}」的新对话会先读取以下内容，子 agent 同样可见", { name: p.name }))}
+  const noHit = `<li class="none memo-no-hit" hidden>${t("没有匹配的记录")}</li>`;
+  rewrite(host, `<div class="sheet">${pageHead(S.side, t("共同记忆"), t("「{name}」的新对话会先读取以下内容，子 agent 同样可见", { name: p.name }), `<input type="search" id="memo-search" autocomplete="off" aria-label="${t("搜索记忆和文件")}" placeholder="${t("搜索记忆和文件")}">`)}
     <div class="load"><span class="strip" aria-hidden="true">${Array.from({ length: 60 }, (_, i) => `<i class="${i < Math.ceil(a.pct * 0.6) ? "y" : ""}" style="--d:${i * 10}ms"></i>`).join("")}</span><small>${a.pct ? esc(t("共 {list}，占新对话 {n}% 上下文", { list: kb(a.notes, a.files), n: a.pct })) : t("暂无已启用项")}</small></div>
     <section><div class="sh"><div><h3>${t("项目约定")}</h3></div>${toggle(p.keep, t("对话中要求记住时，由总控记录"), 'data-m="keep"')}</div>
       <form data-form="memo"><input id="memonew" type="text" autocomplete="off" aria-label="${t("添加记录")}" placeholder="${t("输入约定，例如：文案统一使用「你」，不用「您」")}"><button class="btn" type="submit">${t("添加")}</button></form>
-      <ul>${notes.map(row).join("") || `<li class="none">${t("暂无记录。可手动添加，总控也会自动记录")}</li>`}</ul></section>
+      <ul>${notes.length ? notes.map(row).join("") + noHit : `<li class="none">${t("暂无记录。可手动添加，总控也会自动记录")}</li>`}</ul></section>
     <section><div class="sh"><div><h3>${t("文件")}</h3><p>${esc(t("项目文件夹 {path}", { path: p.path }))}</p></div>${shell ? `<span class="memo-file-actions"><button type="button" class="btn" data-m="add">${t("从本机添加")}</button>${failedFiles.length ? `<button type="button" class="btn" data-m="retry">${t("重试失败的 {n} 个", { n: failedFiles.length })}</button>` : ""}</span>` : ""}</div>
-      <ul>${files.map(row).join("") || `<li class="none">${t("暂无文件")}</li>`}</ul></section></div>`);
+      <ul>${files.length ? files.map(row).join("") + noHit : `<li class="none">${t("暂无文件")}</li>`}</ul></section></div>`);
+  filterMemo();
   if (focus) host.querySelector<HTMLElement>(focus)?.focus();
 }
 const set = (id: string, v: { text?: string; off?: boolean }) => call("memo.set", { project: project().id, id, ...v }).catch(say);
@@ -62,6 +81,12 @@ const click = (e: Event) => {
     case "retry": return void addFiles(failedFiles.slice());
   }
   if (!m) return;
+  if (b.dataset.m === "expand") {
+    const key = "memo:" + id;
+    if (!S.open.delete(key)) S.open.add(key);
+    redrawMemo(`[data-m="expand"][data-id="${CSS.escape(id)}"]`);
+    return;
+  }
   if (b.dataset.m === "off") return void set(id, { off: !m.off });
   if (b.dataset.m === "del") return void call("memo.drop", { project: p.id, id }).then(() => toast(t("已删除「{name}」", { name: short(m.name) }), () => void call("memo.add", { project: p.id, text: m.text, ...(m.file ? { file: true } : {}) }).catch(say)), say);
   if (b.dataset.m !== "edit") return;
@@ -75,5 +100,13 @@ const submit = (e: Event) => {
   const i = host!.querySelector<HTMLInputElement>("#memonew")!, v = i.value.trim(); if (!v) return i.focus();
   i.value = ""; void call("memo.add", { project: project().id, text: v }).catch((x) => { i.value ||= v; say(x); }); i.focus();
 };
-export function openMemo(h: HTMLElement, say: typeof toast) { host = h; toast = say; editing = false; failedFiles = []; delete h.dataset.h; redrawMemo(); h.addEventListener("click", click); h.addEventListener("submit", submit); }
-export function closeMemo() { if (!host) return; host.removeEventListener("click", click); host.removeEventListener("submit", submit); delete host.dataset.h; host.innerHTML = ""; host = null; }
+export function openMemo(h: HTMLElement, say: typeof toast) { host = h; toast = say; editing = false; failedFiles = []; delete h.dataset.h; redrawMemo();
+  const input = h.querySelector<HTMLInputElement>("#memonew");
+  if (input && draftProject === project().id) input.value = draft;
+  draftProject = project().id;
+  h.addEventListener("input", filterMemo);
+  h.addEventListener("click", click); h.addEventListener("submit", submit); }
+export function closeMemo() { if (!host) return;
+  draft = host.querySelector<HTMLInputElement>("#memonew")?.value ?? "";
+  host.removeEventListener("input", filterMemo);
+  host.removeEventListener("click", click); host.removeEventListener("submit", submit); delete host.dataset.h; host.innerHTML = ""; host = null; }

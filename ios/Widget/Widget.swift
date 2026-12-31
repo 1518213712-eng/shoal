@@ -17,7 +17,12 @@ struct Say {
     func callAsFunction(_ key: String) -> String { en ? Mobile.ui[key] ?? key : key }
     var locale: Locale { Locale(identifier: en ? "en" : "zh-Hans") }
     var idle: String { en ? Mobile.remote.en.emptyTitle : Mobile.remote.zh.emptyTitle }
-    func line(_ g: Glance) -> String { self("在做 {a}，等你 {b}").replacingOccurrences(of: "{a}", with: String(g.work)).replacingOccurrences(of: "{b}", with: String(g.ask)) }
+    func waiting(_ g: Glance) -> String {
+        g.waiting(en:en)
+    }
+    func line(_ g: Glance) -> String {
+        (en ? "\(g.work) working · " : "\(g.work) 在做 · ") + "\(g.ask) " + waiting(g)
+    }
     /** 圆的那格只放得下几个字。 */
     func short(_ g: Glance, _ now: Date) -> String {
         Calendar.current.isDate(g.at, inSameDayAs: now) ? g.at.formatted(.dateTime.hour().minute().locale(locale)) : g.at.formatted(.dateTime.month(.defaultDigits).day().locale(locale))
@@ -41,7 +46,7 @@ struct Board: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.widgetRenderingMode) private var mode
     private var look: Look { Look(hue: Water.hue(at.glance?.water, now: at.date), night: mode != .fullColor || (at.glance?.night ?? (scheme == .dark))) }
-    private var link: URL? { at.glance?.talk.flatMap { talk($0, ask: true) } }
+    private var link: URL? { at.glance?.approvalURL }
     var body: some View {
         switch family {
         case .systemSmall, .systemMedium:
@@ -53,9 +58,9 @@ struct Board: View {
         }
     }
 }
-private func talk(_ id: String, ask: Bool) -> URL? {
+private func talk(_ id: String) -> URL? {
     var u = URLComponents(string: "shoal://talk")!
-    u.queryItems = [URLQueryItem(name: "id", value: id)] + (ask ? [URLQueryItem(name: "ask", value: "1")] : [])
+    u.queryItems = [URLQueryItem(name: "id", value: id)]
     return u.url
 }
 
@@ -128,7 +133,7 @@ private struct Home: View {
     private func counts(_ g: Glance) -> some View {
         HStack(alignment: .bottom, spacing: wide ? 16 : 26) {
             count(g.work, say("在做"), ink)
-            count(g.ask, say("等你"), amber)
+            count(g.ask, say.waiting(g), amber)
         }.accessibilityElement(children: .ignore).accessibilityLabel(say.line(g))
     }
     private func small(_ g: Glance) -> some View {
@@ -156,7 +161,7 @@ private struct Home: View {
                 if at.age == .fresh, start <= at.date { Text(start, style: .timer) } else { Text(spent(g.at.timeIntervalSince(start))) }
             }.font(.system(size: 11, design: .monospaced)).foregroundStyle(soft).multilineTextAlignment(.trailing).lineLimit(1).frame(width: at.date.timeIntervalSince(start) > 3300 ? 48 : 35, alignment: .trailing)
         }.opacity(at.age == .old ? 0.75 : 1)
-        if let url = talk(r.id, ask: false) { Link(destination: url) { line } } else { line }
+        if let url = talk(r.id) { Link(destination: url) { line } } else { line }
     }
     private func spent(_ s: TimeInterval) -> String {
         let s = Int(min(359_999, max(0, s)))
@@ -215,7 +220,7 @@ private struct Locked: View {
                     let ask = g.ask > 0
                     VStack(spacing: -2) {
                         Text(String(ask ? g.ask : g.work)).font(.system(size: 26, weight: .semibold)).monospacedDigit().minimumScaleFactor(0.5).widgetAccentable()
-                        Text(at.age == .old ? say.short(g, at.date) : say(ask ? "等你" : "在做")).font(.system(size: 11, weight: .medium)).minimumScaleFactor(0.6).lineLimit(1)
+                        Text(at.age == .old ? say.short(g, at.date) : (ask ? say.waiting(g) : say("在做"))).font(.system(size: 11, weight: .medium)).minimumScaleFactor(0.6).lineLimit(1)
                     }.padding(5).opacity(dim)
                 } else { Image("ic-display").resizable().renderingMode(.template).scaledToFit().frame(width: 24, height: 24).widgetAccentable() }
             }.accessibilityElement(children: .ignore).accessibilityLabel(at.glance.map(say.line) ?? none)
@@ -232,7 +237,7 @@ private struct Locked: View {
         default:
             if let g = at.glance, let age = say.age(at) {
                 // 这一行和日期挤在一起，放不下就先去图案，再只留要紧的那个数；多久以前不能截掉
-                let main = g.ask > 0 ? say("等你") + " \(g.ask)" : say("在做") + " \(g.work)"
+                let main = g.ask > 0 ? "\(g.ask) " + say.waiting(g) : say("在做") + " \(g.work)"
                 ViewThatFits {
                     Label { Text(say.line(g) + " · " + age) } icon: { Image("ic-display") }
                     Text(say.line(g) + " · " + age)

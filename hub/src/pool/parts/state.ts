@@ -69,13 +69,23 @@ export const delivery = ({ model, effort, perm, fast, ultracode }: Delivery): De
 });
 export const sameDelivery = (a: Delivery, b: Delivery) =>
   a.model === b.model && a.effort === b.effort && a.perm === b.perm && !!a.fast === !!b.fast && !!a.ultracode === !!b.ultracode;
+/** 正在做的这一轮能不能收这句话。换模型、强度、快慢都能收，新设置从下一轮算起；权限变了、要新开 ultracode 的不行，那等于临时改了这一轮的放行范围。 */
+export const fitsTurn = (active: Delivery, next: Delivery) => active.perm === next.perm && (!next.ultracode || !!active.ultracode);
+// 额度等待和重试也会占用 Run 的位置，只有真正启动过的引擎才有目录身份。
+export const runFolders = new WeakMap<Run, {dev:number; ino:number; mine:Set<string>}>();
+
 export interface Live {
   stable?: NodeJS.Timeout;
   retries: Map<string, number>;
+  /** 说不清原因、一个字没回就断了的次数。 */ odd?: number;
   waits: Map<string, { cancel(): void; retry(): void }>;
   active?: Delivery;
   dispatchOff?: boolean;
+  /** 只属于当前引擎进程，旧进程的目录查询可能晚于下一轮返回。 */
+  dispatching?: { signal: AbortSignal; count: number };
   ownSteps?: number;
+  /** 只在同一次请求的手动停止与继续之间保留，工具调用编号只在原进程内去重。 */
+  guidance?: { steps: number; nextCheck: number; attempts: number; confirmed: number };
   priorJobs?: Set<string>;
   run?: Run;
   starting?: boolean;
@@ -110,8 +120,10 @@ export interface Plan {
   /** 已交接的内容只在下一次换人时合并。 */
   previousHandoff?: string;
   sleeping?: boolean;
+  /** 同 Live.odd。 */ odd?: number;
   quotaAsk?: { running: boolean; answer(choice: QuotaChoice): void };
   quotaReady?: boolean;
+  stopMessage?: string;
   perm?: Mode;
   resume?: string;
   direct?: boolean;

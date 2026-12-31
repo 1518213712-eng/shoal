@@ -66,6 +66,32 @@ import XCTest
 @MainActor final class OverviewTests: XCTestCase {
     // MARK: 总览
 
+    func testWaitingCountMatchesWidget() throws {
+        let mac = Mac(), m = mac.m
+        let old = Language.shared.code
+        defer { Language.shared.code = old }
+        Language.shared.code = "zh"
+        m.snap.phase = .live
+        let busy = Ask(id:"a",who:"x",title:"build",talk:"a",busy:true)
+        var next = Ask(id:"b",who:"x",title:"where",talk:"b",question:true,notice:"second")
+        m.snap.asks = [busy,next]
+        XCTAssertEqual(approvalCount(m.snap.asks),"1 条等你回答")
+        let question = try XCTUnwrap(m.glance?.glance)
+        XCTAssertEqual(question.ask,1)
+        XCTAssertEqual(question.talk,"b")
+        XCTAssertEqual(question.notice,"second")
+        XCTAssertEqual(question.waiting(en:false),"条等你回答")
+        next.question = false
+        m.snap.asks = [busy,next]
+        XCTAssertEqual(approvalCount(m.snap.asks),"1 条等你确认")
+        XCTAssertEqual(m.glance?.glance.waiting(en:false),"条等你确认")
+        next.busy = true
+        m.snap.asks = [busy,next]
+        XCTAssertEqual(approvalCount(m.snap.asks),"2 条正在处理")
+        XCTAssertEqual(m.glance?.glance.ask,2)
+        XCTAssertEqual(m.glance?.glance.waiting(en:false),"条正在处理")
+    }
+
     func testProjectOpensOverviewNotAChat() throws {
         let mac = Mac(), p = mac.p
         mac.page("a"); p.settle()

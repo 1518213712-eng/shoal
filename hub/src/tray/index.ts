@@ -5,7 +5,8 @@ import { FRAME_MAX } from "../../../product/desk";
 import type { Parcel } from "../../../product/extras";
 import { t } from "../../../product/i18n";
 import type { TrayFrom, TrayItem, TrayLocal, TrayRow } from "../../../product/tray";
-import { cloned, thumbnail } from "../carry/clip";
+import { disks } from "../disk";
+import { thumbnail } from "../carry/clip";
 import { Gone, large, MAX, Refusal, room } from "../carry/files";
 import type { Link } from "../carry/link";
 import { runs } from "../../../shared/files";
@@ -139,8 +140,8 @@ export class Tray {
 
   /** 复制一份。同一块盘上走 APFS 克隆，不真的抄内容。 */
   async copy(source: string, from: TrayFrom, name = path.basename(source)) {
-    const before = await fs.promises.lstat(source, { bigint: true });
-    if (!before.isFile()) throw new Refusal(t("文件夹和替身先不收，请选文件"));
+    const before = await disks.source(source);
+    if (!before.file) throw new Refusal(t("文件夹和替身先不收，请选文件"));
     if (before.size > BigInt(MAX)) throw large();
     const file = cleanName(name), size = Number(before.size), bin = this.o.bin;
     // 还在 iCloud 里、没下载下来的，克隆出来也是空壳，得真的读一遍。
@@ -148,19 +149,16 @@ export class Tray {
     // 克隆不占地方，真抄才要腾出来。
     room(this.store.root, clone ? 0 : size);
     return this.add({ kind: picture.test(file) ? "image" : "file", name: file, file, from }, size, async dest => {
-      let done = false;
       if (clone) {
-        const fd = fs.openSync(source, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-        try { done = await cloned(bin, fd, dest); } finally { fs.closeSync(fd); }
-      }
-      if (!done) {
-        room(this.store.root, size);
-        await fs.promises.copyFile(source, dest, fs.constants.COPYFILE_EXCL);
-      }
-      // 抄的当中被换掉、改过的不收。
-      const after = await fs.promises.lstat(source, { bigint: true }), got = fs.lstatSync(dest);
-      if (after.ino !== before.ino || after.dev !== before.dev || after.size !== before.size || after.mtimeNs !== before.mtimeNs ||
-          !got.isFile() || got.size !== size) throw new Refusal(t("文件已变动或无法读取，请重新选择"));
+        try { await disks.copy(source, dest, before.stamp, bin); }
+        catch (e) {
+          if (disks.problem(source) || fs.existsSync(dest)) throw e;
+          room(this.store.root, size);
+          await disks.copy(source, dest, before.stamp);
+        }
+      } else await disks.copy(source, dest, before.stamp);
+      const got = fs.lstatSync(dest);
+      if (!got.isFile() || got.size !== size) throw new Refusal(t("文件已变动或无法读取，请重新选择"));
     });
   }
 

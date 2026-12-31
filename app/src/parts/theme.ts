@@ -2,7 +2,8 @@ import { S, themeMode, systemNight, saveThemeMode } from "../state";
 import { shell, A, call } from "../live";
 import { paint, layout, render } from "../water";
 import { paintWater } from "../tint";
-import { syncChrome, calm } from "./chrome";
+import { rise } from "../rise";
+import { syncChrome } from "./chrome";
 import { go } from "./loop";
 import { redrawQuota } from "../quota";
 import { redrawSettings } from "../settings";
@@ -12,7 +13,6 @@ import { redrawTray } from "../tray";
 import { redrawSkills } from "../skills";
 import { say } from "../data";
 import { drawSide } from "./sidebar";
-import { $ } from "../bits";
 
 export function paintTheme(night: boolean) {
   S.night = night;
@@ -33,7 +33,7 @@ export const redrawPage = () => {
   if (S.page === "skills") redrawSkills();
   if (S.page === "table") layout();
 };
-/** 换主题：从按下的地方一圈漫开。 */
+/** 换主题：水位从底部升上来。 */
 export function sea(night: boolean, from?: HTMLElement) {
   setThemeMode(night ? "dark" : "light", from);
 }
@@ -52,49 +52,7 @@ export function setThemeMode(mode: "dark" | "light" | "auto", from?: HTMLElement
     drawSide();
     return;
   }
-  const d = document as Document & {
-    startViewTransition?: (f: () => void) => { ready: Promise<void>; finished: Promise<void>; skipTransition(): void };
-  };
-  if (!d.startViewTransition || calm.matches) return paintTheme(night);
-  const b = (from ?? $("[data-act=theme]")).getBoundingClientRect(),
-    x = b.left + b.width / 2,
-    y = b.top + b.height / 2;
-  const pass = d.startViewTransition(() => {
-    paintTheme(night);
-    render(0.016);
-  });
-  // 过场的时候整个窗口是一张截图，点下去落不到按钮上：一按就收掉过场，这一下补给底下的东西
-  const press = () => {
-    pass.skipTransition();
-    addEventListener(
-      "click",
-      (e) => {
-        const el = e.target === document.documentElement ? document.elementFromPoint(e.clientX, e.clientY) : null;
-        if (!el) return;
-        el.closest<HTMLElement>("input, textarea")?.focus();
-        el.dispatchEvent(
-          new MouseEvent("click", {
-            bubbles: true,
-            cancelable: true,
-            view: window,
-            clientX: e.clientX,
-            clientY: e.clientY,
-          }),
-        );
-      },
-      { once: true, capture: true },
-    );
-  };
-  addEventListener("pointerdown", press, { once: true, capture: true });
-  void pass.finished.finally(() => removeEventListener("pointerdown", press, true));
-  pass.ready
-    .then(() =>
-      document.documentElement.animate(
-        { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${Math.hypot(innerWidth, innerHeight)}px at ${x}px ${y}px)`] },
-        { duration: 520, easing: "cubic-bezier(.22,1,.36,1)", pseudoElement: "::view-transition-new(root)" },
-      ),
-    )
-    .catch(() => {});
+  rise(() => { paintTheme(night); render(0.016); });
 }
 export function watchTheme() {
   const scheme = matchMedia("(prefers-color-scheme: dark)");

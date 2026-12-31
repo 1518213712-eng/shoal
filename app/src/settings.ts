@@ -4,7 +4,7 @@ import { t } from "../../product/i18n";
 import { REACH } from "../../shared/reach";
 import { isSite } from "../../shared/web";
 import { A, call, rev, shell } from "./live";
-import { agents, ago, ai, apis, baseOf, day, down, dry, dryWhy, effortsOf, modelsOf, moment, money, nameOfModel, percent, PROJECTS, say, subs, until, vendorLook, WIN, whyDown } from "./data";
+import { recoveryText, agents, ago, ai, apis, baseOf, day, down, dry, dryWhy, effortsOf, modelsOf, moment, money, nameOfModel, percent, errorText, say, subs, until, vendorLook, WIN, whyDown } from "./data";
 import { closePop, openWith, popOpen } from "./pop";
 import { EFFORT, S, themeMode } from "./state";
 import { esc, ic, logo, pageHead, rewrite, seg, toggle } from "./bits";
@@ -21,6 +21,7 @@ const openingOn = () => { try { return localStorage.getItem("shark-opening") !==
 export const waterChip = (w: Water) => `<i class="water-chip" aria-hidden="true">${(w === "tide" ? (["dawn", "reef", "ember", "abyss"] as const) : [w]).map((h) => { const c = tintOf(h, S.night); return `<i style="--mid:${c.mid};--lit:${c.lit};--deep:${c.deep}"></i>`; }).join("")}</i>`;
 
 let importing = false;
+let revokeError: { message: string; trusts: typeof A.trusts } | undefined;
 type ApiMember = Member & { hasMgmt?: boolean; mgmtFailure?: { n: number; text: string } };
 let management = "", validating = "", previousFailure = 0;
 let host: HTMLElement | null = null, toast = (_: string, _u?: () => void) => {};
@@ -151,7 +152,7 @@ const quotaCell = (m: Member) => {
     numbers = true;
     lines.push(`<span class="qline">${wins.map((w) => `<span class="qw">${esc(WIN(w))} <em class="${w.left < 10 ? "amber" : ""}">${percent(w.left)}%</em></span>`).join("")}</span>`);
     const zero = wins.find((w) => w.left <= 0 && w.reset);
-    if (zero) { recover = true; notes.push(`<small>${esc(t("{at}恢复", { at: until(zero.reset!) }))}</small>`); }
+    if (zero) { recover = true; notes.push(`<small>${esc(recoveryText(until(zero.reset!)))}</small>`); }
   }
   if (hasMoney) {
     numbers = true;
@@ -171,7 +172,7 @@ const quotaCell = (m: Member) => {
   if (m.refreshError) notes.push(`<small class="amber">${esc(t("{at} 刷新未完成，{why}", { at: moment(m.refreshError.at), why: m.refreshError.why }))}</small>`);
   const back = whyDown(m.id), why = numbers && !recover && down(m.id) && m.state === "ready" ? [...new Set([dry(m.id) ? dryWhy(m.id) : "", back])].filter(Boolean).join(t("，")) : "";
   if (why) notes.unshift(`<small class="amber">${esc(why)}</small>`);
-  const tip = wins.filter((w) => w.reset).map((w) => t("{name}：{at}恢复", { name: WIN(w), at: until(w.reset!) })).join("\n");
+  const tip = wins.filter((w) => w.reset).map((w) => WIN(w) + t("：") + recoveryText(until(w.reset!))).join("\n");
   return `<i class="quota"${tip ? ` title="${esc(tip)}"` : ""}>${lines.join("")}${notes.join("")}</i>`;
 };
 /** 额度，或者为什么用不了。最后一格放按钮。 */
@@ -186,7 +187,7 @@ const gauge = (m: Member, end = "") => {
 };
 
 function apiRow(m: ApiMember) {
-  if (sure === m.id) return asking(m.id, t("确认断开 {name}？密钥将从本机删除", { name: m.name }));
+  if (sure === m.id) return asking(m.id, t("确认断开 {name}？密钥将从本机删除，它没做完的任务会停下", { name: m.name }));
   // 连不上时，原因可能很长，写在名字下面那一列；右边只留按钮
   const off = m.state === "off" && !busy.has(m.id);
   let right = off ? `<button type="button" class="btn" data-set="check" data-id="${esc(m.id)}">${m.refreshing ? t("正在刷新") : t("重试")}</button>` : gauge(m), form = "";
@@ -255,15 +256,15 @@ const tone = (m: Member) => m.state === "login" || m.state === "off" || (m.wins 
 const subscription = (m: Member) => {
   const absent = missing(m);
   const hint = m.cli && absent ? `<small>${t("安装命令行后才能派活")}</small>` : "";
-  const notes = `${hint}${resultNote(m, "cli")}${resultNote(m, "app")}`;
+  const notes = !expandedSubs.has(m.id) ? "" : `${hint}${resultNote(m, "cli")}${resultNote(m, "app")}`;
   const expanded = expandedSubs.has(m.id), action = accountAction(m), remove = esc(t("移出 {name}", { name: m.name }));
   return `<article class="account-row${expanded ? " is-open" : ""}"${absent ? ' data-missing="true"' : ""}>
     <div class="account-top"><button type="button" class="account-head" data-set="subtoggle" data-id="${esc(m.id)}" aria-expanded="${expanded}">
       <span class="sub-who">${logo(m.id, 24)}<span><b>${esc(m.name)}</b><small>${esc(m.plan ?? ai(m.id).vendor)}</small></span></span>
       <span class="account-status" data-tone="${tone(m)}">${esc(subscriptionStatus(m))}</span><span class="account-quota">${tightest(m)}</span><span class="account-arrow">${ic("down")}</span>
     </button>${action ? `<span class="account-primary">${action}</span>` : ""}</div>
-    <div class="account-details"${expanded ? "" : " inert"}><div class="account-tools">${tcell(m, "cli", t("命令行"))}${tcell(m, "app", t("桌面应用"))}${syncCtl(m)}</div>
-      <div class="account-more"><span class="account-full-quota">${gauge(m)}</span><button type="button" class="ib" data-set="hide" data-id="${esc(m.id)}" aria-label="${remove}" title="${remove}">${ic("close")}<span class="cut-label">${t("移出")}</span></button></div>${notes ? `<div class="tnote">${notes}</div>` : ""}
+    <div class="account-details"${expanded ? "" : " inert"}>${expanded ? `<div class="account-tools">${tcell(m, "cli", t("命令行"))}${tcell(m, "app", t("桌面应用"))}${syncCtl(m)}</div>
+      <div class="account-more"><span class="account-full-quota">${gauge(m)}</span><button type="button" class="ib" data-set="hide" data-id="${esc(m.id)}" aria-label="${remove}" title="${remove}">${ic("close")}<span class="cut-label">${t("移出")}</span></button></div>${notes ? `<div class="tnote">${notes}</div>` : ""}` : ""}
     </div></article>`;
 };
 const removed = (id: string) => {
@@ -273,6 +274,8 @@ const removed = (id: string) => {
 };
 export function redrawSettings() {
   if (!host) return;
+  // 后台重试写入后会再推一份授权列表。
+  if (revokeError && revokeError.trusts !== A.trusts) revokeError = undefined;
   if (validating) {
     const member: ApiMember | undefined = apis().find(m => m.id === validating);
     if (!member || member.hasMgmt) management = validating = "";
@@ -293,8 +296,8 @@ export function redrawSettings() {
   const accountMembers = subs().filter((m) => !missing(m)).sort((a, b) => Number(subscriptionStatus(a) === t("可用")) - Number(subscriptionStatus(b) === t("可用")) || a.name.localeCompare(b.name));
   const missingMembers = subs().filter(missing).sort((a, b) => a.name.localeCompare(b.name));
   const sectionNames: Record<SettingsSection, string> = { account: t("账号"), api: t("第三方接口"), agent: t("自建 agent"), token: t("派活与 token"), appearance: s.lang === "en" ? t("外观") : t("外观与语言") };
-  const sectionNav = `<nav class="settings-nav" aria-label="${esc(t("设置分类"))}" role="tablist">${SECTIONS.map((id) => `<button type="button" role="tab" data-set="category" data-id="${id}" aria-selected="${section === id}" tabindex="${section === id ? "0" : "-1"}">${esc(sectionNames[id])}</button>`).join("")}</nav>`;
-  const active = (id: SettingsSection) => `data-settings-section="${id === "account" ? "subscriptions" : id}" data-settings-category="${id}" data-active="${section === id}"`;
+  const sectionNav = `<nav class="settings-nav" aria-label="${esc(t("设置分类"))}">${SECTIONS.map((id) => `<button type="button" data-set="category" data-id="${id}" aria-current="${section === id ? "location" : "false"}" tabindex="${section === id ? "0" : "-1"}">${esc(sectionNames[id])}</button>`).join("")}</nav>`;
+  const active = (id: SettingsSection) => `data-settings-section="${id === "account" ? "subscriptions" : id}" data-settings-category="${id}"`;
   const build = document.querySelector<HTMLMetaElement>('meta[name="shoal-build"]')?.content;
   // 整页重写会恢复原控件的焦点，先把即将收起区域内的焦点交还给标题。
   const activeControl = document.activeElement;
@@ -303,7 +306,7 @@ export function redrawSettings() {
     if (head && !expandedSubs.has(head.dataset.id!)) head.focus({ preventScroll: true });
     if (open !== "agent" && activeControl.closest('[data-form="agent"]')) host.querySelector<HTMLElement>('[data-set="open"][data-id="agent"]')?.focus({ preventScroll: true });
   }
-  rewrite(host, `<div class="sheet">${pageHead(S.side, t("设置"))}<div class="settings-shell">${sectionNav}<div class="settings-panels">
+  rewrite(host, `<div class="sheet">${pageHead(S.side, t("设置"), t("管理这台电脑上的账号、派活方式和外观"))}<div class="settings-shell">${sectionNav}<div class="settings-panels">
   <section ${active("account")}><div class="sh"><div><h3>${t("账号")}</h3><p>${t("用这台电脑上已经登录的账号干活，额度按各家自己的规则算")}</p></div><button type="button" class="btn" data-set="check">${A.members.some(m => m.queued) ? t("已排队再查一次") : A.members.some(m => m.refreshing) ? t("正在刷新") : t("重新检查")}</button></div>
     <div class="account-list">${accountMembers.map(subscription).join("")}</div>
     ${missingMembers.length ? `<div class="missing-group"><button type="button" class="missing-toggle" data-set="missingtoggle" aria-expanded="${missingOpen}"><span>${t("还可以接入")}</span><small>${missingMembers.length}</small>${ic("down")}</button><div class="missing-list${missingOpen ? " is-open" : ""}">${missingMembers.map(subscription).join("")}</div></div>` : ""}
@@ -325,16 +328,22 @@ export function redrawSettings() {
       ${edit ? "" : `<label>${t("底层 AI")}</label><div class="chips" role="radiogroup">${bases.map((m) => chip(m.id, of, "of", { id: baseOf(m.id), icon: ai(m.id).icon }, m.name)).join("")}</div>`}
       <div class="pairs"><label>${t("模型")}${choose("agmodel", models.map((m) => [m, nameOfModel(of, m)]), model)}</label>${can.length ? `<label>${t("推理强度")}${choose("ageffort", can.map((e) => [e, EFFORT(e)]), effort)}</label>` : ""}</div>
       <button class="btn ink" type="submit">${edit ? t("保存修改") : t("创建并加入备选池")}</button></form></div>
-    ${agents().map((m) => { const g = m.agent!; return sure === m.id ? asking(m.id, t("删除「{name}」？分工表中的相关配置一并移除", { name: m.name })) : `<div class="mem agent">${logo(m.id, 24)}<button type="button" class="wide2" data-set="edit" data-id="${m.id}" title="${esc(m.name)} · ${t("点击编辑")}"><b>${esc(m.name)}</b><small>${esc(`${ai(g.of).name} · ${nameOfModel(g.of, g.model)}`)}</small></button>${toggle(g.call, t("允许总控派发"), `data-set="call" data-id="${m.id}"`)}${cut(m.id)}</div>`; }).join("")}</section>
+    ${agents().map((m) => { const g = m.agent!; return sure === m.id ? asking(m.id, t("删除「{name}」？分工表中的相关配置一并移除，它没做完的任务会停下", { name: m.name })) : `<div class="mem agent">${logo(m.id, 24)}<button type="button" class="wide2" data-set="edit" data-id="${m.id}" title="${esc(m.name)} · ${t("点击编辑")}"><b>${esc(m.name)}</b><small>${esc(`${ai(g.of).name} · ${nameOfModel(g.of, g.model)}`)}</small></button>${toggle(g.call, t("允许总控派发"), `data-set="call" data-id="${m.id}"`)}${cut(m.id)}</div>`; }).join("")}</section>
   <section ${active("token")}>
-    ${A.trusts.length ? `<div class="sh"><div><h3>${t("已授权免确认")}</h3><p>${t("在确认框中授予的权限，收回后下次重新询问")}</p></div></div>${A.trusts.map((x) => `<div class="mem">${logo(x.who, 24)}<span><b>${esc(ai(x.who).name)}</b><small>${day(x.at)}</small></span><span class="mid"><b>${esc(PROJECTS.find((p) => p.id === x.project)?.name ?? "—")}</b></span><i></i><button type="button" class="btn" data-set="untrust" data-id="${x.id}">${t("收回")}</button></div>`).join("")}` : ""}
+    ${A.trusts.length || revokeError ? `<div class="sh"><div><h3>${t("已授权免确认")}</h3>${revokeError ? `<p role="alert">${esc(revokeError.message)}</p>` : `<p>${t("在确认框中授予的权限，收回后下次重新询问")}</p>`}</div></div>${A.trusts.map(x => {
+      const area = A.projects.find(p => p.id === x.project);
+      const title = x.talk && (A.talks.find(k => k.id === x.talk)?.title || x.talk);
+      const label = title ? t("仅此对话 · {title}", { title }) : t("本项目始终允许");
+      const scope = [area?.name ?? x.project, area?.path, label].filter(Boolean).join(" · ");
+      return `<div class="mem trusted">${logo(x.who, 24)}<span><b>${esc(ai(x.who).name)}</b><small>${day(x.at)}</small></span><span class="mid" title="${esc(scope)}"><b>${esc(area?.name ?? x.project)}</b><small>${esc(area?.path ?? "")}</small><small>${esc(label)}</small></span><i></i><button type="button" class="btn" data-set="untrust" data-id="${esc(x.id)}" aria-label="${esc([t("收回"),ai(x.who).name,scope].join(" · "))}">${t("收回")}</button></div>`;
+    }).join("")}` : ""}
     <div class="sh token-head"><div><h3>${t("节省 token")}</h3><p>${t("减少每次发送时重复读取的内容")}</p></div></div>
     <div class="srow"><div class="srow-l"><b class="srow-name">${t("同负载时优先续用")}</b><p class="srow-desc">${t("几家同样空闲时，先接着用已有的对话，少读一遍项目")}</p></div><div class="srow-r">${toggle(!!s.preferReuse, "", 'data-set="preferReuse"', t("同负载时优先续用"))}</div></div>
     <div class="srow"><div class="srow-l"><b class="srow-name">${t("精简模式")}</b><p class="srow-desc">${t("派活时关掉各家用不上的内置工具，省 token")}</p></div><div class="srow-r">${toggle(s.lean, "", 'data-set="lean"', t("精简模式"))}</div></div></section>
   <section ${active("appearance")}><div class="sh"><div><h3>${t("外观与语言")}</h3></div></div>
     <div class="srow"><div class="srow-l"><b class="srow-name">${t("语言")}</b><p class="srow-desc">${t("仅更改界面语言，AI 仍按提问语言回复")}</p></div><div class="srow-r">${seg([["中文", s.lang === "zh", 'data-set="lang" data-id="zh"'], ["English", s.lang === "en", 'data-set="lang" data-id="en"']])}</div></div>
-    <div class="srow"><div class="srow-l"><b class="srow-name">${t("主题")}</b></div><div class="srow-r">${seg([[t("深色"), themeMode() === "dark", 'data-act="dark"'], [t("浅色"), themeMode() === "light", 'data-act="light"'], [t("跟随系统"), themeMode() === "auto", 'data-set="autoTheme"']])}</div></div>
-    <div class="srow"><div class="srow-l"><b class="srow-name">${t("头像")}</b></div><div class="srow-r"><div class="avpick" role="radiogroup" aria-label="${t("头像")}">${([["a", t("透明面罩")], ["b", t("深色面罩")]] as const).map(([id, name]) => `<button type="button" role="radio" aria-checked="${S.avatar === id}" data-act="avatar" data-id="${id}" aria-label="${esc(name)}" title="${esc(name)}"><img class="person" src="${headSrc(id)}" width="34" height="34" alt=""></button>`).join("")}</div></div></div>
+    <div class="srow"><div class="srow-l"><b class="srow-name">${t("主题")}</b><p class="srow-desc">${t("跟随系统时，界面随电脑切换深浅色")}</p></div><div class="srow-r">${seg([[t("深色"), themeMode() === "dark", 'data-act="dark"'], [t("浅色"), themeMode() === "light", 'data-act="light"'], [t("跟随系统"), themeMode() === "auto", 'data-set="autoTheme"']])}</div></div>
+    <div class="srow"><div class="srow-l"><b class="srow-name">${t("头像")}</b><p class="srow-desc">${t("更改你在对话里的头像")}</p></div><div class="srow-r"><div class="avpick" role="radiogroup" aria-label="${t("头像")}">${([["a", t("透明面罩")], ["b", t("深色面罩")]] as const).map(([id, name]) => `<button type="button" role="radio" aria-checked="${S.avatar === id}" data-act="avatar" data-id="${id}" aria-label="${esc(name)}" title="${esc(name)}"><img class="person" src="${headSrc(id)}" width="34" height="34" alt=""></button>`).join("")}</div></div></div>
     <div class="srow water-row"><div class="srow-l"><b class="srow-name">${t("水色")}</b><p class="srow-desc">${(s.water ?? "tide") === "tide" ? t("现在是{name}，清晨、白天、傍晚、夜里各一种", { name: t(WATER_NAMES[hueOf("tide")]) }) : t("水、光和按钮的颜色；各家鲨鱼的颜色不变")}</p></div>
       <div class="waters" role="radiogroup" aria-label="${esc(t("水色"))}">${WATERS.map((w) => { const on = (s.water ?? "tide") === w; return `<button type="button" role="radio" aria-checked="${on}" tabindex="${on ? 0 : -1}" data-id="${w}">${waterChip(w)}<span>${esc(t(WATER_NAMES[w]))}</span></button>`; }).join("")}</div></div>
     <div class="srow"><div class="srow-l"><b class="srow-name">${t("开屏动画")}</b><p class="srow-desc">${t("打开群游时先放一小段，只对这台电脑有效")}</p></div><div class="srow-r">${toggle(openingOn(), "", 'data-set="opening"', t("开屏动画"))}</div></div>
@@ -343,6 +352,7 @@ export function redrawSettings() {
     <button type="button" class="sfoot" data-act="motion"><span class="sfoot-l"><b>${t("动作说明")}</b><small>${t("了解各类游动状态的含义")}</small></span><span class="sfoot-arr" aria-hidden="true">›</span></button>
     ${build ? `<p class="current-build">${t("当前构建")} <bdi>${esc(build)}</bdi></p>` : ""}</section>
   </div></div></div>`);
+  routingFeedback();
 }
 const clear = (...ids: string[]) => { for (const id of ids) { const e = host?.querySelector<HTMLInputElement>(`#${id}`); if (e) e.value = ""; } };
 const field = (id: string) => host?.querySelector<HTMLInputElement>(`#${id}`)?.value.trim() ?? "";
@@ -360,10 +370,8 @@ const updateApiWarning = () => {
   };
 const ACT: Record<string, (id: string) => void> = {
   category: (id) => {
-    if (!validSection(id) || section === id) return;
-    section = id;
-    redrawSettings();
-    const panel = host?.querySelector<HTMLElement>(".settings-panels"); if (panel) panel.scrollTop = 0;
+    if (!validSection(id)) return;
+    showSection(id);
     const tab = host?.querySelector<HTMLElement>(`.settings-nav [data-id="${CSS.escape(id)}"]`);
     tab?.focus({ preventScroll: true }); tab?.scrollIntoView({ block: "nearest", inline: "nearest" });
   },
@@ -422,15 +430,24 @@ const ACT: Record<string, (id: string) => void> = {
     edit = id; open = "agent"; of = m.agent.of; model = m.agent.model; effort = m.agent.effort; redrawSettings();
     host!.querySelector<HTMLInputElement>("#agname")!.value = m.name; host!.querySelector<HTMLTextAreaElement>("#agjob")!.value = m.agent.job; host!.querySelector<HTMLInputElement>("#agname")!.focus({ preventScroll: true });
   },
-  untrust: (id) => { void call("trust.drop", { id }).catch(say); },
+  untrust: (id) => {
+    void call("trust.drop", { id }).catch(e => {
+      // 最后一项可能已经从内存里移除，保存失败仍需在设置里看得见。
+      if (host) {
+        revokeError = { message:errorText(e), trusts:A.trusts };
+        redrawSettings();
+      }
+      say(e);
+    });
+  },
   sync: (id) => { const [who, mode] = id.split(":"); if (who && (mode === "auto" || mode === "manual")) void call("settings.set", { sync: { [who]: mode } }).catch(say); },
   syncnow: (who) => { void call("sync.run", { who }).catch(say); },
   web: (site) => { shell?.web?.(site); },
   opening: () => { try { if (openingOn()) localStorage.setItem("shark-opening", "off"); else localStorage.removeItem("shark-opening"); } catch { /* 私有窗口存不住，这次就不改 */ } redrawSettings(); },
   autoTheme: () => { window.dispatchEvent(new CustomEvent("shoal-theme", { detail: "auto" })); redrawSettings(); },
   font: (id) => { const font = id === "sans" || id === "system" ? id : "serif"; A.settings.font = font; document.documentElement.dataset.font = font; void call("settings.set", { font }).catch(say); redrawSettings(); },
-  preferReuse: () => { void call("settings.set", { preferReuse: !A.settings.preferReuse }).catch(say); },
-  lean: () => { void call("settings.set", { lean: !A.settings.lean }).catch(say); }, lang: (id) => { void call("settings.set", { lang: id === "en" ? "en" : "zh" }).catch(say); },
+  preferReuse: () => void toggleRouting("preferReuse"),
+  lean: () => void toggleRouting("lean"), lang: (id) => { void call("settings.set", { lang: id === "en" ? "en" : "zh" }).catch(say); },
   openWelcome: () => reopenWelcome(),
 };
 /** 键盘和点一样：选了就存、就漫开。点完整页会重画，焦点放回选中的那一块。 */
@@ -462,9 +479,9 @@ const keydown = (e: Event) => {
     const all = [...swatch.parentElement!.querySelectorAll<HTMLElement>("[data-id]")];
     e.preventDefault(); chooseWater(all[(all.indexOf(swatch) + way + all.length) % all.length]!); return;
   }
-  const k = e as KeyboardEvent, b = (k.target as HTMLElement).closest<HTMLElement>(".settings-nav [role=tab]");
+  const k = e as KeyboardEvent, b = (k.target as HTMLElement).closest<HTMLElement>(".settings-nav [data-id]");
   if (!b || !host) return;
-  const list = [...host.querySelectorAll<HTMLElement>(".settings-nav [role=tab]")], i = list.indexOf(b);
+  const list = [...host.querySelectorAll<HTMLElement>(".settings-nav [data-id]")], i = list.indexOf(b);
   if (i < 0 || !["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft", "Home", "End"].includes(k.key)) return;
   k.preventDefault();
   const next = k.key === "Home" ? 0 : k.key === "End" ? list.length - 1 : (i + (k.key === "ArrowDown" || k.key === "ArrowRight" ? 1 : -1) + list.length) % list.length;
@@ -510,16 +527,88 @@ const submit = (e: Event) => {
   const was = edit, done = () => { open = edit = ""; clear("agname", "agjob"); toast(was ? t("已保存，下次派活时生效") : t("已创建「{name}」并加入备选池", { name })); redrawSettings(); };
   void (was ? call("agent.set", { id: was, name, job, model, effort }) : call("agent.add", { name, of, model, effort, job })).then(done, say);
 };
+function markSection(id: SettingsSection) {
+  section = id;
+  for (const b of host!.querySelectorAll<HTMLButtonElement>(".settings-nav [data-id]")) {
+    const on = b.dataset.id === section;
+    b.setAttribute("aria-current", on ? "location" : "false");
+    b.tabIndex = on ? 0 : -1;
+    if (on && b.parentElement!.scrollWidth > b.parentElement!.clientWidth)
+      b.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+}
+function showSection(id: SettingsSection) {
+  const sheet = host?.querySelector<HTMLElement>(".sheet");
+  if (!sheet) return;
+  markSection(id);
+  if (id === "account") sheet.scrollTop = 0;
+  else sheet.querySelector(`[data-settings-category="${id}"]`)?.scrollIntoView({ block: "start" });
+}
+function trackSection(e: Event) {
+  const sheet = e.target as HTMLElement;
+  if (!sheet.matches(".sheet")) return;
+  const first = sheet.querySelector<HTMLElement>("[data-settings-category]");
+  if (!first) return;
+  const line = sheet.getBoundingClientRect().top + parseFloat(getComputedStyle(first).scrollMarginTop) + 2;
+  let next: SettingsSection = "account";
+  for (const panel of sheet.querySelectorAll<HTMLElement>("[data-settings-category]")) {
+    if (panel.getBoundingClientRect().top > line) break;
+    next = panel.dataset.settingsCategory as SettingsSection;
+  }
+  if (section !== next) markSection(next);
+}
+type RoutingKey = "lean" | "preferReuse";
+const changing = new Map<RoutingKey, { value: boolean; accepted: boolean }>();
+function routingFeedback() {
+  if (!host) return;
+  for (const [key, change] of changing) {
+    const button = host.querySelector<HTMLElement>(`[data-set="${key}"]`);
+    if (!button) continue;
+    const done = change.accepted && A.settings[key] === change.value;
+    button.setAttribute("aria-busy", String(!done));
+    const label = button.closest(".srow")?.querySelector(".srow-name");
+    if (done && label && !label.querySelector(".set-check")) {
+      const check = document.createElement("span");
+      check.className = "set-check";
+      check.textContent = " ✓";
+      label.append(check);
+    }
+  }
+}
+async function toggleRouting(key: RoutingKey) {
+  if (changing.get(key)?.accepted === false) return;
+  const change = { value: !A.settings[key], accepted: false };
+  const clear = () => {
+    if (changing.get(key) !== change) return;
+    changing.delete(key);
+    const button = host?.querySelector(`[data-set="${key}"]`);
+    button?.removeAttribute("aria-busy");
+    button?.closest(".srow")?.querySelector(".set-check")?.remove();
+  };
+  changing.set(key, change);
+  host?.querySelector(`[data-set="${key}"]`)?.closest(".srow")?.querySelector(".set-check")?.remove();
+  routingFeedback();
+  try {
+    await call("settings.set", { [key]: change.value });
+    change.accepted = true;
+    routingFeedback();
+    window.setTimeout(clear, 1400);
+  } catch (e) { clear(); say(e); }
+}
 const WIRE = [["click", click], ["submit", submit], ["keydown", keydown], ["input", input], ["pointerover", hoverWater], ["pointerleave", hoverWater]] as const;
 export function openSettings(h: HTMLElement, say: typeof toast, at = "") {
   if (host !== h) routeSnapshot = copyRoute();
   host = h; toast = say; open = at; sure = edit = ""; section = sectionFor(at || section);
   if (document.visibilityState === "visible") void call("member.check", { soft: true }).catch(() => {});
-  delete h.dataset.h; redrawSettings(); for (const [k, f] of WIRE) h.addEventListener(k, f);
+  delete h.dataset.h; redrawSettings();
+  if (section !== "account") showSection(section);
+  h.addEventListener("scroll", trackSection, true);
+  for (const [k, f] of WIRE) h.addEventListener(k, f);
 }
 export function closeSettings() {
   if (!host) return;
   clearTimeout(peeking); peekWater();
+  host.removeEventListener("scroll", trackSection, true);
   for (const [k, f] of WIRE) host.removeEventListener(k, f);
   delete host.dataset.h; host.innerHTML = ""; host = null; validating = management = open = sure = edit = "";
 }

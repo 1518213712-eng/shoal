@@ -1,3 +1,4 @@
+import { missingResult } from "./flow/metrics";
 // 界面看的样子。后台存的是时间戳和记录，这里换算成画面要的：谁、什么颜色、在时间轴的哪儿、还剩多少。
 import { askJobs } from "../../product/asks";
 import { keysOf, nth } from "../../product/names";
@@ -133,12 +134,14 @@ export const dryWhy = (id: string, win = "") => {
 export const percent = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1).replace(/\.0$/, ""));
 /** 这会儿派不了：没登录、连不上，或者见底了。 */
 export const down = (id: string) => { const m = member(id); return !m || real(m).state !== "ready" || dry(id); };
+export const jobChoice = (id: string) => A.asks.some(a => a.kind === "choice" && askJobs(a).includes(id));
+export const recoveryText = (at: string) => /后$/.test(at) ? t("{at}恢复", { at }) : t("{at} 恢复", { at });
 export const resetOf = (id: string) => { const m = member(id); if (!m) return ""; const r = real(m), at = (r.spent ?? 0) > Date.now() ? r.spent : tight(r)?.reset; return at ? until(at) : ""; };
 /** 为什么派不了，一句短的。 */
 export const whyDown = (id: string) => {
   const m = member(id); if (!m) return t("已移除"); const r = real(m);
   if (r.state === "login") return t("未登录"); if (r.state === "missing") return t("未安装"); if (r.state === "off") return r.why ?? t("无法连接"); if (r.state === "checking") return t("正在检查");
-  const at = resetOf(id); return dry(id) ? (at ? t("{at}恢复", { at }) : dryWhy(id)) : "";
+  const at = resetOf(id); return dry(id) ? (at ? recoveryText(at) : dryWhy(id)) : "";
 };
 export const WIN = (w: Win) => ({ "2h": t("2 小时"), "5h": t("5 小时"), day: t("今天"), week: t("本周"), month: t("本月") })[w.name];
 export const leftText = (id: string) => { const m = member(id), n = left(id); if (m && real(m).money?.left !== undefined) return money(real(m).money!); return n === null ? "" : `${percent(n)}%`; };
@@ -162,10 +165,10 @@ export const day = (at: number) => { const n = daysAgo(at); return n <= 0 ? t("�
 export const ago = (at: number) => { const m = Math.floor((Date.now() - at) / 60000); return m < 1 ? t("刚刚") : m < 60 ? t("{n} 分钟前", { n: m }) : daysAgo(at) <= 0 ? t("{n} 小时前", { n: Math.floor(m / 60) }) : day(at); };
 /** 时间轴上的时刻：不是今天的带上日子。 */
 export const moment = (at: number) => (daysAgo(at) <= 0 ? hm(at) : `${day(at)} ${hm(at)}`);
-export const until = (at: number) => { const m = Math.max(1, Math.round((at - Date.now()) / 60000)); return m < 60 ? t("{n} 分钟后", { n: m }) : m < 360 ? t("{h} 小时 {m} 分后", { h: Math.floor(m / 60), m: m % 60 }) : daysAgo(at) === 0 ? hm(at) : daysAgo(at) === -1 ? t("明天 {at}", { at: hm(at) }) : daysAgo(at) > -7 ? `${WEEK()[new Date(at).getDay()]} ${hm(at)}` : date(at); };
+export const until = (at: number) => { const m = Math.max(1, Math.round((at - Date.now()) / 60000)); return m < 60 ? t("{n} 分钟后", { n: m }) : m < 360 ? m % 60 === 0 ? t("{h} 小时后", { h: m / 60 }) : t("{h} 小时 {m} 分后", { h: Math.floor(m / 60), m: m % 60 }) : daysAgo(at) === 0 ? hm(at) : daysAgo(at) === -1 ? t("明天 {at}", { at: hm(at) }) : daysAgo(at) > -7 ? `${WEEK()[new Date(at).getDay()]} ${hm(at)}` : date(at); };
 /** 秒表的样子：在做的和做完的写法一样，一列里对得齐、比得出长短。 */
 export const tick = (ms: number) => { const s = Math.max(0, Math.floor(ms / 1000)), two = (n: number) => String(n).padStart(2, "0"); return `${s < 3600 ? "" : `${Math.floor(s / 3600)}:`}${two(Math.floor((s % 3600) / 60))}:${two(s % 60)}`; };
-export const span = (ms: number) => { const s = Math.round(ms / 1000); return s < 60 ? t("{n} 秒", { n: s }) : s < 3600 ? t("{m} 分 {s} 秒", { m: Math.floor(s / 60), s: s % 60 }) : t("{h} 小时 {m} 分", { h: Math.floor(s / 3600), m: Math.floor((s % 3600) / 60) }); };
+export const span = (ms: number) => { const s = Math.round(ms / 1000); return s < 60 ? t("{n} 秒", { n: s }) : s < 3600 ? s % 60 === 0 ? t("{m} 分钟", { m: s / 60 }) : t("{m} 分 {s} 秒", { m: Math.floor(s / 60), s: s % 60 }) : Math.floor(s / 60) % 60 === 0 ? t("{h} 小时", { h: Math.floor(s / 3600) }) : t("{h} 小时 {m} 分", { h: Math.floor(s / 3600), m: Math.floor((s % 3600) / 60) }); };
 
 // ---------- 分工表 ----------
 
@@ -199,7 +202,11 @@ export function lanesIn() {
 export const rawLanes = (l: Lane[]) => l.map((x) => ({ ...x, ...plain(x), team: x.team.map((s) => ({ ...s })), spare: x.spare.map((s) => ({ ...s })) }));
 let fail = (_: string) => {};
 export const onFail = (f: typeof fail) => { fail = f; };
-export const say = (e: unknown) => { const m = e instanceof Error ? e.message : String(e); fail(m === "offline" ? t("未连接后台服务，请稍后重试") : m === "请求超时" ? t("请求超时") : m); };
+export function errorText(e: unknown) {
+  const m = e instanceof Error ? e.message : String(e);
+  return m === "offline" ? t("未连接后台服务，请稍后重试") : m === "请求超时" ? t("请求超时") : m;
+}
+export const say = (e: unknown) => fail(errorText(e));
 export function saveLanes() {
   const me = saving = ++revision;
   setTimeout(async () => {
@@ -292,8 +299,8 @@ function look(k: RawTalk): Talk {
     id: k.id, project: k.project, title: k.title, boss: k.boss, mode: k.mode, model: k.model, effort: k.effort, fast: k.fast, ultracode: k.ultracode, perm: k.perm,
     leads, ...(k.lanes ? { lanes: k.lanes.map(dress) } : {}),
     ...(k.from ? { from: { id: k.from.id, at: up ? ruler(up, now).f(k.from.at) : 1 } } : {}), ...(k.gone ? { gone: k.gone } : {}),
-    state: k.state, when: k.state === "done" ? ago(k.touched) : t("现在"), at: k.at, touched: k.touched, mins: Math.max(1, Math.round(r.ms / 60000)), ctx: pct(k.used, k.cap),
-    subs: jobs.map((j): Sub => { const s = by.get(j.ses); return { id: j.id, who: keyOf(j), title: j.title, state: j.state, result: j.result ?? "", steps: j.steps, a: r.f(j.from), b: r.f(j.to ?? now), ses: s?.n ?? 1, sid: j.ses, ctx: s ? pct(s.used, s.cap) : 0, full: !!s?.full, model: s?.model ?? "", effort: s?.codexEffort ?? s?.effort ?? "medium", ...(s?.fast ? { fast: true } : {}), ...(j.cut ? { cut: j.cut } : {}), job: j }; }),
+    state: k.state, when: k.state === "done" ? ago(k.touched) : t("现在"), at: k.at, touched: k.touched, mins: Math.max(1, Math.round(r.ms / 60000)), ctx: mainPct(k.used, k.cap),
+    subs: jobs.map((j): Sub => { const s = by.get(j.ses); return { id: j.id, who: keyOf(j), title: j.title, state: j.state, result: j.result ?? "", steps: j.steps, a: r.f(j.from), b: r.f(j.to ?? now), ses: s?.n ?? 1, sid: j.ses, ctx: s ? subPct(s.used, s.cap) : 0, full: !!s?.full, model: s?.model ?? "", effort: s?.codexEffort ?? s?.effort ?? "medium", ...(s?.fast ? { fast: true } : {}), ...(j.cut ? { cut: j.cut } : {}), job: j }; }),
     marks: k.marks.map((m) => { const j = m.kind === "ask" ? askedBy(k, m) : undefined; return { at: r.f(m.at), ms: m.at, kind: m.kind, who: m.who === "me" ? k.boss : j ? keyOf(j) : markWho(k, m.who), text: m.text, ...(m.reply ? { reply: m.reply } : {}), ...(m.why ? { why: m.why } : {}), ...(j ? { sub: j.id } : {}) }; }),
     rounds: r.rounds, end: k.end ?? "", tokens: Object.fromEntries(Object.entries(k.tokens).map(([id, x]) => [id, total(x)])), raw: k, clock: r.back,
   };
@@ -311,8 +318,12 @@ function look(k: RawTalk): Talk {
 /** 这一问是哪件活问的。新记录里写着；旧记录没写，按「谁问的、当时它手上是哪件」对：总控那一家自己也接了活时分不清，算总控问的。 */
 const askedBy = (k: RawTalk, m: RawTalk["marks"][number]): Job | undefined => (m.job ? k.jobs.find((j) => j.id === m.job) : m.who === k.boss || m.who === "me" ? undefined : k.jobs.filter((j) => j.who === m.who && j.from <= m.at && (j.to ?? Infinity) >= m.at - 2000).at(-1));
 const markWho = (k: RawTalk, who: string) => (k.jobs.some((j) => j.who === who) && who !== k.boss ? who : k.boss);
-/** 占窗口的几成。cap 是「到这儿就换新」的那条线，线本身在设置里是百分之几，按它折回去。 */
-const pct = (a: number, b: number) => (b ? Math.min(100, Math.round((a / b) * A.settings.full)) : 0);
+/** 主对话的 cap 已是实际窗口，只有子会话的 cap 是复用线。 */
+function mainPct(used: number, cap: number) {
+  if (!Number.isFinite(used) || !Number.isFinite(cap) || used <= 0 || cap <= 0) return 0;
+  return Math.min(100, Math.round(100 * used / cap));
+}
+const subPct = (used: number, cap: number) => (cap ? Math.min(100, Math.round((used / cap) * A.settings.full)) : 0);
 
 /** 共同记忆里的一条：一句话，或者一个文件。 */
 export interface Memo extends RawMemo { when: string; name: string }
@@ -381,7 +392,7 @@ export function family(p: Project): Limb[] {
   return tops.flatMap((k) => deep(k, 0));
 }
 /** 用过的一种配置：哪一家、哪个成员、哪个模型、推理强度几档。lead 是用它当总控的对话有几段，jobs 是派给它几件活。 */
-export interface Use { key: string; prov: string; who: string; model: string; effort?: Effort; lead: number; jobs: number; tokens: number; /** 这会儿在做的、等你的有几个。 */ busy: number; wait: number; /** 停着等额度恢复的有几个，最早几点。 */ hold: number; until?: number; /** 接的活里断了的。 */ cut: number }
+export interface Use { key: string; prov: string; who: string; model: string; effort?: Effort; lead: number; jobs: number; tokens: number; /** 这会儿在做的、等你的有几个。 */ busy: number; wait: number; /** 其中需要回答的选择题。 */ choices?: number; /** 停着等额度恢复的有几个，最早几点。 */ hold: number; until?: number; /** 接的活里断了的。 */ cut: number; missing?: number }
 /** 这几段对话里用过哪些模型、各用的什么推理强度。总控和它派出去的分开记：同一家可以是总控用大模型、干活用小模型。 */
 export const useKey = (who: string, model: string, effort: Effort) => `${who}|${model}|${hasEffort(who, model) ? effort : ""}`;
 /** 同一批对话、数据没变，就不重算：池子每次重排都要问一遍，对话多了从头数很慢。 */
@@ -393,6 +404,10 @@ export function uses(talks: Talk[]): Use[] {
 }
 function count(talks: Talk[]): Use[] {
   const m = new Map<string, Use>();
+  function pending(u: Use, choice: boolean) {
+    u.wait++;
+    if (choice) u.choices = (u.choices ?? 0) + 1;
+  }
   const at = (who: string, model: string, effort: Effort) => { const e = hasEffort(who, model) ? effort : undefined, key = useKey(who, model, effort); let u = m.get(key); if (!u) m.set(key, (u = { key, prov: provOf(who), who, model, ...(e ? { effort: e } : {}), lead: 0, jobs: 0, tokens: 0, busy: 0, wait: 0, hold: 0, cut: 0 })); return u; };
   for (const k of talks) {
     if (k.gone === "deleted") continue;
@@ -400,15 +415,20 @@ function count(talks: Talk[]): Use[] {
     for (const u of k.subs) {
       const x = at(u.job.who, u.model, u.effort), n = total(u.job.tokens);
       x.jobs++; x.tokens += n; if (u.job.who === k.boss) mine -= n;
-      if (A.asks.some((q) => askJobs(q).includes(u.id))) x.wait++; else if (u.job.hold) { x.hold++; if (u.job.hold.until) x.until = Math.min(x.until ?? Infinity, u.job.hold.until); } else if (u.state !== "done") x.busy++;
+      const ask = A.asks.find(q => askJobs(q).includes(u.id));
+      if (ask) pending(x, ask.kind === "choice");
+      else if (u.job.hold) { x.hold++; if (u.job.hold.until) x.until = Math.min(x.until ?? Infinity, u.job.hold.until); } else if (u.state !== "done") x.busy++;
       if (u.cut) x.cut++;
+      else if (missingResult(u.job)) x.missing = (x.missing ?? 0) + 1;
     }
     // 总控：这段对话里先后当过的每一位各记一段；这会儿在做、在等你的算在眼下这一位头上
     const b = at(k.boss, k.model, k.effort), led = new Set([b, ...k.leads.map((l) => at(l.who, l.model, l.effort))]);
     for (const x of led) x.lead++;
     b.tokens += Math.max(0, mine);
     for (const who of new Set(k.leads.map((l) => l.who))) if (who !== k.boss) at(who, k.leads.findLast((l) => l.who === who)!.model, k.leads.findLast((l) => l.who === who)!.effort).tokens += Math.max(0, (k.tokens[who] ?? 0) - k.subs.filter((u) => u.job.who === who).reduce((n, u) => n + total(u.job.tokens), 0));
-    if (A.asks.some((q) => q.talk === k.id && !askJobs(q).length)) b.wait++; else if (k.raw.quotaWait) {
+    const ask = A.asks.find(q => q.talk === k.id && !askJobs(q).length);
+    if (ask) pending(b, ask.kind === "choice");
+    else if (k.raw.quotaWait) {
       b.hold++;
       const at = k.raw.quotaWait.until;
       if (at) b.until = Math.min(b.until ?? Infinity, at);

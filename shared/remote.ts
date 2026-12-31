@@ -60,7 +60,8 @@ export type PhoneMsg =
   | { t: "ack"; n: number }
   | { t: "look"; display?: string; quality?: "smooth" | "sharp" }
   /** picks：选择题选了哪几项（选项的原文），ok 这时是 true。多选题一项都不选是 ok: false。 */
-  | { t: "answer"; id: string; ok: boolean; picks?: string[] }
+  /** keep：允许的同时不再问。talk 只管这一段对话，always 管整个项目；只在 ok 为真、这一条带了 area 时算数。旧电脑不认识它，当「允许一次」。 */
+  | { t: "answer"; id: string; ok: boolean; picks?: string[]; keep?: "talk" | "always" }
   /** 手机打开了某段对话的详情（null 是关了）：电脑只给这一段推详情。 */
   | { t: "watch"; talk: string | null }
   | { t: "ping"; at: number }
@@ -90,8 +91,12 @@ export type MacMsg =
   /** 电脑上鼠标真在哪（占这块屏幕的比例）：手机放大时画面跟着它走，不靠自己估。变了才发。 */
   | { t: "cursor"; x: number; y: number }
   | { t: "pong"; at: number };
-/** talk：是哪段主对话里问的（手机「进度」里点「去批准」靠它找到这一条）。 */
-export interface PhoneAsk { id: string; who: string; title: string; detail?: string; talk?: string }
+/**
+ * talk：是哪段主对话里问的（手机「进度」里点「去批准」靠它找到这一条）。
+ * area：选「不再问」会记到的项目名，有同名项目时后台会带上能区分的目录，手机照着显示。没带就不给那两项（旧电脑不带，或者这件活不在群游的项目里）。
+ * busy：电脑已经收下一个答复（不管是哪台设备答的），还在存。手机写「正在处理」、不给按钮，也不算没送到；没存上时会去掉这一项，卡还在，由人重新选。
+ */
+export interface PhoneAsk { id: string; who: string; title: string; detail?: string; talk?: string; area?: string; busy?: true }
 
 /**
  * 手机「进度」里的一段主对话。只有摘要：标题、谁在做、此刻在干什么、派出去的活、最后一句结论。

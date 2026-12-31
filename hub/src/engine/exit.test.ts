@@ -1,10 +1,11 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { runAcp, geminiFlavor } from "./acp";
 import { claudeReader, runClaude } from "./claude";
 import { processFailure, start } from "./proc";
+import { sessionGone } from "./text";
 import { runCodex } from "./codex";
 import type { RunOpts } from "./types";
 
@@ -13,6 +14,41 @@ it("进程的明确原因优先，日志里的状态码不能触发误判", () =
   expect(processFailure("Codex", 1, undefined, log).why).toBe("error");
   expect(processFailure("Codex", 1, undefined, log + "\nrate limit reached").why).toBe("quota");
   expect(processFailure("Codex", 1, undefined, log, "not logged in").why).toBe("login");
+});
+
+it("起不了新进程单独算一类，不当成会话坏了", () => {
+  for (const error of ["spawn /Applications/群游.app/sp-own EAGAIN", "zsh: fork failed: resource temporarily unavailable",
+    "Error: MCP tool mcp__pool_f5a2c112__approve (passed via --permission-prompt-tool) not found. Available MCP tools: none"])
+    for (const args of [["", error], [error, undefined]] as const)
+      expect(processFailure("Claude", 1, undefined, args[0], args[1])).toMatchObject({ why: "net", crowded: true });
+  expect(processFailure("Claude", 1, undefined, "read EAGAIN")).not.toHaveProperty("crowded");
+});
+it("只有明说会话没了的才算，Codex 平时的日志不算", () => {
+  for (const error of ["Claude: No conversation found with session ID: x", "no rollout found for thread id x", "thread not found: x", "Session x does not exist", "no session"])
+    expect(sessionGone({ error })).toBe(true);
+  expect(sessionGone({ error: "Claude 意外退出（1）", detail: "No conversation found with session ID: x" })).toBe(true);
+  expect(sessionGone({ error: "Codex 意外退出（1）", detail: message })).toBe(false);
+  expect(sessionGone({ error: "API Error: 400" })).toBe(false);
+});
+it("进程卡住强杀也不退时，十秒后先结算，对话能接着用", async () => {
+  let closed = 0;
+  const p = start("/bin/sleep", ["60"], { cwd: "/", env: {}, line() {}, close: () => closed++ });
+  const strike = p.child.kill.bind(p.child), kill = vi.spyOn(process, "kill").mockReturnValue(true);
+  p.child.kill = vi.fn(() => true);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    p.kill();
+    await vi.advanceTimersByTimeAsync(9900);
+    expect(closed).toBe(0);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(closed).toBe(1);
+    expect(p.child.kill).toHaveBeenLastCalledWith("SIGKILL");
+  } finally {
+    vi.useRealTimers(); kill.mockRestore();
+    const gone = new Promise(r => p.child.once("close", r));
+    strike("SIGKILL"); await gone;
+  }
+  expect(closed).toBe(1);
 });
 
 const message = "failed to record rollout items: thread 401 not found";

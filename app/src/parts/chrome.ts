@@ -17,7 +17,12 @@ export const put = (el: HTMLElement, html: string) => {
 
 export function syncChrome() {
   const wide = innerWidth > 800;
-  const sideOpen = wide ? S.side : document.body.classList.contains("sided");
+  if (S.side || !wide) {
+    root.classList.remove("side-peek");
+    removeEventListener("pointermove", pastSidebar);
+  }
+  handle.setAttribute("aria-label", tr("侧栏宽度"));
+  const sideOpen = wide ? S.side || root.classList.contains("side-peek") : document.body.classList.contains("sided");
   document.documentElement.classList.toggle("side-off", !S.side);
   document.documentElement.classList.toggle("pool-off", !S.pool);
   ($("#side") as HTMLElement & { inert: boolean }).inert = !sideOpen;
@@ -86,3 +91,82 @@ export function drawSky() {
   );
   drawRail();
 }
+
+// 分隔线独立于滚动区。仅在松手时保存，以免每帧写入本地存储。
+const root = document.documentElement;
+const handle = document.createElement("div");
+handle.id = "side-handle";
+handle.tabIndex = 0;
+handle.setAttribute("role", "separator");
+handle.setAttribute("aria-orientation", "vertical");
+handle.setAttribute("aria-controls", "side");
+handle.setAttribute("aria-valuemin", "200");
+handle.setAttribute("aria-valuemax", "360");
+$("#side").after(handle);
+const widthKey = "shoal-side-width";
+function sizeSide(width: number) {
+  root.classList.toggle("side-sized", !!width);
+  if (width) root.style.setProperty("--side-size", Math.round(Math.max(200, Math.min(width, 360))) + "px");
+  else root.style.removeProperty("--side-size");
+}
+function saveSide() {
+  try { localStorage.setItem(widthKey, root.style.getPropertyValue("--side-size")); } catch { /* 本次窗口内有效 */ }
+}
+try { sizeSide(parseInt(localStorage.getItem(widthKey) || "0")); } catch { /* 用默认宽度 */ }
+handle.onpointerdown = e => {
+  if (e.button !== 0 || !e.isPrimary) return;
+  const start = $("#side").offsetWidth;
+  handle.setPointerCapture(e.pointerId);
+  root.classList.add("side-sizing");
+  handle.onpointermove = move => {
+    if (move.pointerId === e.pointerId) sizeSide(start + move.clientX - e.clientX);
+  };
+  handle.onlostpointercapture = () => {
+    handle.onpointermove = null;
+    root.classList.remove("side-sizing");
+    saveSide();
+  };
+};
+handle.ondblclick = () => { sizeSide(0); saveSide(); };
+handle.onkeydown = e => {
+  if (e.key === "Enter") sizeSide(0);
+  else if (e.key === "ArrowLeft" || e.key === "ArrowRight") sizeSide($("#side").offsetWidth + (e.key === "ArrowLeft" ? -8 : 8));
+  else return;
+  e.preventDefault();
+  saveSide();
+};
+
+const edge = document.createElement("div");
+edge.id = "side-edge";
+edge.setAttribute("aria-hidden", "true");
+handle.after(edge);
+let delay = 0;
+function pastSidebar(e: PointerEvent) {
+  if (e.clientX > $("#side").offsetWidth + 12 && !document.querySelector("#pop.open,#side .rename")) dismissPeek();
+}
+function dismissPeek() {
+  removeEventListener("pointermove", pastSidebar);
+  clearTimeout(delay);
+  if (!root.classList.contains("side-peek")) return;
+  root.classList.remove("side-peek");
+  syncChrome();
+}
+edge.onpointerenter = () => {
+  clearTimeout(delay);
+  delay = window.setTimeout(() => {
+    if (!S.side && innerWidth > 800 && !document.querySelector("dialog[open],#pop.open,#find:not([hidden])")) {
+      root.classList.add("side-peek");
+      addEventListener("pointermove", pastSidebar);
+      syncChrome();
+    }
+  }, 150);
+};
+edge.onpointerleave = () => { clearTimeout(delay); };
+$("#side").addEventListener("pointerleave", e => {
+  if (e.clientX <= 12) return;
+  if (root.classList.contains("side-peek") && !document.querySelector("#pop.open,#side .rename")) dismissPeek();
+});
+addEventListener("blur", dismissPeek);
+addEventListener("pointerdown", e => {
+  if (root.classList.contains("side-peek") && !(e.target as Element).closest("#side,#pop")) dismissPeek();
+}, true);

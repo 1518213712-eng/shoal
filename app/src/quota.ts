@@ -6,7 +6,7 @@ import { AsciiRenderer, type SharkLook } from "./ascii-sharks/renderer";
 import { SHARK_NODES, type World } from "./ascii-sharks/world";
 import { esc, pageHead } from "./bits";
 import { dayName, kilo } from "./charts";
-import { ai, apis, dayKey, DAYS as DAYS_N, down, dry, dryWhy, left, modelsOf, moment, money, say, nameOfModel, percent, resetOf, subs, tightest, until, whyDown, WIN } from "./data";
+import { recoveryText, ago, ai, apis, dayKey, DAYS as DAYS_N, down, dry, dryWhy, left, modelsOf, moment, money, say, nameOfModel, percent, resetOf, subs, tightest, until, whyDown, WIN } from "./data";
 import { A, call, shell } from "./live";
 import { isSite } from "../../shared/web";
 import { Pool, type Swimmer } from "./pool";
@@ -21,29 +21,32 @@ interface Channel { id: string; m: Member; left: number | null; plan: string; da
 let SUBS: Channel[] = [], APIS: Channel[] = [], DAILY_TOTALS: number[] = [], seen = "", seenStatus = "";
 /** 各家的钱和额度窗口合到一起，最紧的在前面。 */
 function gather() {
-  const of = (m: Member): Channel => ({ id: m.id, m, left: left(m.id), plan: m.plan ?? "", days: Array.from({ length: DAYS_N }, (_, i) => { const x = A.days[dayKey(DAYS_N - 1 - i)]?.[m.id]; return x ? total(x) : 0; }) });
+  labels = Array.from({ length: DAYS_N }, (_, i) => dayName(DAYS_N - 1 - i));
+  const days = Array.from({ length: DAYS_N }, (_, i) => dayKey(DAYS_N - 1 - i));
+  const of = (m: Member): Channel => ({ id: m.id, m, left: left(m.id), plan: m.plan ?? "", days: days.map(day => { const x = A.days[day]?.[m.id]; return x ? total(x) : 0; }) });
   SUBS = subs().filter((m) => m.state !== "missing").map(of).sort((a, b) => Number(a.m.state !== "ready") - Number(b.m.state !== "ready") || (a.left ?? 101) - (b.left ?? 101));
   APIS = apis().map(of).sort((a, b) => (a.m.money?.left ?? 1e9) - (b.m.money?.left ?? 1e9));
-  DAILY_TOTALS = Array.from({ length: DAYS_N }, (_, i) => Object.values(A.days[dayKey(DAYS_N - 1 - i)] ?? {}).reduce((n, x) => n + total(x), 0));
+  DAILY_TOTALS = days.map(day => Object.values(A.days[day] ?? {}).reduce((n, x) => n + total(x), 0));
 }
 const stamp = () => JSON.stringify([A.settings.lang, A.members.map((m) => [m.id, m.state, m.why, m.plan, m.wins, m.money, m.spent]), A.days]);
-const statusStamp = () => JSON.stringify(A.members.map(m => [m.id, m.quota, m.quotaSite, m.refreshError, m.refreshing, m.queued]));
-const dayLabel = (i: number) => dayName(DAYS_N - 1 - i);
-const back = (at: number) => t("{at}恢复", { at: until(at) });
+const statusStamp = () => Math.floor(Date.now() / 60000) + JSON.stringify(A.members.map(m => [m.id, m.quota, m.quotaSite, m.refreshError, m.refreshing, m.queued]));
+let labels: string[] = [];
+const dayLabel = (i: number) => labels[i]!;
+const back = (at: number) => recoveryText(until(at));
 const pctText = (c: Channel) => (c.left === null ? "—" : `${percent(c.left)}%`);
 const low = (c: Channel) => dry(c.id) || (c.left !== null && c.left < 20);
 
 const status = (m: Member) => m.queued ? t("已排队再查一次") : m.refreshing ? t("正在刷新") : t("刷新额度");
 function refreshInfo(m: Member) {
   const q = m.quota, err = m.refreshError, site = m.quotaSite;
-  const at = q?.at !== undefined ? t("{at}读取", { at: moment(q.at) }) : "";
+  const at = q?.at !== undefined ? t("{at} 读取", { at: ago(q.at) }) : "";
   const failed = err ? t("{at} 刷新未完成，{why}", { at: moment(err.at), why: err.why }) : "";
   const web = site && (q?.need || err) && shell?.web
     ? `<button type="button" class="lk" data-quota-web="${esc(site)}">${q?.need ? t("登录官网读取") : t("打开官网")}</button>` : "";
   const login = m.state === "login" ? `<button type="button" class="lk" data-act="page" data-id="settings" data-quota-settings="subscriptions">${t("前往设置登录")}</button>` : "";
   return `<div class="q-refresh" aria-live="polite">
     <button type="button" class="lk" data-refresh="${esc(m.id)}" aria-label="${esc(t("刷新 {name} 的额度", { name: m.name }))}" aria-busy="${!!m.refreshing}">${status(m)}</button>
-    ${at ? `<span>${esc(at)}</span>` : ""}${failed ? `<span class="amber">${esc(failed)}</span>` : ""}${web}${login}
+    ${at ? `<span title="${esc(moment(q!.at!))}">${esc(at)}</span>` : ""}${failed ? `<span class="amber">${esc(failed)}</span>` : ""}${web}${login}
   </div>`;
 }
 
@@ -186,7 +189,7 @@ function renderHeroInfo(st: QuotaState) {
   const c = SUBS.find((x) => x.id === st.selectedId) ?? SUBS[0], info = st.host.querySelector<HTMLElement>(".q-info");
   if (!info || !c) return;
   const a = ai(c.id), w = tightest(c.m), bad = low(c) || c.m.state !== "ready";
-  const now = c.m.state !== "ready" ? noReading(c.m) : dry(c.id) ? [dryWhy(c.id, w && WIN(w)), resetOf(c.id) && t("{at}恢复", { at: resetOf(c.id) })].filter(Boolean).join(t("，")) : w ? `${WIN(w)}${w.reset && !w.guess ? `${t("，")}${back(w.reset)}` : ""}${w.guess ? `${t("，")}${t("估算")}` : ""}` : noReading(c.m);
+  const now = c.m.state !== "ready" ? noReading(c.m) : dry(c.id) ? [dryWhy(c.id, w && WIN(w)), resetOf(c.id) && recoveryText(resetOf(c.id))].filter(Boolean).join(t("，")) : w ? `${WIN(w)}${w.reset && !w.guess ? `${t("，")}${back(w.reset)}` : ""}${w.guess ? `${t("，")}${t("估算")}` : ""}` : noReading(c.m);
   info.style.setProperty("--who", colorOf(c.id, st.night));
   info.innerHTML = `<div class="q-hero-top"><h2 class="q-hero-name">${esc(a.name)}</h2><span class="q-hero-pct${low(c) ? " low" : ""}">${pctText(c)}</span></div>
     <p class="q-hero-state${bad ? " low" : ""}">${esc(now)}</p>
@@ -275,12 +278,14 @@ function selectSub(st: QuotaState, id: string, animate = true, scrollTab = true)
     const on = el.dataset.sub === id;
     el.classList.toggle("on", on);
     el.setAttribute("aria-selected", String(on));
+    el.tabIndex = on ? 0 : -1;
     if (on && scrollTab) {
       el.scrollIntoView({ behavior: st.reduced.matches ? "auto" : "smooth", block: "nearest", inline: "nearest" });
     }
   });
   st.host.querySelectorAll<HTMLElement>(".q-sub-row").forEach((el) => {
     el.classList.toggle("on", el.dataset.sub === id);
+    el.setAttribute("aria-pressed", String(el.dataset.sub === id));
   });
   placeGlide(st);
   spawnShark(st, c, animate);
@@ -317,15 +322,15 @@ function resizeCanvas(st: QuotaState) {
 
 function buildMarkup(night: boolean, selectedId: string) {
   const icon = (id: string, n: number) => `<img class="logo" data-ai="${ai(id) && esc(A.members.find((m) => m.id === id)?.base ?? id)}" src="${esc(ai(id).icon)}" width="${n}" height="${n}" alt="">`;
-  const tabs = SUBS.map((c) => { const on = c.id === selectedId; return `<button type="button" role="tab" class="q-tab${on ? " on" : ""}" data-sub="${c.id}" aria-selected="${on}">${icon(c.id, 16)}<span class="q-sw-name">${esc(ai(c.id).name)}</span><span class="q-sw-pct${low(c) ? " low" : ""}">${pctText(c)}</span></button>`; }).join("");
+  const tabs = SUBS.map((c) => { const on = c.id === selectedId; return `<button type="button" role="tab" tabindex="${on ? 0 : -1}" class="q-tab${on ? " on" : ""}" data-sub="${c.id}" aria-selected="${on}">${icon(c.id, 16)}<span class="q-sw-name">${esc(ai(c.id).name)}</span><span class="q-sw-pct${low(c) ? " low" : ""}">${pctText(c)}</span></button>`; }).join("");
   const rows = SUBS.map((c) => {
     const wins = (c.m.wins ?? []).map((w) => `<div class="q-win"><span class="q-win-name">${WIN(w)}</span><div class="q-meter${w.left < 20 ? " low" : ""}" aria-hidden="true"><i style="width:${w.left}%"></i></div><span class="q-win-pct${w.left < 20 ? " low" : ""}">${percent(w.left)}%</span><span class="q-win-reset${w.left < 5 ? " low" : ""}">${w.guess ? t("估算") : w.reset ? esc(back(w.reset)) : "—"}</span></div>`).join("");
-    return `<button type="button" class="q-sub-row${c.id === selectedId ? " on" : ""}" data-sub="${c.id}" data-color-ai="${c.id}" style="--who:${colorOf(c.id, night)}"><span class="q-who">${icon(c.id, 20)}<span class="q-who-text"><span class="q-who-name">${esc(ai(c.id).name)}</span><span class="q-who-plan">${esc(c.plan)}</span></span></span><span class="q-wins">${wins || `<span class="q-win-name q-none">${esc(noReading(c.m))}</span>`}</span>${sparkHtml(c)}</button>${refreshInfo(c.m)}`;
+    return `<div class="q-account"><button type="button" aria-pressed="${c.id === selectedId}" class="q-sub-row${c.id === selectedId ? " on" : ""}" data-sub="${c.id}" data-color-ai="${c.id}" style="--who:${colorOf(c.id, night)}"><span class="q-who">${icon(c.id, 20)}<span class="q-who-text"><span class="q-who-name">${esc(ai(c.id).name)}</span><span class="q-who-plan">${esc(c.plan)}</span></span></span><span class="q-wins">${wins || `<span class="q-win-name q-none">${esc(noReading(c.m))}</span>`}</span>${sparkHtml(c)}</button>${refreshInfo(c.m)}</div>`;
   }).join("");
   const bills = APIS.map((c) => {
     const w = tightest(c.m);
     const x = c.m.money, few = x?.left !== undefined && x.left < 5;
-    return `<div class="q-api-row" data-color-ai="${c.id}" style="--who:${colorOf(c.id, night)}"><div class="q-who">${icon(c.id, 20)}<div class="q-who-text"><span class="q-who-name">${esc(c.m.name)}</span><span class="q-who-plan">${esc(modelsOf(c.id).slice(0, 2).map((m) => nameOfModel(c.id, m)).join(t("、")))}</span></div></div><div class="q-api-bal">${few ? `<span class="q-api-warn">${t("余额偏低")}</span>` : ""}<span class="q-api-num${few ? " low" : ""}">${x ? esc(money(x)) : w ? percent(w.left) + "%" + (w.guess ? " · " + t("估算") : "") : "—"}</span></div><div class="q-api-month">${down(c.id) ? `<span class="q-api-mlabel">${esc(whyDown(c.id))}</span>` : `<span class="q-api-mlabel">${t("近 14 天用量")}</span>${kilo(c.days.reduce((a, b) => a + b, 0))} token`}</div>${sparkHtml(c)}</div>${refreshInfo(c.m)}`;
+    return `<div class="q-account"><div class="q-api-row" data-color-ai="${c.id}" style="--who:${colorOf(c.id, night)}"><div class="q-who">${icon(c.id, 20)}<div class="q-who-text"><span class="q-who-name">${esc(c.m.name)}</span><span class="q-who-plan">${esc(modelsOf(c.id).slice(0, 2).map((m) => nameOfModel(c.id, m)).join(t("、")))}</span></div></div><div class="q-api-bal">${few ? `<span class="q-api-warn">${t("余额偏低")}</span>` : ""}<span class="q-api-num${few ? " low" : ""}">${x ? esc(money(x)) : w ? percent(w.left) + "%" + (w.guess ? " · " + t("估算") : "") : `<span class="q-api-mlabel q-none">${esc(noReading(c.m))}</span>`}</span></div><div class="q-api-month">${down(c.id) ? `<span class="q-api-mlabel">${esc(whyDown(c.id))}</span>` : `<span class="q-api-mlabel">${t("近 14 天用量")}</span>${kilo(c.days.reduce((a, b) => a + b, 0))} token`}</div>${sparkHtml(c)}</div>${refreshInfo(c.m)}</div>`;
   }).join("");
   const sec = (cls: string, name: string, n: number, cols: string, body: string) => `<section class="q-sec ${cls}" aria-label="${name}"><div class="q-sec-head"><h2>${name}<span>${n}</span></h2>${cols}<span class="q-col-r">${t("近 14 天")}</span></div><div class="q-list">${body}</div></section>`;
   return `<div class="q-wrap">${pageHead(S.side, t("额度"), t("所有项目共用，{a} 个订阅、{b} 个 API", { a: SUBS.length, b: APIS.length }), `<button type="button" class="btn" data-refresh="">${allStatus()}</button><div class="q-total" aria-label="${t("今日与近 14 天用量")}"><div class="q-tot-meta"><span class="q-tot-label">${t("今天")}</span><span class="q-tot-val"><span class="q-tot-num">${kilo(DAILY_TOTALS.at(-1) ?? 0)}</span><span class="q-tot-unit">token</span></span></div><div class="q-tot-bars" role="group" aria-label="${t("近 14 天每日合计")}">${totalBarsHtml()}</div></div>`)}
@@ -379,13 +384,13 @@ export function openQuota(host: HTMLElement, keep = ""): void {
   const onKey = (e: KeyboardEvent) => {
     if (!state || e.metaKey || e.ctrlKey || e.altKey) return;
     const t = e.target as HTMLElement | null;
-    if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
-    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    if (!t?.closest(".q-tab") || e.isComposing || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
     const idx = SUBS.findIndex((x) => x.id === state!.selectedId);
     if (idx < 0) return;
     e.preventDefault();
-    const next = SUBS[(idx + (e.key === "ArrowRight" ? 1 : SUBS.length - 1)) % SUBS.length];
+    const next = SUBS[e.key === "Home" ? 0 : e.key === "End" ? SUBS.length - 1 : (idx + (e.key === "ArrowRight" ? 1 : SUBS.length - 1)) % SUBS.length];
     selectSub(state, next.id, true, true);
+    host.querySelector<HTMLElement>(".q-tab.on")?.focus({ preventScroll: true });
   };
 
   const rail = host.querySelector<HTMLElement>(".q-rail")!;
@@ -403,6 +408,9 @@ export function openQuota(host: HTMLElement, keep = ""): void {
     const refresh = el.closest<HTMLButtonElement>("[data-refresh]");
     if (refresh) {
       const id = refresh.dataset.refresh;
+      if (refresh.dataset.request) return;
+      refresh.dataset.request = "pending";
+      refresh.setAttribute("aria-busy","true");
       const label = refresh.textContent;
       refresh.textContent = A.members.some(m => (!id || m.id === id) && m.refreshing) ? (id ? t("已排队再查一次") : t("排队中")) : t("正在刷新");
       void call("member.check", id ? { id } : {}).then(() => {
@@ -410,9 +418,11 @@ export function openQuota(host: HTMLElement, keep = ""): void {
         setTimeout(() => {
           if (!refresh.isConnected) return;
           const m = A.members.find(m => m.id === id);
+          delete refresh.dataset.request;
+          refresh.setAttribute("aria-busy",String(!!m?.refreshing));
           refresh.textContent = m ? status(m) : allStatus();
         }, 600);
-      }, e => { refresh.textContent = label; say(e); });
+      }, e => { delete refresh.dataset.request; refresh.removeAttribute("aria-busy"); refresh.textContent = label; say(e); });
       return;
     }
     const target = (e.target as HTMLElement).closest<HTMLElement>("[data-quota-settings]")?.dataset.quotaSettings as "subscriptions" | "api" | undefined;

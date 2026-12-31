@@ -13,7 +13,8 @@ vi.mock("./own", async (load) => {
   const actual = await load<typeof import("./own")>();
   return {
     ...actual,
-    hire: vi.fn(() => {
+    hire: vi.fn((...args: Parameters<typeof actual.hire>) => {
+      if (args[3] === "disk") return actual.hire(...args);
       const fake = new EventEmitter();
       queueMicrotask(() => fake.emit("close", 0));
       return fake as never;
@@ -271,4 +272,44 @@ it("hello 不带派活全文，正文一次一页，状态再变只推变了的"
   s.talk.used = 2; h.pool.store.saveTalk(s as never); await vi.waitFor(() => expect(talks()).toMatchObject([{ t: "talk", talk: { used: 2, jobs: [{ task: "" }] } }]), 5000);
   s.talk.used = 3; h.pool.store.saveTalk(s as never); await vi.waitFor(() => expect(talks().at(-1)).toEqual({ t: "talk-part", id: "t", set: { used: 3 } }), 5000);
   ws.terminate();
+});
+
+it("同一前台连接的看屏需求单独去重，外壳回来补发，聚焦只走权限复查", async () => {
+  const env = { HOME: dir, SHARK_HOME: dir, PATH: dir };
+  const observed = vi.spyOn(Remote.prototype, "onChange");
+  const focus = vi.spyOn(Remote.prototype, "focusPermissions");
+  const ask = vi.spyOn(Remote.prototype, "askPermission");
+  const notices: object[] = [];
+  const h = await serve({
+    dir, port: 0, root: dir, env, key: "test-server-key-0123456789abcdef", log() {},
+    tell: m => { if ("stage" in m) notices.push(m); },
+    fake: {
+      start: () => { throw new Error("unused"); },
+      tunnel: { cloudflared: () => undefined, addresses: () => [], network: async () => undefined },
+      accounts: changed => {
+        const accounts = new Accounts({ dir, env, log() {}, changed });
+        vi.spyOn(accounts, "check").mockResolvedValue(undefined);
+        return accounts;
+      },
+    },
+  });
+  closeServer = h.close;
+  const remote = observed.mock.instances[0] as unknown as Remote;
+  notices.length = 0;
+  remote["s"].stage = "live";
+  remote["s"].phone = { name: "test", since: 1 };
+  remote["eyes"] = false;
+  remote["emit"]();
+  remote["receive"]({ t: "eyes", on: true });
+  remote["emit"]();
+  remote["receive"]({ t: "eyes", on: false });
+  expect(notices).toEqual([false, true, false].map(capture => ({ stage: "live", idle: false, capture })));
+  h.alone();
+  expect(notices.at(-1)).toEqual({ stage: "off", idle: false, capture: false });
+  notices.length = 0;
+  h.back();
+  expect(notices).toEqual([{ stage: "off", idle: false, capture: false }]);
+  await h.shell({ t: "permission-focus" });
+  expect(focus).toHaveBeenCalledTimes(1);
+  expect(ask).not.toHaveBeenCalled();
 });

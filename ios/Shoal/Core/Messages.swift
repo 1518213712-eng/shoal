@@ -72,7 +72,7 @@ enum PhoneMsg {
     case look(display: String?, quality: Quality?)
     /** 这块屏幕现在要多细的画面。电脑报了 crisp 才能发，画面不断。 */
     case fit(px: Int?, quality: Quality)
-    case answer(id: String, ok: Bool, picks: [String]?)
+    case answer(id: String, ok: Bool, picks: [String]?, keep: String? = nil)
     case eyes(Bool)
     case watch(String?)
     case ping(Int)
@@ -103,9 +103,10 @@ enum PhoneMsg {
             var m: JSON = ["t": "fit", "quality": quality.rawValue]
             if let px { m["px"] = px }
             return m
-        case let .answer(id, ok, picks):
+        case let .answer(id, ok, picks, keep):
             var m: JSON = ["t": "answer", "id": id, "ok": ok]
             if let picks { m["picks"] = picks }
+            if let keep { m["keep"] = keep }
             return m
         case let .eyes(on): return ["t":"eyes","on":on]
         case let .watch(talk): return ["t": "watch", "talk": talk ?? NSNull()]
@@ -136,14 +137,22 @@ struct Ask: Codable, Equatable, Identifiable {
     var multi: Bool?
     struct Sender: Codable, Equatable { let name, face: String }
     var face: String?, by: Sender?, task: String?
-    var heading: String? { task ?? project }
+    var area: String?, notice: String?
+    var busy: Bool?
+    // 标记变化要刷新界面，但不重排卡片。
+    func sameContent(as other: Self) -> Bool {
+        var copy = self
+        copy.busy = other.busy
+        return copy == other
+    }
+    var heading: String? { area ?? task ?? project }
     var sender: String? { task == nil ? nil : by?.name }
 
     // Swift 字符串相等会把不同的 Unicode 编码视为相同，审批须核对原文。
     static func == (a: Self, b: Self) -> Bool {
-        let left = [a.id, a.who, a.title, a.detail, a.talk, a.project, a.why, a.face, a.by?.name, a.by?.face, a.task]
-        let right = [b.id, b.who, b.title, b.detail, b.talk, b.project, b.why, b.face, b.by?.name, b.by?.face, b.task]
-        guard left.map(bytes) == right.map(bytes), a.desktopOnly == b.desktopOnly,
+        let left = [a.id, a.who, a.title, a.detail, a.talk, a.project, a.why, a.face, a.by?.name, a.by?.face, a.task, a.area, a.notice]
+        let right = [b.id, b.who, b.title, b.detail, b.talk, b.project, b.why, b.face, b.by?.name, b.by?.face, b.task, b.area, b.notice]
+        guard a.busy == b.busy, left.map(bytes) == right.map(bytes), a.desktopOnly == b.desktopOnly,
               a.question == b.question, a.multi == b.multi, a.options?.count == b.options?.count else { return false }
         return zip(a.options ?? [], b.options ?? []).allSatisfy {
             bytes($0.title) == bytes($1.title) && bytes($0.why) == bytes($1.why) && $0.best == $1.best

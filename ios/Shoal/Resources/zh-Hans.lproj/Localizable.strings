@@ -136,12 +136,10 @@
 "keys.once" = "用一次";
 "keys.locked" = "锁定";
 "keys.field" = "打到电脑上";
-"ask.tag" = "等你点头";
+"ask.tag" = "等你确认";
 "ask.choiceTag" = "等你选";
 "ask.allow" = "允许一次";
 "ask.deny" = "拒绝";
-"ask.review" = "先看完整内容";
-"ask.readOn" = "继续往下看";
 "ask.fold" = "收起";
 "ask.more" = "详情";
 "ask.onMac" = "去电脑上确认";
@@ -155,7 +153,7 @@
 "ask.long" = "内容太长，手机上放不全。在电脑上看完再决定。";
 "ask.question" = "这个问题要在电脑上回答，点电脑画面里的输入框就能写。";
 "ask.gone" = "这一条电脑上已经处理了";
-"ask.peek" = "{n} 条等你点头";
+"ask.peek" = "{n} 条等你确认";
 "ask.position" = "第 {n} 条";
 "ask.selected" = "已选";
 "progress.title" = "进度";

@@ -5,6 +5,9 @@ import type { DeskCalls } from "./desk";
 import type { TrayLocal, TrayRow } from "./tray";
 import type { Trail } from "./trail";
 export * from "../shared/contract";
+declare module "../shared/contract" {
+  interface Project { diskProblem?: string }
+}
 
 export type Ask = Core.Ask & { /** 合并询问仍用 job 指向第一件，兼容旧界面。 */ jobs?: string[]; batch?: "failure" | "quota" };
 
@@ -59,7 +62,7 @@ export interface QuotaWait { until?: number; retry?: number; source?: string }
 export type Talk = Selection<Omit<Core.Talk, "leads" | "ses" | "jobs">> & { leads?: Lead[]; ses: Ses[]; jobs: Job[]; quotaWait?: QuotaWait; pause?: import("./pause").Pause };
 export type Note = Exclude<Core.Note, { k: "lead" }> | Selection<Extract<Core.Note, { k: "lead" }>>;
 /** 我说的那句带着发送编号：手机凭它认哪一句已经送到，不比文字。旧记录没有。 */
-type Mine = Extract<Core.Item, { t: "me" }> & { sid?: string };
+type Mine = Extract<Core.Item, { t: "me" }> & { sid?: string; /** 能插进这一轮，但带着的新模型、强度要到下一轮才用上。 */ later?: true };
 export type Item = Exclude<Core.Item, { t: "note" | "me" }> | Mine | (Omit<Extract<Core.Item, { t: "note" }>, "note"> & { note: Note });
 export type ItemOf<T extends Item["t"]> = Extract<Item, { t: T }>;
 /** Codex 子任务失败后保持在原成员上的信息。它会随任务记录保存，避免恢复时猜测成员或重建成候补。 */

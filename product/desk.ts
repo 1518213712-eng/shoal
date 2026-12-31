@@ -59,11 +59,18 @@ export interface DeskTalk {
   /** 总控自己的上下文用了多少、一共多少，输入框里那个用量圈。还不知道总量就都不带。 */ used?: number; cap?: number;
 }
 export interface DeskMember {
+  kind?: "sub" | "api"; plan?: string; spent?: number;
+  money?: { left?: number; unit?: string; at?: number; note?: string };
+  quota?: { at?: number; need?: boolean; none?: boolean };
+  refreshing?: boolean; refreshError?: { at?: number; why?: string };
+  /** 电脑当地最近七天，含今天，从旧到新。 */
+  days?: number[];
   id: string; name: string; face: string; ready: boolean; /** ready 为假时是哪一种：没登录、没装、正在检查、用不了。 */ state?: Member["state"]; /** 能当总控。 */ lead?: true;
   wins?: Win[]; /** 头一个是没写模型时用的。自建成员只有自己那个。 */ models: { id: string; name: string; efforts?: Effort[] }[];
 }
 export interface Desk {
   sendId?: boolean;
+  quota?: boolean;
   mac: { name: string; os: string; app: string };
   /** 电脑上选的语言、水色、明暗。客户端没自己改过就跟着用。 */
   lang: Lang; water?: Water; night: boolean; /** 回复正文用哪套字体，没带当 serif，和桌面设置里那一项一样。 */ font?: "serif" | "sans" | "system";
@@ -108,6 +115,7 @@ export interface PowerState {
 
 /** 只给远程用的。 */
 export interface DeskCalls {
+  "member.check": [{ id: string }, object];
   /** 回一份左边栏要的全部，之后有变化就推。lang 是客户端自己选的语言：之后给它的状态、报错、待确认都用它说，换了语言再叫一次。 */
   "desk.open": [{ lang?: Lang }, Desk];
   "desk.close": [object, object];

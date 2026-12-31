@@ -24,7 +24,8 @@ export interface ClientLike {
   fit(w: number, h: number): void;
   /** 实际收到的画面多大。只有演示自己报，真连着的看视频和图。 */
   size?(): [number, number];
-  answerAsk(id: string, ok: boolean, picks?: string[]): void;
+  answerAsk:RemoteClient["answerAsk"];
+  answerState:RemoteClient["answerState"];
   watchTalk(talkId: string | null): void;
   reconnectNow(): void;
   restart(): void;
@@ -192,7 +193,7 @@ export class DemoClient implements ClientLike {
     const list = weather(lang).filter(t => t.message).map(x => ({ ...x, state: x.state === "hold" ? "cut" as const : x.state }));
     const asks: MobileReview[] = [];
     if (this.pending && mode !== "0" && this.answered === undefined) {
-      const ask: MobileReview = { id: "demo-ask-1", talk: "week", who: "Codex", face: "openai", by: { name: "Claude", face: "claude" }, task: list[0].jobs[0].title, project: list[0].project, title: t("请求运行此命令"), why: t("计算星期几要用，项目里还没有日期库"), detail: "npm install date-fns --save" };
+      const ask: MobileReview = { id: "demo-ask-1", talk: "week", area:t("天气小站"), who: "Codex", face: "openai", by: { name: "Claude", face: "claude" }, task: list[0].jobs[0].title, project: list[0].project, title: t("请求运行此命令"), why: t("计算星期几要用，项目里还没有日期库"), detail: "npm install date-fns --save" };
       if (mode === "long")
         ask.detail = "npm run preview -- --out dist/preview && " + Array.from({ length: 10 }, (_, i) => "npm test -- --city=" + i + " --offline --timezone=auto").join(" && ");
       if (mode === "desktop")
@@ -249,12 +250,19 @@ export class DemoClient implements ClientLike {
     const scale = Math.min(2, (quality === "sharp" ? 2 * long : quality === "smooth" ? 1280 : this.px || long) / long);
     return [Math.round(w * scale), Math.round(h * scale)];
   }
+  private dropped = new Map<string,{ok:boolean;until:number}>();
+  answerState(id:string){ return this.dropped.get(id); }
   answerAsk(id: string, ok: boolean) {
+    if(this.query.has("dropAnswer")){
+      this.dropped.set(id,{ok,until:Date.now()+3000});
+      return true;
+    }
     this.decisions.add(id);
     const asks = this.snap.asks.filter(a => a.id !== id);
     if (!asks.length)
       this.answered = ok;
     this.update({ asks });
+    return true;
   }
   watchTalk(id: string | null) {
     const talk = this.snap.talks.find(t => t.id === id);

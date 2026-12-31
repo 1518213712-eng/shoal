@@ -2,9 +2,9 @@
 // 安全上的要点：命令和参数要原样给人看。控制字符、Unicode 方向控制符必须先处理掉，
 // 不让「看起来是这条命令、实际是另一条」出现在批准卡上。
 import { stripVTControlCharacters } from "node:util";
-import fs from "node:fs";
+import { disks } from "../disk";
 import path from "node:path";
-import type { Verb, Why } from "../../../shared/contract";
+import type { Ask, Verb, Why } from "../../../shared/contract";
 import { t } from "../../../product/i18n";
 
 export const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -17,10 +17,6 @@ const CONTROLS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
 export const sanitize = (s: string) => s.replace(/\r\n?/g, "\n").replace(/[\u2028\u2029]/g, "\n").replace(CONTROLS, "").replace(BIDI, (c) => `⟦U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟧`);
 export const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max)}…` : s);
 export const firstLine = (s: string) => sanitize(s).split("\n").map((l) => l.trim()).find(Boolean) ?? "";
-/** 批准卡上正文的上限。放宽些：藏起来的字越少，批的才越是真正要执行的。 */
-const DETAIL = 16_000, EXTRA = 2000;
-const long = (s: string, max: number) => (s.length > max ? `${s.slice(0, max)}\n${t("……其余 {n} 字已省略", { n: s.length - max })}` : s);
-
 export function pretty(v: unknown): string {
   if (v === undefined || v === null) return "";
   if (typeof v === "string") return sanitize(v);
@@ -78,55 +74,118 @@ export function stepOf(tool: string, input: unknown, cwd: string): { verb: Verb;
   return { verb: "tool", what: clip(firstLine(tool), 80) };
 }
 
-export interface Card { kind: "run" | "edit" | "tool"; title: string; detail?: string; extra?: string; why?: string }
+/** 只认结构化字段。路径缺失或格式不对时不能退回工作目录授权。 */
+export function targetsOf(a: Record<string, unknown>, additional: string[] = []): string[] {
+  const paths = [...additional], dirs: string[] = [];
+  for (const [k,v] of Object.entries(a)) {
+    if (v == null) continue;
+    if (/^(cwd|workdir|working_?dir(?:ectory)?)$/i.test(k)) {
+      dirs.push(str(v) ?? "");
+    } else if (FILE_KEYS.includes(k) || /^(directory|directory_path|grantRoot|root|writable_?roots|write_?roots|(?:source|destination|move|old|new|from|to)_?path|from|to|destination|source|paths|files|file_?paths)$/i.test(k)) {
+      for (const item of Array.isArray(v) ? v : [v]) paths.push(str(item) ?? "");
+    }
+    if (k === "fileSystem" || k === "file_system") {
+      if (!isObj(v)) paths.push("");
+      else for (const [key,list] of Object.entries(v)) {
+        if (list == null) continue;
+        if (!["read","write"].includes(key) || !Array.isArray(list)) paths.push("");
+        else paths.push(...list.map(x=>str(x) ?? ""));
+      }
+    }
+    if (["permissions","additionalPermissions","edits","changes","locations","commandActions"].includes(k))
+      for (const item of Array.isArray(v) ? v : [v]) if (isObj(item)) paths.push(...targetsOf(item));
+  }
+  if (!dirs.length) return paths;
+  // 相对路径按请求声明的目录解释。保留 ..，交给范围核对拒绝有歧义的路径。
+  return [...dirs, ...paths.map(file => {
+    if (!file || path.isAbsolute(file)) return file;
+    if (dirs.length !== 1 || file.startsWith("~")) return "";
+    return dirs[0] + path.sep + file;
+  })];
+}
+
+export interface Card { targets?: string[]; rawBytes?: number; cut?: number; kind: "run" | "edit" | "tool"; title: string; detail?: string; extra?: string; why?: string }
 /** 没单独展示的参数附在后面：批准卡上不能有看不到的东西。 */
 function rest(a: Record<string, unknown>, shown: string[]): string | undefined {
   const left = Object.fromEntries(Object.entries(a).filter(([k, v]) => !shown.includes(k) && v !== undefined && v !== null && v !== false && v !== ""));
-  return Object.keys(left).length ? long(pretty(left), EXTRA) : undefined;
+  return Object.keys(left).length ? pretty(left) : undefined;
 }
 export function cardOf(tool: string, input: unknown, cwd: string): Card {
+  const a = isObj(input) ? input : {};
+  const c = render(tool, a, cwd), targets = targetsOf(a);
+  if (c.kind === "edit" && !fileOf(a)) targets.push("");
+  return card({ ...c, targets, rawBytes: Buffer.byteLength(JSON.stringify(a)) });
+}
+
+function render(tool: string, input: unknown, cwd: string): Card {
   const a = isObj(input) ? input : {}, kind = kindOf(tool);
   if (kind === "run") {
     const command = commandOf(a), here = ["cwd", "workdir", "Cwd"].filter((k) => a[k] === cwd);
     const extra = rest(a, ["command", "cmd", "CommandLine", "commandLine", "description", "timeout", ...here]);
-    return { kind: "run", title: long(sanitize(command), DETAIL) || t("（命令内容不可见）"), ...(extra ? { extra } : {}), ...(str(a.description) ? { why: clip(firstLine(str(a.description)!), 200) } : {}) };
+    return { kind: "run", title: sanitize(command) || t("（命令内容不可见）"), ...(extra ? { extra } : {}), ...(str(a.description) ? { why: sanitize(str(a.description)!) } : {}) };
   }
   if (kind === "edit") {
     const file = fileOf(a), was = str(a.old_string) ?? str(a.oldText), to = str(a.new_string) ?? str(a.newText) ?? str(a.content) ?? str(a.new_source);
     const detail = was !== undefined ? `${minus(was)}\n${plus(to ?? "")}` : to !== undefined ? plus(to) : pretty(a.edits ?? a.changes ?? a);
     const extra = rest(a, ["file_path", "filePath", "path", "file", "old_string", "oldText", "new_string", "newText", "content", "new_source", "edits", "changes"]);
-    return { kind: "edit", title: file ? showPath(file, cwd) : t("（未指定文件）"), ...(detail ? { detail: long(detail, DETAIL) } : {}), ...(extra ? { extra } : {}) };
+    return { kind: "edit", title: file ? showPath(file, cwd) : t("（未指定文件）"), ...(detail ? { detail } : {}), ...(extra ? { extra } : {}) };
   }
   if (tool === FLOW) {
     // 脚本单独摊开给人看：塞在 JSON 里换行全成了 \n，没法读
     const script = str(a.script), extra = rest(a, ["script"]);
-    return { kind: "tool", ...flowOf(a), ...(script ? { detail: long(sanitize(script), DETAIL) } : {}), ...(extra ? { extra } : {}) };
+    return { kind: "tool", ...flowOf(a), ...(script ? { detail: sanitize(script) } : {}), ...(extra ? { extra } : {}) };
   }
-  const detail = Object.keys(a).length ? long(pretty(a), DETAIL) : undefined;
+  const detail = Object.keys(a).length ? pretty(a) : undefined;
   return { kind: "tool", title: clip(firstLine(tool) || t("工具"), 120), ...(detail ? { detail } : {}) };
 }
 const lines = (s: string, m: string) => sanitize(s).split("\n").map((l) => `${m} ${l}`).join("\n");
 /** 改动一律写成加减号开头的行，界面按这个上色。 */
 export const minus = (s: string) => lines(s, "-");
 export const plus = (s: string) => lines(s, "+");
-export const card = (c: Card): Card => ({ ...c, ...(c.detail ? { detail: long(c.detail, DETAIL) } : {}), ...(c.extra ? { extra: long(c.extra, EXTRA) } : {}) });
+/** 选项原文就是回复值。放不下就整项省去，避免回答被截短的选项。 */
+export function question(title: string, options: NonNullable<Ask["options"]>) {
+  const body = card({kind:"tool",title});
+  let left = 256 * 1024 - Buffer.byteLength(body.title), cut = body.cut ?? 0;
+  const shown = options.filter(o => {
+    const text = o.title + (o.why ?? "");
+    left -= Buffer.byteLength(text);
+    if (left >= 0) return true;
+    cut += Array.from(text).length;
+    return false;
+  });
+  return { title:body.title, ...(shown.length ? {options:shown} : {}), ...(cut ? {cut} : {}) };
+}
+
+/** 按 UTF-8 总字节数分配空间，避免切开一个字符。 */
+export function card(c: Card): Card {
+  const out = { ...c };
+  let left = 256 * 1024;
+  for (const key of ["title","detail","extra","why"] as const) {
+    const value = c[key];
+    if (!value) continue;
+    const size = Buffer.byteLength(value);
+    if (size <= left) { left -= size; continue; }
+    let end = 0;
+    for (const ch of value) {
+      left -= Buffer.byteLength(ch);
+      if (left < 0) break;
+      end += ch.length;
+    }
+    out[key] = value.slice(0,end);
+    out.cut = (out.cut ?? 0) + Array.from(value.slice(end)).length;
+    left = 0;
+  }
+  return out;
+}
 
 /** 软链指到哪儿就算哪儿；文件还没有的，看它在哪个已有的目录里。 */
-function real(file: string): string {
-  for (let at = file, tail = ""; ; ) {
-    try { return path.join(fs.realpathSync(at), tail); } catch {
-      const up = path.dirname(at);
-      // 断了的软链：不知道会写到哪儿
-      if (up === at || fs.lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink()) return "";
-      tail = path.join(path.basename(at), tail);
-      at = up;
-    }
-  }
-}
 /** 是不是「改项目里的文件」。.git、.claude 这些改了会影响工具自己的行为，不算。 */
-export function inside(file: unknown, cwd: string): boolean {
+export async function inside(file: unknown, cwd: string) {
   if (typeof file !== "string" || !file) return false;
-  const root = real(cwd), abs = path.resolve(cwd, file), to = real(abs);
+  const abs = path.resolve(cwd, file);
+  if (!abs.startsWith(cwd + path.sep)) return false;
+  const [root, to] = await Promise.all([disks.resolve(cwd), disks.resolve(abs)]).catch(() => ["", ""]);
+  if (!root || !to) return false;
   if (!abs.startsWith(cwd + path.sep) || !to.startsWith(root + path.sep)) return false;
   return ![path.relative(cwd, abs), path.relative(root, to)].some((p) => p.split(path.sep).some((s) => s.startsWith(".")));
 }
@@ -138,11 +197,19 @@ const QUOTA = /usage limit|rate limit|rate_limit|\b429\b|limit reached|hit your 
 const NET = /enotfound|econnrefused|econnreset|etimedout|epipe|network|fetch failed|stream disconnected|socket hang up|connection (error|closed|reset)|dns|offline/i;
 /** 有的命令行额度没了照样报正常结束，只在最后留一句「⚠ …balance is too low」（Antigravity，2026-12-19 撞到的）。只认单独一句带警示号的，正文里谈到额度的不算。 */
 export const broke = (last: string) => { const s = last.trim(); return /^⚠/.test(s) && s.length < 300 && !s.includes("\n") && QUOTA.test(s) ? s : undefined; };
+// 起不了新进程。后一种是主程序起来了，接批准的小进程没起来。
+const CROWDED = /\b(?:spawn|fork)\b[^\n]*(?:\bE(?:AGAIN|MFILE|NFILE)\b|temporarily unavailable)|fork failed|MCP tool mcp__pool_\w+__approve\b[^\n]*not found/i;
+// 「failed to record rollout items: thread … not found」是 Codex 平时就有的日志，不算
+const GONE = /\bno (?:conversation|session|rollout|thread)\b|\b(?:conversation|session|rollout|thread)\b[^\n]{0,80}(?:not found|does(?: not|n['’]t) exist|no longer exists)|\b(?:unknown|invalid) (?:conversation|session|thread)\b/i;
+/** 那一家明确说这段会话没了。别的错都可能只是一时的，不能因此丢掉整段会话。 */
+export const sessionGone = (e: { error?: string; detail?: string }) =>
+  `${e.error ?? ""}\n${e.detail ?? ""}`.split("\n").some((l) => GONE.test(l) && !/failed to record rollout items/i.test(l));
 /** 各家的报错 → 为什么断的，和一句给人看的话。 */
-export function reason(name: string, raw: string, code: number | null = 1, diagnostic = false): { why: Why; text: string } {
+export function reason(name: string, raw: string, code: number | null = 1, diagnostic = false): { why: Why; text: string; crowded?: true } {
   const s = sanitize(stripVTControlCharacters(raw)).split("\n").filter(line =>
     !/^\s*\[?\d{4}-\d\d-\d\d[T ].*\b(?:TRACE|DEBUG|INFO|WARN|ERROR)\b|^\s*ERROR\s+[\w-]+::/i.test(line)
   ).join("\n");
+  if (CROWDED.test(s)) return { why: "net", crowded: true, text: t("这台电脑的进程名额用完了，{name} 启动不了，请关掉一些程序后再继续", { name }) };
   if (PLAN.test(s)) return { why: "plan", text: t("{name} 当前套餐不支持此项，请前往服务商处续费或升级", { name }) };
   if (AUTH.test(s)) return { why: "login", text: t("{name} 登录已过期，请重新登录后继续", { name }) };
   if (QUOTA.test(s)) return { why: "quota", text: t("{name} 额度已用尽", { name }) };

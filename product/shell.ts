@@ -1,5 +1,10 @@
 // 外壳（Electron 主进程）和后台之间后加的几句。老的那些（settings、remote、work、key、ready、bye……）照旧，见两边代码。
 
+import type { RemoteStage } from "../shared/remote";
+
+export type RemoteNotice = { stage: RemoteStage; idle: boolean; capture: boolean };
+export type PermissionFocus = { t: "permission-focus" };
+
 /** 外壳 → 后台。 */
 export type FromShell =
   /** 启动时报一次，之后变了就报。拿不到的不带，后台当作不知道。 */
@@ -10,3 +15,8 @@ export type FromShell =
   | { t: "wake"; n: number; macs: string[] };
 /** 后台 → 外壳。 */
 export type ToShell = { t: "woke"; n: number; sent: number };
+
+/** 小组件只走本机进程间消息。每次切换开关换序号，主题变化沿用当前序号。 */
+export type GlanceAction = "open" | "pending" | "new";
+export type GlanceRequest = { t: "glance"; seq: number; enabled: boolean; lang: "zh" | "en"; dark: boolean };
+export type GlanceReply = { t: "glance"; seq: number; enabled: boolean; action?: GlanceAction | "remove" };

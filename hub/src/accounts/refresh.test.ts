@@ -121,8 +121,8 @@ test("随机交错 500 步后所有位置空闲，手动重查每家都发出请
   await Promise.all(jobs);
   const idle = () => {
     expect(a["running"].size + a["webJobs"].size + a["webReply"].size).toBe(0);
-    expect(a["slots"]["free"]).toBe(3);
-    expect(a["webSlots"]["free"]).toBe(2);
+    expect(a["slots"]["active"]).toBe(0);
+    expect(a["webSlots"]["free"]).toBe(1);
     expect(a["slots"]["waiting"].length + a["webSlots"]["waiting"].length).toBe(0);
   };
   idle();

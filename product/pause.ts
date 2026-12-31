@@ -10,7 +10,7 @@ export interface Waiting {
   /** 厂商正在自行重试，仍由原进程负责。 */
   api?: { max: number };
   source?: string;
-  why: "login" | "net" | "busy" | "silent" | "checking";
+  why: "login" | "net" | "busy" | "silent" | "checking" | /** 这台电脑起不了新进程 */ "crowded";
   who: string;
   since: number;
   /** 下一次自己试的时间。没有就是不再自己试，等人。 */

@@ -199,6 +199,7 @@ export function pocket(client: ClientLike, settings: () => void, change: (page: 
     if (p.t === "desk") {
       const { t: _, ...delta } = p;
       Object.assign(desk, delta);
+      if (p.members || "quota" in p) by("pocket-layer").querySelector(".quota-page")?.dispatchEvent(new Event("quota-change"));
       // 新对话开着的时候项目建好了、AI 装好了，马上就能发
       if (active && !selected && draft && (!draft.who || !draft.project || !desk.projects.some(p => p.id === draft!.project)) && desk.projects.length && desk.members.some(m => m.ready)) show("", undefined, undefined, home);
       else { list(); active?.refresh(); }
@@ -261,6 +262,7 @@ export function pocket(client: ClientLike, settings: () => void, change: (page: 
         if (desk && !sameMac(desk, data)) changeMac(data);
         const same = active && !waiting && !waitingThread ? data.talks.find(s => s.id === selected && !s.gone) : undefined;
         replace(data);
+        by("pocket-layer").querySelector(".quota-page")?.dispatchEvent(new Event("quota-change"));
         reconnectJobs(data.talks);
         document.dispatchEvent(new Event("desk-loaded"));
         const id = waiting || selected;

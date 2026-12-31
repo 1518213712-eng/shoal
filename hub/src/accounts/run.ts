@@ -1,9 +1,13 @@
+import os from "node:os";
+import { access, constants } from "node:fs/promises";
 import { hire, killTree } from "../own";
 import type { Harness } from "../../../shared/contract";
 import { t } from "../../../shared/i18n";
 
 export interface Command {
+  system?: boolean;
   slots?: ProbeSlots;
+  priority?: () => boolean;
   output?(s: string): void;
   bin: string;
   env: NodeJS.ProcessEnv;
@@ -13,31 +17,43 @@ export interface Command {
 
 // 一条命令占一个位置。排队不计时，收到 close 才让下一条启动。
 export class ProbeSlots {
-  constructor(private free = 3) {}
-  private waiting: (() => void)[] = [];
+  private active = 0;
+  private waiting: { take(): void; priority(): boolean }[] = [];
+  constructor(private limit: number | (() => number) = () =>
+    os.loadavg()[0] > os.availableParallelism() || os.freemem() < 512 * 1024 ** 2 ? 1 : 2) {}
 
-  async use<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+  get free() {
+    return Math.max(0, (typeof this.limit === "number" ? this.limit : this.limit()) - this.active);
+  }
+  private pump() {
+    while (this.waiting.length && this.free) {
+      const i = this.waiting.findIndex(w => w.priority());
+      this.waiting.splice(Math.max(0, i), 1)[0].take();
+    }
+  }
+  async use<T>(signal: AbortSignal, work: () => Promise<T>, priority = () => false): Promise<T> {
     signal.throwIfAborted();
-    if (this.free) this.free--;
+    if (!this.waiting.length && this.free) this.active++;
     else await new Promise<void>((resolve, reject) => {
-      const take = () => {
+      const entry = { priority, take: () => {
         signal.removeEventListener("abort", cancel);
+        this.active++;
         resolve();
-      };
+      } };
       const cancel = () => {
-        this.waiting.splice(this.waiting.indexOf(take), 1);
+        this.waiting.splice(this.waiting.indexOf(entry), 1);
         reject(signal.reason);
       };
-      this.waiting.push(take);
+      this.waiting.push(entry);
       signal.addEventListener("abort", cancel, { once: true });
+      this.pump();
     });
     try {
       signal.throwIfAborted();
       return await work();
     } finally {
-      const next = this.waiting.shift();
-      if (next) next();
-      else this.free++;
+      this.active--;
+      this.pump();
     }
   }
 }
@@ -61,13 +77,18 @@ export function run(c: Command, args: string[], onLine?: (line: string | null, s
       if (timer.signal.aborted) throw new ProbeError("timeout");
       throw e instanceof ProbeError ? e : new ProbeError("start");
     } finally { clearTimeout(alarm); }
-  });
+  }, c.priority);
 }
 
-function execute(c: Command, args: string[], onLine?: (line: string | null, send: Send, done: () => void) => void) {
+async function execute(c: Command, args: string[], onLine?: (line: string | null, send: Send, done: () => void) => void) {
+  // nice 能启动不代表模型命令能启动。保留“找不到命令”和“命令运行失败”的区别。
+  if (!c.system && process.platform === "darwin" && c.bin.startsWith("/")) {
+    try { await access(c.bin, constants.X_OK); }
+    catch { throw new ProbeError("start"); }
+  }
   return new Promise<{ out: string; err: string; ok: boolean }>((resolve, reject) => {
     c.signal.throwIfAborted();
-    const child = hire(c.bin, args, { cwd: c.cwd, env: c.env, stdio: "pipe" });
+    const child = hire(c.bin, args, { cwd: c.cwd, env: c.env, stdio: "pipe" }, c.system ? undefined : "ai");
     let out = "",
       err = "",
       start = 0,

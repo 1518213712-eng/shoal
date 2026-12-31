@@ -778,3 +778,28 @@
   justify-content: space-between;
   gap: 8px 16px;
 }
+
+#quota .q-account { border-bottom:1px solid var(--line); border-radius:10px; overflow:hidden }
+#quota .q-account:has(.q-sub-row.on) { background:var(--on); --faint:var(--soft) }
+#quota .q-account .q-sub-row.on { background:none }
+#quota .q-account .q-sub-row:focus-visible { outline-offset:-2px }
+#quota .q-account .q-refresh { padding:0 8px 4px 40px; gap:4px 12px; border:0; align-items:center; font-size:12px }
+#quota .q-account .q-refresh .lk { min-height:28px; color:var(--w-accent) }
+#quota .pg-head { column-gap:20px }
+#quota .q-total { margin-right:8px }
+#quota .q-meter { position:relative }
+#quota .q-account:has([aria-busy=true]) .q-meter::after {
+  content:""; position:absolute; inset:0; background:linear-gradient(90deg,transparent 30%,var(--ink),transparent 70%) 120% 0/240% 100%;
+  animation:quota-check .28s steps(16) backwards;
+}
+@keyframes quota-check { to { background-position:-20% 0 } }
+@media(prefers-reduced-motion:reduce){ #quota .q-account:has([aria-busy=true]) .q-meter::after { animation:none } }
+
+#quota .pg-x { gap:16px }
+#quota .q-win { grid-template-columns:52px minmax(0,1fr) 44px max(132px, 10em) }
+#quota .q-win-reset { font-size:12px }
+#quota .q-account:has(.q-sub-row.on) .q-sub-row:hover { background:var(--hover) }
+@media (max-width:1000px) {
+  #quota .q-win { grid-template-columns:44px minmax(0,1fr) 40px 124px; gap:8px }
+  #quota .pg-x { gap:8px }
+}

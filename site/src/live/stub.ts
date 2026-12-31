@@ -63,3 +63,9 @@ export default path;
 
 // 看板只用它判断对话有没有变化，演示数据量小，直接比较整段就不用带上磁盘存储。
 export const pulse = (talk: Talk) => JSON.stringify(talk);
+
+// 手机额度看板按 Mac 的本地日期分组，和 hub/src/pool/store.ts 一致。
+export const dayOf = (at = Date.now()) => {
+  const d = new Date(at);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};

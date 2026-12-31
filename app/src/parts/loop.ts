@@ -163,7 +163,8 @@ export function loop(t: number) {
     S.motion ||
     queue().length > 0 ||
     (S.page === "pair" && A.remote.stage !== "off" && A.remote.stage !== "standby");
-  if (due(t, busy || beating(), !!ui.dirty || S.motion))
+  // 逐字输出按有活时的帧率合并，不能让失焦窗口也一直按交互帧率画水面。
+  if (due(t, busy || beating(), ui.dirty === "all" || S.motion))
     try {
       beat();
       frame(t);

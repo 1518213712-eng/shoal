@@ -125,10 +125,11 @@ export function play(at: At, first: Look, tapes: Record<"zh" | "en", () => Promi
       await new Promise<void>(f => void back.timeout(f, 12));
       if (!r.ok) throw Error(r.error); return copy(r.data);
     },
-    answer(id, ok, picks) {
-      const ask = world.book.app.asks.find(a => a.id === id); if (!ask) return;
-      const from = origin(ask, world.book.app.members, world.talk(ask.talk)); if (!accepts(mobileReview(ask, from.who, undefined, from), ok, picks)) return;
-      back.timeout(() => void world.call("answer", picks ? { id, do: "choose", picks } : { id, do: ok ? "yes" : "no" }), 30);
+    answer(id, ok, picks, keep) {
+      const ask = world.book.app.asks.find(a => a.id === id); if (!ask) return false;
+      const from = origin(ask, world.book.app.members, world.talk(ask.talk)); if (!accepts(mobileReview(ask, from.who, undefined, from), ok, picks, keep)) return false;
+      back.timeout(() => void world.call("answer", picks ? { id, do: "choose", picks } : { id, do: ok ? (keep ?? "yes") : "no" }), 30);
+      return true;
     },
     input: e => input(e),
     eyes(v) { if (eyes === v) return; eyes = v; if (v) { openMini(); void frame(); } },
@@ -240,7 +241,7 @@ export function play(at: At, first: Look, tapes: Record<"zh" | "en", () => Promi
     paneDesk = new DeskSession({ state: quiet, calls: new Proxy({}, { get: (_, name) => (a: unknown) => quietHost.call(String(name), a) }) as typeof calls, subscribe: () => () => {}, thread: id => reel.base.threads[id] ?? [], cached: id => reel.base.threads[id], root: p => world.book.app.projects.find(x => x.id === p)?.path, home: "/Users/demo", mac: { name: "Mac Studio", os: "27.4", app: "1.0" }, now: () => clock.now, log() {}, push: m => panePort?.push(copy(m.p)), tray: { tray: tray.phone, from: () => IPHONE }, clip: tray.clip, power: control as never });
     const view = (): ReturnType<Port["snap"]> => { const b = quiet(); return { lang: look.lang, water: settings.water, mac: "Mac Studio", home: true, ...(link === "live" ? { phase: "live", away: undefined, can: ["desk", "files", "point", "power", "unlock", "tray"] as never, displays: [{ id: "1", name: word("内建显示器", "Built-in Display"), w: WIN.w, h: WIN.h }] as never, display: "1", link: "direct", rttMs: 14, perms: { screen: true, input: true }, asks: [], talks: copy(phoneBoard({ talks: b.talks, projects: b.projects, asks: [], thread: (id: string) => reel.base.threads[id], member: (id: string) => b.members.find(m => m.id === id), now: clock.date() })), detail: null } : { phase: "pair", pair: { code: CODE, ...(link === "matched" ? { matched: true as const } : {}) }, talks: [], asks: [] }) }; };
     const port: Port = {
-      snap: view, answer() {}, input() {}, eyes() {}, join(to) { panePort = to; to.change(); },
+      snap: view, answer() { return false; }, input() {}, eyes() {}, join(to) { panePort = to; to.change(); },
       async call(op, arg) { if (link !== "live") throw Error(word("电脑没有连上", "The computer is not connected")); const r = await paneDesk!.call({ t: "call", n: ++paneAt, do: op, arg: copy(arg) }); await new Promise<void>(f => void back.timeout(f, 12)); if (!r.ok) throw Error(r.error); return copy(r.data); },
     };
     pane = new Screen(paneBox.lastElementChild as HTMLElement, "phone", base, word("连着那台 Mac 的窗口", "The window onto the other Mac"), 31, { ...shared, far: undefined, win: true, port, phone: p => { paneSide = p; } }, manual ? 1 : 4);
@@ -331,7 +332,7 @@ export function play(at: At, first: Look, tapes: Record<"zh" | "en", () => Promi
   function show(s: Scene) {
     lively();
     // 先收掉来访者打开的弹层，再翻到这一场该在的那一页
-    const esc = (x?: Screen) => x?.frame.contentDocument?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); if (manual || touched) esc(mac);
+    const esc = (x?: Screen) => x?.frame.contentDocument?.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); if (manual || touched) esc(mac);
     // 已经在那一页就不动；来访者动过的才从头摆一遍。每一步都要整页排版，各占一帧
     const fresh = manual || touched || !ready, want = s === "transfer" || s === "copy" ? "tray" : s === "other" ? "pair" : "", clear = () => { if (fresh || (mac?.find("#text") as HTMLTextAreaElement | null)?.value) macSide?.type(""); }; touched = false;
     soon(() => { if (fresh || (macSide?.at().page && macSide.at().page !== want)) macSide?.page(""); clear(); });

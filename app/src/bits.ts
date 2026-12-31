@@ -60,15 +60,63 @@ function parsePiece(html: string) {
 }
 const had = new WeakMap<Element, string>();
 /** 正往外写的回复只换变了的段落：前面几段里选着的字不会每来一个字就丢一次。 */
+// Range 高亮不拆开正在选择的文字，也不会在复制代码时带上光标。
+let pauseTimer = 0, tint = 0;
+function shine(el: HTMLElement, before: string) {
+  el.classList.remove("paused");
+  clearTimeout(pauseTimer);
+  pauseTimer = window.setTimeout(()=>{ if(el.isConnected) el.classList.add("paused"); },600);
+  if (matchMedia("(prefers-reduced-motion:reduce)").matches) return;
+  const text = el.textContent ?? "";
+  if (!text.startsWith(before) || before.length === text.length) return;
+  const tree = document.createTreeWalker(el,NodeFilter.SHOW_TEXT);
+  let n:Node|null, skip=before.length;
+  while ((n=tree.nextNode())) {
+    const size=n.textContent!.length;
+    if (skip>=size) { skip-=size; continue; }
+    const range=document.createRange();
+    range.setStart(n,skip);
+    range.setEnd(el,el.childNodes.length);
+    CSS.highlights.set("just-in",new Highlight(range));
+    clearTimeout(tint);
+    tint=window.setTimeout(()=>CSS.highlights.delete("just-in"),176);
+    break;
+  }
+}
 function grown(e: HTMLElement, next: HTMLElement) {
+  const before = e.textContent ?? "";
   const now = [...e.childNodes], want = [...next.childNodes];
-  want.forEach((x, i) => { const old = now[i]; if (!old) e.append(x); else if (!old.isEqualNode(x)) old.replaceWith(x); });
+  want.forEach((x, i) => { const old = now[i]; if (!old) e.append(x); else if (!old.isEqualNode(x)) {
+    const scroller = (node: Node) => node instanceof HTMLElement &&
+      (node.matches(".tbl") ? node : node.querySelector("pre"));
+    const previous = scroller(old), left = previous && previous.scrollLeft, top = previous && previous.scrollTop;
+    old.replaceWith(x);
+    if (left || top) {
+      const target = scroller(x);
+      if (target) { target.scrollLeft = left || 0; target.scrollTop = top || 0; }
+    }
+  } });
   for (const x of now.slice(want.length)) x.remove();
   e.classList.toggle("streaming", next.matches(".streaming"));
-  if (next.matches(".streaming")) e.style.setProperty("--phase", `-${performance.now() % 1000}ms`);
+  e.classList.toggle("lat", next.matches(".lat"));
+  if (!next.matches(".streaming")) e.classList.remove("paused");
+  if (next.matches(".streaming")) shine(e,before);
 }
 export function patch(box: HTMLElement, list: Piece[], fresh: boolean) {
-  if (fresh) box.replaceChildren();
+  if (fresh) {
+    // 首次挂载没有可复用的节点，整页只写一次，仍按消息独立解析。
+    const rows = document.createDocumentFragment();
+    for (const { k, h } of list) {
+      const row = parsePiece(h);
+      if (!row) continue;
+      row.dataset.k = k;
+      row.classList.add("kept");
+      had.set(row, h);
+      rows.append(row);
+    }
+    box.replaceChildren(rows);
+    return;
+  }
   const old = new Map<string, HTMLElement>(); for (const e of [...box.children] as HTMLElement[]) e.dataset.k ? old.set(e.dataset.k, e) : e.remove();
   // 先移除退窗的行，否则 insertBefore 会把整段仍在原位的选区搬空。
   if (old.size) {
@@ -91,7 +139,7 @@ export function patch(box: HTMLElement, list: Piece[], fresh: boolean) {
         for (const li of next.querySelectorAll("li")) {
           if (!rows.has(li.dataset.step) && !li.nextElementSibling) li.classList.add("stepin");
         }
-        const button = e.querySelector("button"), toggle = next.querySelector("button");
+        const button = e.querySelector(":scope > button"), toggle = next.querySelector(":scope > button");
         if (button && toggle) {
           button.innerHTML = toggle.innerHTML; button.setAttribute("aria-expanded", toggle.getAttribute("aria-expanded")!);
           e.querySelector("ol")!.replaceWith(next.querySelector("ol")!);
@@ -101,10 +149,20 @@ export function patch(box: HTMLElement, list: Piece[], fresh: boolean) {
     }
     if (!e || had.get(e) !== h) {
       const now = parsePiece(h); if (!now) { e?.remove(); if (e === at) at = box.firstElementChild; continue; }
-      if (now.matches(".streaming")) now.style.setProperty("--phase", `-${performance.now() % 1000}ms`);
-      if (!fresh && !e && now.matches(".stepflow")) now.querySelector("li:last-child")?.classList.add("stepin");
-      now.dataset.k = k; had.set(now, h); if (e || fresh) now.classList.add("kept");
-      if (e) { const held = e.contains(document.activeElement) ? document.activeElement!.id : ""; if (at === e) at = now; e.replaceWith(now); if (held) document.getElementById(held)?.focus({ preventScroll: true }); } else box.insertBefore(now, at);
+      if (now.matches(".streaming")) shine(now,"");
+      if (!e && now.matches(".stepflow")) now.querySelector("li:last-child")?.classList.add("stepin");
+      now.dataset.k = k; had.set(now, h); if (e) now.classList.add("kept");
+      if (e) {
+        const held = e.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
+        if (at === e) at = now;
+        e.replaceWith(now);
+        if (held) {
+          const { act, id } = held.dataset;
+          const replacement = held.id ? document.getElementById(held.id) :
+            act && id ? now.querySelector<HTMLElement>(`[data-act="${CSS.escape(act)}"][data-id="${CSS.escape(id)}"]`) : null;
+          replacement?.focus({preventScroll:true});
+        }
+      }
       e = now;
     }
     if (e === at) at = at.nextElementSibling; else box.insertBefore(e, at);

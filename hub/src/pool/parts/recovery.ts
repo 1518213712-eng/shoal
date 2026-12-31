@@ -1,5 +1,5 @@
 import { type Job } from "../../../../product/contract";
-import { MIN, type Plan, isDone, lively, PoolState } from "./state";
+import { MIN, WINDOW, type Plan, isDone, lively, PoolState } from "./state";
 import { restoreLanes } from "./lanes";
 import { modelCap } from "./models";
 import { subscription } from "./sync";
@@ -29,7 +29,7 @@ export function recover(ctx: PoolState) {
   restoreLanes(ctx, members);
   for (const s of ctx.store.talks.values()) {
     const k = s.talk,
-      asked = s.back.open && s.back.asked?.id === s.back.open ? s.back.asked : undefined;
+      asked = k.gone !== "deleted" && s.back.asked?.kind === "choice" && s.back.open && s.back.asked?.id === s.back.open ? s.back.asked : undefined;
     for (const j of k.jobs) if (!j.ext && !isDone(j) && (j.cut === "you" || j.cut === "lead")) {
       j.state = "done";
       j.to = k.touched;
@@ -68,7 +68,20 @@ export function recover(ctx: PoolState) {
         ctx.asks.push(asked);
       }
     };
-    k.cap = modelCap(members.get(k.boss), k.model);
+    // 手动换模型会先改 k.model。复用会话时 boss.model 可能仍是开头的模型，优先看最后一轮。
+    const lead = k.leads?.at(-1);
+    const previous = lead ?? s.back.boss;
+    const switched = (previous?.who && previous.who !== k.boss) ||
+      (previous?.model && k.model && previous.model !== k.model);
+    // 只有缺少轮次记录的旧对话才把默认窗口视为占位值，实测也可能正好是 20 万。
+    if (switched || !Number.isSafeInteger(k.cap) || k.cap <= 0 || (!lead && k.cap === WINDOW)) {
+      const listed = modelCap(members.get(k.boss), k.model);
+      const cap = Number.isSafeInteger(listed) && listed > 0 ? listed : WINDOW;
+      if (cap !== k.cap) {
+        k.cap = cap;
+        ctx.store.saveTalk(s, true);
+      }
+    }
     if (k.away && !s.back.round) {
       k.state = "done";
       delete k.away;
@@ -102,12 +115,13 @@ export function recover(ctx: PoolState) {
         if (!ctx.closing && k.quotaWait && ctx.store.talks.get(k.id) === s) waitLead(ctx, s);
       });
     } else if (s.back.manual) lively(ctx, s).halt = "quit";
-    if (k.state === "done" && (!s.back.queue.length || s.back.manual)) {
+    if (!asked && k.state === "done" && (!s.back.queue.length || s.back.manual)) {
       if (s.back.inbox.length) lively(ctx, s).halt = "quit";
       continue;
     }
-    // 只剩一个问题在等你答：原样摆回来
-    if (asked && !k.away && !s.back.queue.length && !s.back.reply && !s.back.turning && k.jobs.every((j) => j.ext || isDone(j))) {
+    // 未回执的原始输入留到答题时一起送，避免在用户回答前重新启动总控。
+    if (asked && !k.away && !s.back.reply && k.jobs.every((j) => j.ext || isDone(j))) {
+      delete s.back.turning;
       reopen();
       k.state = "wait";
       continue;
@@ -215,7 +229,8 @@ export function recover(ctx: PoolState) {
     delete s.back.speaking;
     lively(ctx, s).halt = "quit";
     s.back.manual = true;
-    k.state = blocked.length ? "wait" : "done";
+    reopen();
+    k.state = blocked.length || asked ? "wait" : "done";
     cutItem(ctx, s, "quit", "");
     ctx.store.saveTalk(s, true, true);
   }

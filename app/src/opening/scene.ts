@@ -63,7 +63,7 @@ export function scene(canvas: HTMLCanvasElement) {
     if (glyph?.word !== word || glyph.font !== font) glyph = sample(word, font);
     return glyph;
   }
-  function draw(ms: number, exit: number, font: boolean, reduced: boolean) {
+  function draw(ms: number, exit: number, font: boolean, short: boolean) {
     const w = innerWidth, h = innerHeight;
     const key = w + "/" + h + tint.bg;
     if (last !== key) {
@@ -78,11 +78,11 @@ export function scene(canvas: HTMLCanvasElement) {
     }
     const cw = paint.cellWidth, ch = paint.cellHeight;
     const rise = 1 - clamp(1 - ms / 250) ** 3;
-    const edge = (smooth(exit / 535) * 1.12 - .06) * h;
+    const edge = (smooth(exit / (short ? 460 : 535)) * 1.12 - .06) * h;
     const time = ms * .001;
     g.fillStyle = tint.bg;
     g.fillRect(0, 0, w, h);
-    if (!reduced) {
+    {
       if (ms === 0) return;
       const level = Math.round(h * (1 - .6 * rise));
       // 同一高度的格子连成一段，渐变和裁切都只画一次。
@@ -124,7 +124,7 @@ export function scene(canvas: HTMLCanvasElement) {
     for (const p of title.points) {
       const { group, r, spread, phase } = p;
       let x = w * .11 + size * p.x, y = h * .18 + size * p.y;
-      const u = reduced ? 1 : clamp((ms - 150 - group * 64 - r * 215) / 457);
+      const u = clamp((ms - 150 - group * 64 - r * 215) / 457);
       if (u === 0) continue;
       let alpha = 1, side = pitch * .83;
       if (u < 1) {
@@ -140,14 +140,15 @@ export function scene(canvas: HTMLCanvasElement) {
         alpha = .56 + .4 * r + .44 * split;
         side *= .55 + .45 * split;
       }
-      if (!reduced) y += 2.6 * Math.sin(x * .014 - time * 3);
-      const light = reduced ? 1 : smooth((ms - 915 - p.x / title.ratio * 290 + spread * 65) / 145);
+      y += 2.6 * Math.sin(x * .014 - time * 3);
+      const light = smooth((ms - 915 - p.x / title.ratio * 290 + spread * 65) / 145);
       let color = S.night ? tint.mid : tint.accent;
       if (light > r) color = tint.lit;
       else if (r > .72) color = S.night ? tint.accent : tint.mid;
       if (exit >= 0) {
         // 按字面的高度分流，右边先出发，尾部跟着同一条弧线收拢。
-        const v = clamp((exit - 95 * r - 85 * (1 - p.x / title.ratio) - 52 * p.y) / 418);
+        const delay = 95 * r + 85 * (1 - p.x / title.ratio) + 52 * p.y;
+        const v = clamp((exit - delay * (short ? .34 : 1)) / 418);
         const a = smooth(v), arc = Math.sin(a * Math.PI);
         const fish = fishes?.[Math.floor(i++ * fishes.length / title.points.length)];
         const node = 2 * Math.floor((.12 + .68 * r) * ((fish?.nodes.length ?? 0) / 2));

@@ -43,3 +43,9 @@
 }
 /* 从搜索跳过去以后，那几个字亮一会儿 */
 ::highlight(found) { background-color: color-mix(in srgb, var(--w-accent) 46%, transparent); color: inherit; }
+
+/* 命中项直接跟手，快速上下选时不用反复淡入。 */
+#fp > * { animation:none }
+#fp .nearby { margin-top:12px; white-space:pre-wrap; overflow-wrap:anywhere }
+#fp { contain:layout paint }
+#fl { scroll-padding-block:12px }

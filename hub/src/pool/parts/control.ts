@@ -6,7 +6,7 @@ import { type Plan, isDone, bad, getSaved, lively, PoolState } from "./state";
 import { lanesOf } from "./lanes";
 import { refresh, settle } from "./settle";
 import { pump, finishJob } from "./jobs";
-import { slotKey, keep } from "./quota";
+import { slotKey, keep, refreshBatch } from "./quota";
 import { close } from "./approval";
 
 function cancelWait(ctx: PoolState, s: Saved, reason: string) {
@@ -70,6 +70,9 @@ export function halt(ctx: PoolState, s: Saved, why: Why, note = true) {
   s.back.interrupted = pending.filter(j => ctx.plans.has(j.id)).map(j => j.id);
   // 单件结束会立刻补位，整段停止时要先封住所有排队项。
   for (const j of pending) j.cut = why;
+  // 停止会关闭询问，先排除仍在等待用户或派单结果的回合。
+  if (s.back.open || ctx.asks.some(a => a.talk === s.talk.id) || (l.dispatching && !l.dispatching.signal.aborted))
+    delete l.guidance;
   l.halt = why;
   l.waits.get("")?.cancel();
   l.retries.delete("");
@@ -77,6 +80,7 @@ export function halt(ctx: PoolState, s: Saved, why: Why, note = true) {
   l.voice?.abort();
   for (const a of ctx.asks.filter((x) => x.talk === s.talk.id)) close(ctx, a.id);
   delete s.back.open;
+  delete s.back.asked;
   for (const j of pending) if (!isDone(j)) stopOne(ctx, s, j, why, true);
   if (note) cutItem(ctx, s, why, "");
   else over(s);
@@ -90,6 +94,8 @@ export function stopOne(ctx: PoolState, s: Saved, j: Job, why: Why, whole = fals
   l.stop.set(j.id, why);
   // 进程真正退出前仍占着文件和调度名额，重启却不能再启动这件活。
   j.cut = why;
+  for (const a of ctx.asks.filter(a=>a.talk===s.talk.id && !a.batch && a.job===j.id)) close(ctx,a.id);
+  for (const a of ctx.asks.filter(a=>a.talk===s.talk.id && a.batch && a.jobs?.includes(j.id))) refreshBatch(ctx,a);
   const wait = l.waits.get(j.id);
   if (wait) {
     wait.cancel();
@@ -101,10 +107,10 @@ export function stopOne(ctx: PoolState, s: Saved, j: Job, why: Why, whole = fals
 }
 
 /** 只停这一件，别的照做。 */
-export function stopJob(ctx: PoolState, talk: string, id: string) {
+export function stopJob(ctx: PoolState, talk: string, id: string, why: "you" | "lead" = "you") {
   const s = getSaved(ctx, talk),
     j = s.talk.jobs.find((x) => x.id === id && !x.ext) ?? bad(t("未找到该任务"));
-  if (!isDone(j)) stopOne(ctx, s, j, "you");
+  if (!isDone(j)) stopOne(ctx, s, j, why);
   saveStop(ctx, s);
 }
 
@@ -229,11 +235,12 @@ export function resumeTalk(ctx: PoolState, id: string) {
     return;
   resumed(ctx, s);
   begin(ctx, s);
-  settle(ctx, s, true);
+  settle(ctx, s, "manual");
 }
 
 export function setTalk(ctx: PoolState, c: Calls["talk.set"][0]) {
   const s = getSaved(ctx, c.id);
+  let revoked: Promise<void> | undefined;
   if (str(c.title?.trim())) {
     s.talk.title = clip(c.title!.trim(), 60);
     delete s.talk.auto;
@@ -243,11 +250,13 @@ export function setTalk(ctx: PoolState, c: Calls["talk.set"][0]) {
   else if (c.gone === "archived" || c.gone === "deleted") {
     s.talk.gone = c.gone;
     if (c.gone === "deleted") {
+      revoked = ctx.store.revokeTalk(c.id);
       halt(ctx, s, "you", false);
       s.talk.touched = Date.now();
     }
   }
-  ctx.store.saveTalk(s);
+  ctx.store.saveTalk(s, false, c.gone === "deleted");
+  return revoked;
 }
 
 export function recordMark(s: Saved, m: Mark) {

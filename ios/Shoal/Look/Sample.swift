@@ -71,6 +71,7 @@ extension Demo {
         var d = Desktop(
             mac: .init(name: "MacBook Pro", os: "macOS", app: "Shoal"), lang: en ? .en : .zh, water: water, night: true,
             projects: projects, talks: [talk] + others, members: members)
+        quotaSample(&d, now: start + 58000)
         if shot == .overview {
             // 总览要看得到每一种：等点头的、有新结果的、断了的，和收起来的更早几段。
             d.talks[8].unread = true

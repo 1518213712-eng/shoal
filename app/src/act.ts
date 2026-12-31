@@ -1,4 +1,5 @@
 // 界面上按下去以后发生的事，和后台推来的变化怎么变成池子里的动静。
+import { missingResult, returned } from "./flow/metrics";
 import { askJobs } from "../../product/asks";
 import { EFFORTS, type Ask, type Item, type Reply, type Step, type Talk as RawTalk } from "../../product/contract";
 import { t } from "../../product/i18n";
@@ -64,11 +65,22 @@ export const unsay = async (item: string) => {
 /** 正看着的这段里还没送过去的话。 */
 export const queue = (): Extract<Item, { t: "me" }>[] => (S.talk && target().kind === "same" ? (threads.get(S.talk) ?? []) : []).filter((i): i is Extract<Item, { t: "me" }> => i.t === "me" && !!i.wait);
 /** 轮到你拿主意的：先是正看着的这段，再是这个项目里别的。 */
+let viewed = "";
+export function selectAsk(id: string) { viewed = id; }
+export function pendingHere() {
+  return A.asks.filter(a => a.project === project().id && a.talk === S.talk && (!S.sub || askJobs(a).includes(S.sub)));
+}
+export function pageAsk(d: number) {
+  const l = pendingHere();
+  viewed = l[(l.indexOf(asking()!) + d + l.length) % l.length]?.id ?? "";
+}
 export const asking = (): Ask | undefined => {
   // 正在看旧对话时也能另开一段。上一段的提问不能截走要发给另一个人的草稿。
   if (S.talk && !S.sub && target().kind !== "same") return;
   const l = A.asks.filter((a) => a.project === project().id);
-  return S.talk ? l.find((a) => a.talk === S.talk && (!S.sub || askJobs(a).includes(S.sub))) : l[0];
+  if (!S.talk) return l[0];
+  const here = pendingHere();
+  return here.find(a => a.id === viewed) ?? here[0];
 };
 
 // ---------- 后台推来的 → 池子里的动静 ----------
@@ -78,9 +90,15 @@ const later = (ms: number, fn: () => void) => setTimeout(() => { fn(); beat.n++;
 /** 两处一起看的：那段对话是不是正好在池子里。 */
 const shown = (id: string) => lit() && board()?.id === id;
 const keyOf = (sid: string): string | undefined => { const k = board(); return !k ? undefined : k.id === sid ? k.boss : k.subs.find((u) => u.sid === sid && u.state !== "done")?.who; };
+export function completionTitle(k: RawTalk) {
+  if (k.marks.at(-1)?.kind === "cut") return t("任务已中断");
+  const from = k.rounds.at(-1)?.from ?? k.at;
+  const n = k.jobs.filter(j => j.from >= from && missingResult(j)).length;
+  return n ? t("{n} 未收到结果", { n }) : t("已完成");
+}
 function moved(now: RawTalk, was?: RawTalk) {
   const on = was?.state !== "done" && now.state === "done" && !!was;
-  if (on) { Object.assign(linger, { id: now.id, until: performance.now() + 3600 }); later(3700, () => {}); if (!document.hasFocus()) ring(now.marks.at(-1)?.kind === "cut" ? t("任务已中断") : t("已完成"), now); }
+  if (on) { Object.assign(linger, { id: now.id, until: performance.now() + 3600 }); later(3700, () => {}); if (!document.hasFocus()) ring(completionTitle(now), now); }
   if (!was || !refresh() || !shown(now.id)) return;
   const k = board()!;
   if (on) ping(k.boss, colorOf(k.boss), 620); // 全部做完：总控那儿散开一圈
@@ -93,7 +111,7 @@ function moved(now: RawTalk, was?: RawTalk) {
       const arrive = () => { if (coming.delete(j.id)) { beat.n++; redraw(); } };
       setTimeout(() => (coming.has(j.id) && shown(now.id) ? pool.send(k.boss, u.who, j.title, arrive) : arrive()), 300 + i++ * 700);
       setTimeout(arrive, 6000); // 窗口藏起来时小鱼不游，兜底
-    } else if (old && old.state !== "done" && j.state === "done" && !j.cut) {
+    } else if (old && old.state !== "done" && returned(j)) {
       going.add(j.id);
       const home = () => { if (going.delete(j.id)) { beat.n++; redraw(); } };
       setTimeout(() => (going.has(j.id) && shown(now.id) ? pool.send(u.who, k.boss, j.title, home) : home()), 1300);
@@ -104,6 +122,12 @@ function moved(now: RawTalk, was?: RawTalk) {
 function stepped(sid: string, s: Step) {
   if (s.ok === undefined || !lit() || pool.bait.length > 10) return;
   const id = keyOf(sid); if (id && pool.get(id)) pool.feed(id, colorOf(id), () => pulses.set(id, 0));
+}
+// 正文已由 live 写进缓存。只为眼前的主线、子线和总览池子安排重画，切回来时 go 会读最新内容。
+function stream(thread: string) {
+  if (ui.dirty) return;
+  const k = S.talk ? talk() : board();
+  if (thread === S.talk || thread === k?.id || k?.subs.some(u => u.sid === thread)) redraw("live");
 }
 /** 人不在这个窗口的时候，系统通知喊一声。 */
 const ring = (title: string, k: RawTalk) => shell?.notify(title, k.title, k.id);
@@ -117,8 +141,8 @@ listen({
   },
   project: () => redraw(), "project-gone": () => redraw(), "talk-gone": () => redraw(),
   talk: (p, before) => { moved(p.talk, before as RawTalk | undefined); redraw(); },
-  item: (p) => { felt(p.thread); redraw("live"); }, "item-gone": () => redraw("live"), add: (p) => { felt(p.thread); redraw("live"); },
-  step: (p) => { felt(p.thread, true); stepped(p.thread, p.step); redraw("live"); },
+  item: (p) => { felt(p.thread); stream(p.thread); }, "item-gone": (p) => stream(p.thread), add: (p) => { felt(p.thread); stream(p.thread); },
+  step: (p) => { felt(p.thread, true); stepped(p.thread, p.step); stream(p.thread); },
   tray: trayPush, "tray-gone": trayPush,
   thread: () => redraw(),
   link: () => {

@@ -1,5 +1,6 @@
 // 手机网页和电脑之间那条加密通道的位置。网页其余部分照常跑，只有「怎么连」换成问外面要。
 import type { ClientCallbacks, ClientSnapshot } from "../../../../phone/src/client";
+import type { AnswerState, Keep } from "../../../../phone/src/approval";
 import type { DeskPush } from "../../../../product/desk";
 import { pointer, type LocalInput } from "../../../../phone/src/pointer";
 
@@ -12,6 +13,7 @@ export class RemoteClient {
   locale?: "zh" | "en";
   private epoch = 0;
   private snap: ClientSnapshot;
+  private sent = new Map<string, AnswerState & { signature: string }>();
   constructor(private readonly on: ClientCallbacks) {
     this.snap = { phase: "connecting", usingDevice: true, mac: "", screen: { dark: false, locked: false, lost: false }, displays: [], display: "", screenW: 0, screenH: 0, link: null, rttMs: null, perms: { screen: true, input: true }, asks: [], talks: [], detail: null, quality: "auto" };
   }
@@ -20,6 +22,11 @@ export class RemoteClient {
       push: p => { if (p.t === "mac") { this.snap = { ...this.snap, screen: { dark: p.dark, locked: !!p.locked, lost: false } }; this.on.onState(this.snap); } this.push?.(p); },
       change: () => {
         const was = this.snap.phase; this.snap = { ...this.snap, pair: undefined, ...port.snap() };
+        // 演示会重放，同一个编号的卡重新出现时不能沿用上次的决定。
+        for (const [id, state] of this.sent) {
+          const ask = this.snap.asks.find(a => a.id === id);
+          if (this.snap.phase !== "live" || !ask || JSON.stringify(ask) !== state.signature) this.sent.delete(id);
+        }
         if (was === "live" && this.snap.phase !== "live") { this.epoch = 0; pointer.begin("", 0, false); this.releaseKeys?.(); this.on.onSwap?.(); }
         this.on.onState(this.snap);
       },
@@ -35,7 +42,14 @@ export class RemoteClient {
   call = (op: string, arg: unknown) => port.call(op, arg);
   eyes(on: boolean) { port.eyes(on); }
   sendInput(e: LocalInput) { port.input("k" in e && e.k !== "raw" && e.k !== "media" ? pointer.encode(e) as LocalInput : e); }
-  answerAsk(id: string, ok: boolean, picks?: string[]) { port.answer(id, ok, picks); }
+  answerState(id: string): AnswerState | undefined { return this.sent.get(id); }
+  answerAsk(id: string, ok: boolean, picks?: string[], keep?: Keep): boolean {
+    const ask = this.snap.asks.find(a => a.id === id), prior = this.sent.get(id), now = Date.now();
+    if (!ask || this.snap.phase !== "live" || (prior?.ok === ok && now < prior.until)) return false;
+    if (!port.answer(id, ok, picks, keep)) return false;
+    this.sent.set(id, { ok, until: now + 3000, signature: JSON.stringify(ask) });
+    return true;
+  }
   selectDisplay() {} fit() {} setQuality(quality: ClientSnapshot["quality"]) { this.snap = { ...this.snap, quality }; this.on.onState(this.snap); }
   watchTalk() {} reconnectNow() { port.call("wake", {}).catch(() => {}); } disconnect() { port.call("leave", {}).catch(() => {}); }
   pair() { this.reconnectNow(); } restore() {}

@@ -182,7 +182,33 @@ async function run(lang, line, out) {
   await hub.carryOn?.();
   const call = async (name, arg) => { const r = await fetch(`http://127.0.0.1:${hub.port}/api/${name}`, { method: "POST", headers: { "content-type": "application/json", "x-shark-key": "k".repeat(40) }, body: JSON.stringify(arg) }), v = await r.json(); if (!r.ok) throw Error(`${name}: ${JSON.stringify(v)}`); return v; };
   const ws = new WebSocket(`ws://127.0.0.1:${hub.port}/ws`, ["shark", "key." + "k".repeat(40)]); const log = []; let state, closed = 0, ask;
-  ws.on("message", d => { const p = JSON.parse(String(d)); if (p.t === "hello") return void (state = p.state); log.push([Date.now(), p]); if (p.t === "set" && p.asks?.length && !ask) ask = p.asks[0]; if (p.t === "talk" && p.talk.title && p.talk.state === "done" && p.talk.rounds.at(-1).to && t0 && p.talk.at >= t0 - 50) closed = Date.now(); });
+  // 回放和夜间时间轴都读整段对话。合并增量时保留先前帧里的对象。
+  const talks = new Map();
+  ws.on("message", d => {
+    let p = JSON.parse(String(d));
+    if (p.t === "hello") {
+      state = p.state;
+      for (const talk of state.talks) talks.set(talk.id, talk);
+      return;
+    }
+    if (p.t === "talk-part") {
+      const before = talks.get(p.id);
+      if (!before) throw Error("对话增量缺少起始帧");
+      const talk = { ...before, ...p.set };
+      for (const key of p.drop ?? []) delete talk[key];
+      if (p.jobs) {
+        const jobs = new Map(before.jobs.map(j => [j.id, j]));
+        for (const job of p.jobs) jobs.set(job.id, job);
+        talk.jobs = [...jobs.values()];
+      }
+      p = { t: "talk", talk };
+    }
+    if (p.t === "talk") talks.set(p.talk.id, p.talk);
+    if (p.t === "talk-gone") talks.delete(p.id);
+    log.push([Date.now(), p]);
+    if (p.t === "set" && p.asks?.length && !ask) ask = p.asks[0];
+    if (p.t === "talk" && p.talk.title && p.talk.state === "done" && p.talk.rounds.at(-1).to && t0 && p.talk.at >= t0 - 50) closed = Date.now();
+  });
   while (!state) await wait(20);
   const threads = {}; for (const k of state.talks) for (const x of [k.id, ...k.ses.map(s => s.id)]) threads[x] = (await call("thread", { id: x })).items;
   const skills = await call("skills.list", {}), docs = {}; for (const s of skills.skills ?? []) docs[s.name] = await call("skills.read", { name: s.name }).catch(() => null);

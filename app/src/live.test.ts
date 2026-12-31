@@ -100,6 +100,34 @@ it("切走时取消在途请求，取过的留着、推送照常落上去，切�
 
 const row = (n:number, more:object={}):Item => ({ id:"i"+n, t:"say", at:n, text:"第"+n, ...more }) as Item;
 const rows = (a:number,b:number) => Array.from({length:b-a},(_,i)=>row(a+i));
+it("反复切换短句很多的长对话，保留当前主线和最近四段，淘汰的可重取", async () => {
+  for (let i = 0; i < 21; i++) {
+    view.releaseThreads("k" + i);
+    view.need("k" + i);
+    await requests[i]!.page({ items: rows(0, 600) });
+  }
+  view.releaseThreads("k20");
+  expect([...view.threads.keys()]).toEqual(["k16", "k17", "k18", "k19", "k20"]);
+  expect(view.need("k20")).toHaveLength(600);
+  view.releaseThreads("k0");
+  expect(view.need("k0")).toBeUndefined();
+  await requests.at(-1)!.page({ items: rows(0, 600) });
+  expect(view.need("k0")).toEqual(rows(0, 600));
+});
+
+it("超出缓存预算的主线保持完整，离开后不挤掉近期短对话", async () => {
+  view.need("short");
+  await requests[0]!.page({ items: rows(0, 20) });
+  view.need("long");
+  await requests[1]!.page({ items: rows(0, 3000) });
+  view.releaseThreads("long");
+  expect(view.threads.get("long")).toHaveLength(3000);
+  view.releaseThreads();
+  expect(view.threads.has("long")).toBe(false);
+  expect(view.need("short")).toHaveLength(20);
+  expect(requests).toHaveLength(2);
+});
+
 const state = (talks:object[]) => ({ ...view.A, talks }) as typeof view.A;
 const ids = (id="k") => view.threads.get(id)!.map(x=>Number(x.id.slice(1)));
 
@@ -217,4 +245,19 @@ it("前页返回之前撤回页外排队消息，旧页不能补回", async () =
   await requests[1]!.page({ items: [pending] });
   await load;
   expect(view.threads.get("k")?.map(x => x.id)).toEqual(["a"]);
+});
+
+it("查找关闭只取消自身请求，迟到的旧页不写入缓存",async()=>{
+  view.need("k");
+  await requests[0]!.page({items:rows(80,100),more:true});
+  const search = new AbortController();
+  void view.older("k",()=>false,false,search.signal);
+  search.abort();
+  expect(requests[1]!.signal.aborted).toBe(true);
+  await requests[1]!.page({items:rows(40,80),more:true});
+  expect(requests).toHaveLength(2);
+  expect(view.threads.get("k")).toHaveLength(20);
+  void view.older("k",()=>true);
+  await requests[2]!.page({items:rows(60,80),more:true});
+  expect(view.threads.get("k")).toHaveLength(40);
 });

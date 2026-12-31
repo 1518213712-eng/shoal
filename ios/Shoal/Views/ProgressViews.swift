@@ -70,7 +70,7 @@ struct TalkDetail: View {
                 if talk.state == .done, let end = talk.end { Reply(text: end) }
                 else { Text(talk.line).font(.body).foregroundStyle(look.soft).fixedSize(horizontal: false, vertical: true) }
                 if talk.shown == .ask {
-                    Button { if let ask { m.goTo(ask) } } label: { Text(L(ask == nil ? "ask.onMac" : "progress.go")).font(.headline).foregroundStyle(ask == nil ? look.soft : look.onMain).frame(maxWidth: .infinity, minHeight: 50).background(ask == nil ? look.fill : look.main, in: .rect(cornerRadius: 12)) }
+                    Button { if let ask { m.progressOpen = false; m.requestedAsk = ask } } label: { Text(L(ask == nil ? "ask.onMac" : "progress.go")).font(.headline).foregroundStyle(ask == nil ? look.soft : look.onMain).frame(maxWidth: .infinity, minHeight: 50).background(ask == nil ? look.fill : look.main, in: .rect(cornerRadius: 12)) }
                         .buttonStyle(.plain).disabled(ask == nil).padding(.top, 8).accessibilityIdentifier("goto")
                 }
             }

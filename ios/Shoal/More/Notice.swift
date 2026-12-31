@@ -30,7 +30,7 @@ struct SystemBell: Bell {
 }
 
 @MainActor @Observable final class Notice {
-    static let options: [(Reminder,String)] = [(.ask,"等你点头"),(.done,"做完了"),(.cut,"断了"),(.quota,"额度恢复接着做了"),(.battery,"干着活快没电了")]
+    static let options: [(Reminder,String)] = [(.ask,"待确认"),(.done,"做完了"),(.cut,"断了"),(.quota,"额度恢复接着做了"),(.battery,"干着活快没电了")]
     private(set) var on: Bool
     /** 系统里允不允许。拒绝过就只能去系统设置里开。 */
     private(set) var denied = false

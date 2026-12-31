@@ -313,12 +313,13 @@ export const openPop = (from: HTMLElement, list: Opt[]) => {
   opts = list;
   openWith(from, "", menuHtml(list));
 };
-export const openPanel = (from: HTMLElement, key: string) => {
+export const openPanel = (from: HTMLElement, key: string, keepFocus = false) => {
   panelTurn++;
   if (key === "handoff") void locate(from, talk()!.id);
   if (key === "who") plan = startPlan();
   if (key === "newp" && !np.boss) np.boss = firstLead();
-  openWith(from, key, PANELS[key]!());
+  openWith(from, key, PANELS[key]!(), keepFocus);
+  if (keepFocus) return;
   $(key === "newp" ? "#np button, #np input" : "#pop .in :is([role=tab], .seg button, button, [tabindex])")?.focus({
     preventScroll: true,
   });

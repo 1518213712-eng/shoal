@@ -30,8 +30,22 @@ function note() {
 
 type Piped = ChildProcess & { stdin: Writable; stdout: Readable; stderr: Readable };
 /** 不经 shell，参数数组直传；detached 让它自成进程组，停止时整组一起停。 */
-export function hire(bin: string, args: string[], o: SpawnOptions): Piped {
+export function hire(bin: string, args: string[], o: SpawnOptions, role?: "ai" | "disk"): Piped {
+  // 只让模型命令让路。先断开权限，再由 nice 原地执行，连另开进程组的后代也会继承。
+  if (role === "ai" && process.platform === "darwin") {
+    args = ["-n", "10", bin, ...args];
+    bin = "/usr/bin/nice";
+  }
+  // posix_spawn 会在父进程等 chdir。改由 sh 进目录，再原地换成目标程序。目录和参数都按位置传，不拼成命令。
+  // 不用 env -C，macOS 13 自带的 env 没有这个参数。
+  if (typeof o.cwd === "string" && o.cwd !== "/" && process.platform !== "win32") {
+    args = ["-c", 'cd -- "$0" && exec "$@"', o.cwd, bin, ...args];
+    bin = "/bin/sh";
+    o = { ...o, cwd: "/" };
+  }
   const child = (at ? spawn(at, [bin, ...args], { detached: true, ...o }) : spawn(bin, args, { detached: true, ...o })) as Piped;
+  // 文件进程靠 IPC 断开自行退出。卡在内核的进程不能加入 drain。
+  if (role === "disk") return child;
   if (child.pid) {
     live.set(child, Date.now());
     known.set(child, new Map());
@@ -52,14 +66,18 @@ export function hire(bin: string, args: string[], o: SpawnOptions): Piped {
 function snapshot() {
   try { return execFileSync("/bin/ps", ["-axo", "pid=,ppid=,pgid=,lstart="], { encoding: "utf8", env: { LC_ALL: "C", TZ: "UTC" } }); } catch { return ""; }
 }
-function offspring(root: number, table: string): number[] {
-  const kids = new Map<number, number[]>(), todo = [root], seen = new Set([root]);
+function children(table: string) {
+  const kids = new Map<number, number[]>();
   for (const row of table.split("\n")) {
     const [pid, up] = row.trim().split(/\s+/, 2).map(Number);
     if (pid < 2 || !Number.isSafeInteger(pid) || !Number.isSafeInteger(up)) continue;
     const group = kids.get(up);
     if (group) group.push(pid); else kids.set(up, [pid]);
   }
+  return kids;
+}
+function offspring(root: number, kids: Map<number, number[]>): number[] {
+  const todo = [root], seen = new Set([root]);
   for (let i=0;i<todo.length;i++) for (const pid of kids.get(todo[i]!) ?? []) {
     if (!seen.has(pid)) { seen.add(pid); todo.push(pid); }
   }
@@ -84,6 +102,8 @@ let watching: NodeJS.Timeout | undefined;
 let sampling = false;
 function table() {
   return new Promise<string>(resolve => {
+    // 机器卡死时 ps 自己也停不下来，execFile 的超时要等它退出才回话。不等它，认不出后代也得先把停止信号发给主进程。
+    setTimeout(resolve, 2000, "").unref();
     try {
       execFile("/bin/ps", ["-axo", "pid=,ppid=,pgid=,lstart="],
         { encoding: "utf8", timeout: 1500, maxBuffer: 4 << 20, env: { LC_ALL: "C", TZ: "UTC" } },
@@ -101,13 +121,13 @@ function identities(rows: string) {
   return result;
 }
 const running = (c: ChildProcess) => c.exitCode === null && c.signalCode === null;
-function remember(child: ChildProcess, rows: string, ids: ReturnType<typeof identities>) {
+function remember(child: ChildProcess, kids: Map<number, number[]>, ids: ReturnType<typeof identities>) {
   const family = known.get(child);
   if (!family || !running(child)) return;
   if (ids.size) for (const [pid, born] of family) {
     if (ids.get(pid)?.born !== born) family.delete(pid);
   }
-  for (const pid of offspring(child.pid!, rows)) {
+  for (const pid of offspring(child.pid!, kids)) {
     const stamp = ids.get(pid)?.born;
     if (stamp) family.set(pid, stamp);
   }
@@ -116,8 +136,8 @@ async function sample() {
   if (sampling || !live.size) return;
   sampling = true;
   const batch = [...live.keys()];
-  const rows = await table(), ids = identities(rows);
-  for (const c of batch) if (!ending.has(c)) remember(c, rows, ids);
+  const rows = await table(), ids = identities(rows), kids = children(rows);
+  for (const c of batch) if (!ending.has(c)) remember(c, kids, ids);
   sampling = false;
 }
 
@@ -167,15 +187,15 @@ function exited(child: ChildProcess) {
 async function collect() {
   const batch = [...pending];
   pending.clear();
-  const rows = await table(), ids = identities(rows);
+  const rows = await table(), ids = identities(rows), kids = children(rows);
   for (const child of batch) {
     const pid = child.pid!, family = known.get(child)!;
-    remember(child, rows, ids);
+    remember(child, kids, ids);
     // 即使父进程刚退出，也能在原进程组里认出留下的成员。
     if (!ids.has(pid) || running(child)) for (const [id, info] of ids) {
       if (id !== pid && info.group === pid && info.born) family.set(id, info.born);
     }
-    const current = new Set(running(child) ? offspring(pid, rows) : []);
+    const current = new Set(running(child) ? offspring(pid, kids) : []);
     for (const [id, born] of family) if (ids.get(id)?.born === born) current.add(id);
     child.stdin?.end();
     for (const id of current) signal(id, "SIGTERM");
@@ -183,7 +203,16 @@ async function collect() {
       signal(-pid, "SIGTERM");
       child.kill?.("SIGTERM");
     }
-    setTimeout(() => void force(child), 3000).unref();
+    // 组长已经退出且没有后代时，退出流程不必再等三秒的强杀定时器。
+    const timer = setTimeout(() => void force(child), 3000).unref();
+    const cleared = () => {
+      if (family.size) return;
+      clearTimeout(timer);
+      ending.delete(child);
+      known.delete(child);
+    };
+    if (live.has(child)) child.once("close", cleared);
+    else cleared();
   }
 }
 
@@ -210,8 +239,8 @@ export function killTree(child: ChildProcess | undefined): void {
   pending.add(child);
 }
 
-export async function drain() {
-  const deadline = Date.now() + 12000;
+export async function drain(limit = 12000) {
+  const deadline = Date.now() + limit;
   while (true) {
     for (const child of live.keys()) if (running(child)) killTree(child);
     if (!live.size && !ending.size && !writing && !pipes.size) {
@@ -232,11 +261,11 @@ export async function drain() {
 // exit 事件返回后不会再执行回调。只有启动清场和这里允许同步取快照。
 process.on("exit", () => {
   if (!known.size) return;
-  const rows = snapshot(), ids = identities(rows);
+  const rows = snapshot(), ids = identities(rows), kids = children(rows);
   for (const [child, family] of known) {
     for (const [pid, born] of family) if (ids.get(pid)?.born === born) signal(pid, "SIGKILL");
     if (!running(child)) continue;
-    for (const id of offspring(child.pid!, rows)) signal(id, "SIGKILL");
+    for (const id of offspring(child.pid!, kids)) signal(id, "SIGKILL");
     signal(-child.pid!, "SIGKILL");
     child.kill?.("SIGKILL");
   }
@@ -244,7 +273,7 @@ process.on("exit", () => {
 
 /** 清掉上次剩下的，从现在起记着。进程号会被别的程序重新用上，所以起来的时间也要对得上。 */
 export function sweep(path: string): number {
-  let n = 0, table: string | undefined;
+  let n = 0, kids: Map<number, number[]> | undefined;
   try {
     const records: unknown = JSON.parse(fs.readFileSync(path,"utf8"));
     const checked = new Set<number>();
@@ -260,7 +289,7 @@ export function sweep(path: string): number {
         const date = execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], {encoding:"utf8",env:{LC_ALL:"C",TZ:"UTC"}});
         began = Date.parse(date.trim()+" UTC");
       } catch { continue; }
-      if (Math.abs(began - born) < 2500) { for (const id of [...offspring(pid, table ??= snapshot()), -pid, pid]) signal(id, "SIGKILL"); n++; }
+      if (Math.abs(began - born) < 2500) { for (const id of [...offspring(pid, kids ??= children(snapshot())), -pid, pid]) signal(id, "SIGKILL"); n++; }
     }
   } catch { /* 第一次，或者上次好好退出的 */ }
   file = path; note();

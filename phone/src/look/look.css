@@ -184,10 +184,11 @@ body[data-font=system] .answer.lat,html:lang(en) body[data-font=system] .ask-tit
 #sidebar .work{width:14px;height:6px;margin-top:7px;flex:none;background:linear-gradient(90deg,currentColor 4px,transparent 4px 5px,currentColor 5px 9px,transparent 9px 10px,currentColor 10px);animation:trio 1.4s steps(3) infinite}
 @keyframes trio{50%{opacity:.45}}
 #sidebar .fin-mark,.ask-head .ask-tag{width:16px;height:14px;flex:none;clip-path:polygon(8% 100%,20% 60%,0 0,46% 13%,80% 50%,100% 100%);background:var(--amber);font-size:0;padding:0}
-#sidebar .quota{display:grid;grid-template-columns:auto repeat(3,minmax(0,1fr));gap:8px 12px;padding:12px 6px;border:0}
-#sidebar .quota .line:nth-child(3n+5){grid-column:2}
-#sidebar .quota .line{flex-wrap:nowrap;gap:5px}
-#sidebar .quota .meter{flex:1}
+#sidebar .quota{width:100%;min-height:44px;display:flex;align-items:center;gap:6px;padding:6px;border:0}
+.quota-badges{flex:1;display:grid;grid-template-columns:repeat(auto-fit,minmax(62px,1fr));gap:7px 4px;font-weight:600;font-size:.8rem;font-variant-numeric:tabular-nums}
+.quota-badges>span{display:flex;align-items:center;gap:4px}
+#sidebar .quota .ai-icon{width:15px;height:15px}
+#sidebar .quota .low,#pocket-layer .quota-page .low{color:var(--amber)}
 /* 平时一排四个；字放大以后一格装不下一个英文词，改成一排两个 */
 #sidebar .side-foot{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(calc(50% - 1px),max(calc(25% - 2px),calc(7em - 74px))),1fr));border-top:1px solid var(--line);padding-top:6px;gap:2px}
 #sidebar .side-foot .tool{width:auto;flex-direction:column;gap:4px;color:var(--ink);font-size:min(.8125rem,6.4vw);height:auto;min-height:56px;text-align:center}
@@ -655,3 +656,120 @@ button[aria-busy=true] .glyph:before{content:"";width:11px;height:11px;border-ra
 :root[data-night=true] #pocket-layer .source .add{background:rgb(17 175 109/.24)}
 :root[data-night=true] #pocket-layer .source .remove{background:rgb(226 62 104/.24)}
 #pocket-layer .source .spot{color:var(--soft)}
+
+#app .quota-link{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:44px;color:var(--w-accent)}
+#pocket-layer .quota-page{font-variant-numeric:tabular-nums;overflow-wrap:anywhere;line-height:1.4}
+.quota-notice:empty{display:none}
+.quota-notice{color:var(--amber)}
+.quota-card{background:var(--glass);box-shadow:inset 0 0 0 1px var(--line);border-radius:20px;padding:12px;display:grid;grid-template-columns:minmax(0,1fr);gap:7px;margin-bottom:10px}
+.quota-card h3{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0}
+.quota-card h3{font-size:1.06rem;font-weight:600}
+.quota-card h3 small{font-weight:400}
+.quota-hero{display:grid;justify-items:center;text-align:center;gap:4px;margin-bottom:12px;font-size:1.16rem}
+.quota-hero canvas{width:152px;max-width:100%}
+.quota-window{display:grid;gap:6px;align-items:center;grid-template-columns:3.6em 1fr 3.9em 9em;font-size:.82rem}
+.quota-window :nth-child(n+3){text-align:right}
+#pocket-layer .quota-window small{font-size:inherit;margin:0}
+.quota-card{container-type:inline-size}
+@container(max-width:17rem){
+ .quota-window{grid-template-columns:auto 1fr auto}
+ .quota-window small{grid-column:1/-1}
+}
+#app :is(.talk-jobs,.detail-jobs)>.job{display:grid;gap:3px 9px;padding:7px 0}
+#app .job-result{margin:0}
+#pocket-layer .search-excerpt{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;white-space:normal}
+.search-excerpt mark{color:var(--w-accent);background:var(--pick);font-weight:700}
+.quota-track{background:var(--fill);border-radius:4px;overflow:hidden}
+.quota-track i{display:block;color:var(--who);background:currentColor;height:4px}
+.quota-chart{display:flex;align-items:end;height:88px;gap:10px;margin-bottom:6px}
+.quota-chart i{background:var(--w-accent);border-radius:3px;opacity:.55;flex:1}
+.quota-chart i:last-child{opacity:1}
+#pocket-layer .quota-refresh{width:auto;min-width:44px;gap:6px;white-space:nowrap}
+#pocket-layer .quota-refresh[hidden]{display:none}
+@media(max-width:24rem){#pocket-layer .quota-refresh:not(:disabled) span{display:none}}
+@container (max-width: 13rem){#sidebar .quota-badges{display:none}}
+#sidebar{container-type:inline-size}
+@media (max-height:470px){#sidebar .quota-badges{display:none}}
+
+/* 审批跟输入框占同一列。给消息列表实留位置，长内容只在卡内滚动。 */
+#app[data-demo] :is(.messages,.talks)::after{height:0}
+#app[data-page="0"]:has(#ask-bar:not([hidden])) .messages{margin-bottom:calc(var(--cards,0px) + 10px)}
+#app[data-page="0"] .latest{bottom:calc(var(--dock) + 25px + var(--low) + var(--cards,0px))}
+#app #ask-bar .ask-card{max-height:40dvh;max-height:calc(var(--app-h,100dvh) * .4);padding:8px 12px;gap:5px;touch-action:pan-x pan-y}
+#app #ask-bar .ask-head{min-height:38px;align-items:center;gap:3px;flex:none;padding:0}
+#app #ask-bar .ask-from{align-items:center;flex-wrap:nowrap}
+#app #ask-bar .ask-project{font-size:.8rem;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+#app #ask-bar .ask-who,#app #ask-bar .ask-by{white-space:nowrap}
+#app #ask-bar .ask-pair:last-child{flex-shrink:0}
+#app #ask-bar .ask-head{font-size:13px}
+#app #ask-bar .ask-count{font-size:12px}
+#app #ask-bar .ask-min{padding:0}
+#app #ask-bar .ask-more{margin:0;line-height:1.1;padding:0}
+#app #ask-bar .ask-pair{flex-shrink:1}
+#app #ask-bar .ask-by{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#app #ask-bar .ask-detail{padding:7px 9px}
+#app #ask-bar .ask-body{gap:5px;margin:0;padding:0;overflow-y:auto;overscroll-behavior:contain}
+#app #ask-bar .ask-title{font-size:1rem;line-height:1.3}
+#app #ask-bar .ask-actions{display:flex;flex-flow:row nowrap;align-items:center;gap:6px}
+#app #ask-bar .ask-actions button{min-height:44px;flex:1;padding:4px 6px;text-align:center;font-size:.93rem}
+#app #ask-bar .ask-actions .ask-btn:before,#app #ask-bar .ask-actions .ask-btn:after{display:none}
+#app #ask-bar .ask-min{min-width:36px;min-height:38px;font-size:22px;color:var(--soft)}
+#app #ask-bar .ask-more{font-size:.82rem;min-height:30px}
+#app #ask-bar .ask-deny{background:var(--fill)}
+#app #ask-bar .ask-keep,#app #ask-bar .ask-scope b{color:var(--w-accent)}
+#app #ask-bar .ask-status{color:var(--amber);font-size:.9rem;text-align:center;padding:5px}
+#app #ask-bar [data-ready=false] .ask-actions{opacity:.48}
+#app #ask-bar .ask-actions button:active{opacity:.55;transition:none}
+#app #ask-bar[data-fold] .ask-track,#app #ask-bar .ask-card:has(.ask-menu:not([hidden]))>:is(.ask-body,.ask-more,.ask-actions,.ask-status){display:none}
+#app #ask-bar[data-fold] .ask-peek{display:block}
+#app #ask-bar .ask-menu{overflow:auto;overscroll-behavior:contain;min-height:0}
+#app #ask-bar .ask-scope{display:block;width:100%;padding:8px;background:var(--fill);text-align:left;margin-bottom:5px}
+#app #ask-bar .ask-scope small{display:block;color:var(--soft);margin-top:3px;overflow-wrap:anywhere}
+#app .approval-hint,#pocket-layer .approval-hint{font-size:12px;white-space:nowrap;flex:none;min-height:44px;color:var(--amber);padding:0 5px}
+#app .side-item[data-waiting]::after{content:"";width:8px;height:8px;background:var(--amber);border-radius:50%;flex:none}
+@media(max-height:440px){#app #ask-bar .ask-card{padding:3px 10px;gap:2px}#app #ask-bar .ask-head{min-height:32px}#app #ask-bar .ask-more{display:none}}
+#app #ask-bar .ask-card[data-failed] .ask-status{padding:0;line-height:1.1;font-size:.85rem}
+#app #ask-bar .ask-card[data-open=true] .ask-project{white-space:normal;overflow-wrap:anywhere}
+#app #ask-bar .ask-scope:disabled{opacity:1}
+#app #ask-bar .ask-scope:disabled b{color:var(--ink)}
+#app #ask-bar .ask-head .ask-who{white-space:nowrap}
+/* 对话顶栏保持原宽，提醒跟项目名同一行。 */
+#app #chat .crumb .approval-hint{right:0;left:auto;justify-content:center}
+#app #chat .chat-head:has(.approval-hint){flex-wrap:wrap}
+#app #chat .chat-head .approval-hint{margin-left:auto}
+#sidebar .side-top:has(.approval-hint){flex-wrap:wrap;row-gap:0}
+#sidebar .side-top .approval-hint{flex-basis:100%;text-align:left}
+#app #topbar:has(.approval-hint) .mac-btn{flex-wrap:nowrap;align-items:center;gap:4px;padding:0;min-height:44px}
+#app #topbar:has(.approval-hint) :is(.mac-name,.link-meta){white-space:nowrap;margin:0;font-size:13px;overflow:visible}
+#app #topbar:has(.approval-hint) .mac-name{font-size:14px}
+#app #ask-bar .ask-card[data-open=true]{max-height:min(calc(var(--app-h,100dvh) * .75),calc(var(--app-h,100dvh) - var(--compose,56px) - var(--start) - var(--foot) - 135px))}
+#app #ask-bar .ask-card{padding:4px 14px 9px;gap:4px}
+#app #ask-bar .ask-head{flex-wrap:nowrap;line-height:1.2;gap:4px;min-height:36px}
+#app #ask-bar .ask-count{letter-spacing:normal;word-spacing:normal;white-space:nowrap;font-family:system-ui}
+#app #ask-bar .ask-min{min-width:36px;min-height:36px;display:grid;place-content:center;line-height:1;padding:0}
+#app #ask-bar .ask-min svg{width:16px;height:16px}
+#app #ask-bar .ask-body{gap:4px;min-height:0}
+#app #ask-bar .ask-why{font-size:.825rem;line-height:1.25;margin:0;max-height:none}
+#app #ask-bar .ask-detail{max-height:none;padding:6px 8px;line-height:1.35}
+#app #ask-bar .ask-more{position:static;color:var(--amber);align-self:stretch;min-height:30px;background:none;letter-spacing:normal}
+#app #ask-bar .ask-more:not([hidden]){display:block}
+#app #ask-bar .ask-revoke{display:block;color:var(--soft);margin:6px 3px 9px}
+#app #ask-bar .ask-scope{padding:6px 8px;line-height:1.24}
+#app #ask-bar .ask-scope small{line-height:1.25}
+#app #ask-bar .ask-card:has(.ask-menu:not([hidden])) .ask-more{display:none}
+#app #ask-bar .ask-actions button{min-width:44px;min-height:44px}
+#app #ask-bar .ask-status{order:1}
+#app #ask-bar .ask-actions{order:2}
+/* 页眉和输入框先占位。消息区原来的上下内边距会把窄屏的输入框挤出窗口。 */
+#app[data-page="0"]:has(#ask-bar:not([hidden],[data-fold]) .ask-card[data-open=true]) .messages{padding-block:0}
+#app[data-page="0"]:has(#ask-bar:not([hidden],[data-fold]) .ask-card[data-open=true]) .messages.crumbed{margin-top:min(44px,8dvh)}
+@media(max-height:470px){
+  #app[data-page="0"]:has(#ask-bar:not([hidden])) .messages{padding-block:0}
+}
+
+/* 批准目标固定在卡头，保留两端可辨认的目录名，确认时也能点开。 */
+#app #ask-bar .ask-target{display:flex;min-width:0;align-items:center;min-height:36px;color:var(--w-accent);white-space:nowrap}
+#app #ask-bar .ask-target>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+#app #ask-bar .ask-target>span+span{display:flex;justify-content:flex-end}
+#app #ask-bar .ask-target bdi{flex:none}
+#app #ask-bar .ask-body>.ask-project{line-height:1.3}

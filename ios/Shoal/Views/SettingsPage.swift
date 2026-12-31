@@ -297,7 +297,9 @@ struct SettingsPage: View {
   ]
   var body: some View {
     @Bindable var s = m.settings
-    PageBody(title: T("设置"), done: { m.panel = nil }) {
+    PageBody(title: T("设置"), done: { m.panel = nil }, side: {
+      if let a = m.snap.asks.first { ApprovalLink(m:m,ask:a) { m.panel = nil; m.requestedAsk = a } }
+    }) {
       Text(T("外观与语言")).font(.headline)
       Rule()
       SegmentRow(title: "主题", value: $s.appearance, choices: [("dark", "深色"), ("light", "浅色"), ("", "跟随系统")])

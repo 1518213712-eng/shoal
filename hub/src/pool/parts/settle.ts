@@ -1,12 +1,13 @@
 import { askJobs } from "../../../../product/asks";
 import { codexOnly, type ItemOf, type Job, type Why } from "../../../../product/contract";
 import { t } from "../../../../product/i18n";
-import { clip, firstLine } from "../../engine/text";
-import { type RunEnd } from "../../engine/types";
+import { clip, firstLine, sessionGone } from "../../engine/text";
+import { INTERNAL, type RunEnd, type RunEvents } from "../../engine/types";
 import {
   ASK,
   skillList,
   dispatchNudge,
+  dispatchNow,
   DISPATCH,
   LEAD,
   TEAM,
@@ -48,14 +49,16 @@ export function refresh(ctx: PoolState, s: Saved) {
   ctx.store.saveTalk(s);
 }
 
+type Resume = boolean | "manual";
+
 // 唯一能开启总控回合的入口。手动继续和断电恢复可能没有新消息。
-export function settle(ctx: PoolState, s: Saved, resume = false) {
+export function settle(ctx: PoolState, s: Saved, resume: Resume = false) {
   if (ctx.closing) return;
   const l = lively(ctx, s),
     b = s.back,
     busy = !!l.voice || s.talk.jobs.some((j) => !j.ext && !isDone(j));
   if (!l.run && !l.starting && !l.waits.has("") && !l.halt && ctx.store.talks.has(s.talk.id)) {
-    if (resume && !b.open) return void turn(ctx, s, true);
+    if (resume && !b.open) return void turn(ctx, s, resume);
     // 停着等额度的不算：可能要等几个小时，别的活做完了先交回去
     const going = !!l.voice || s.talk.jobs.some((j) => !j.ext && !isDone(j) && !j.hold);
     if (b.queue.length || b.reply || (b.inbox.length && !going && !b.open)) return void turn(ctx, s);
@@ -84,7 +87,7 @@ export function settle(ctx: PoolState, s: Saved, resume = false) {
 }
 
 /** 总控说一轮。出了意料之外的错也要收住，不然这段对话一直显示在做，停也停不掉。 */
-async function turn(ctx: PoolState, s: Saved, again = false): Promise<void> {
+async function turn(ctx: PoolState, s: Saved, again: Resume = false): Promise<void> {
   const back: { undo?: () => void } = {};
   try {
     await speak(ctx, s, again, back);
@@ -110,22 +113,30 @@ function clearTurn(ctx: PoolState, s: Saved) {
   delete s.back.turning;
 }
 
-async function speak(ctx: PoolState, s: Saved, again: boolean, back: { undo?: () => void }): Promise<void> {
+async function speak(ctx: PoolState, s: Saved, again: Resume, back: { undo?: () => void }): Promise<void> {
   const l = lively(ctx, s),
     b = s.back,
     k = s.talk,
     p = ctx.store.project(k.project);
   if (l.run || l.starting || !p || ctx.closing) return;
+  const paused = again === "manual" ? l.guidance : undefined;
+  delete l.guidance;
   // 只合并连续且设置完全相同的消息。启动和重试期间也固定这份选择。
-  const next = (id: string) => b.deliveries?.[id] ?? k;
-  const active = (l.active = delivery(b.queue.length ? next(b.queue[0]!) : k));
+  const base = b.next ?? k, next = (id: string) => b.deliveries?.[id] ?? base;
+  const active = (l.active = delivery(b.queue.length ? next(b.queue[0]!) : base));
+  delete b.next;
+  // 分工面板可能已改了 k.model，以上一轮实际使用的模型为准。
+  const m = getMember(ctx, k.boss);
+  const previousModel = k.leads?.at(-1)?.model ?? b.boss?.model ?? k.model;
+  if (previousModel !== active.model || !Number.isSafeInteger(k.cap) || k.cap <= 0)
+    k.cap = modelCap(m, active.model);
   Object.assign(k, active);
+  if (!again) delete l.odd;
   if (again) l.priorJobs = new Set(k.jobs.filter(j => j.from >= b.round && !j.cut).map(j => j.id));
   l.starting = true;
   s.back.turning = true;
   refresh(ctx, s);
-  const solo = k.mode === "solo",
-    m = getMember(ctx, k.boss);
+  const solo = k.mode === "solo";
   if (solo) l.dispatchOff = true;
   if (!m) {
     cutTurn(ctx, s, "error", t("{name} 已被移除，请更换总控后继续", { name: k.boss }));
@@ -164,7 +175,7 @@ async function speak(ctx: PoolState, s: Saved, again: boolean, back: { undo?: ()
   for (const id of sent) {
     const it = me(ctx, s, id);
     if (it?.wait) {
-      const { wait: _, soon: __, ...rest } = it;
+      const { wait: _, soon: __, later: ___, ...rest } = it;
       ctx.store.item(k.id, { ...rest, at: Date.now() });
     }
   }
@@ -175,7 +186,6 @@ async function speak(ctx: PoolState, s: Saved, again: boolean, back: { undo?: ()
   }
   const said = sent.map((id) => me(ctx, s, id)).filter((x) => !!x),
     members = ctx.o.accounts.members();
-  k.cap = modelCap(m, k.model);
   // 这一轮总控用的模型和强度：和上一条不一样才记一条，总览里靠它写「当时用的是哪个」
   const was = k.leads?.at(-1);
   if (
@@ -213,15 +223,39 @@ async function speak(ctx: PoolState, s: Saved, again: boolean, back: { undo?: ()
   }
   delete b.lastMode;
   const lanesForTurn = solo ? [] : lanesOf(ctx, k),
-    jobsBefore = k.jobs.length,
-    previousSteps = l.ownSteps ?? 0;
-  const nudge =
-    !solo &&
-    previousSteps >= 12 &&
-    lanesForTurn.some((lane) => [...lane.team, ...lane.spare].some((slot) => usable(ctx, slot.who, slot.model)))
-      ? dispatchNudge(previousSteps)
-      : "";
+    jobsBefore = k.jobs.length;
+  // 手动继续会重开回合，只有原请求留下计数且没夹带新消息时才接着算。
+  const watch = !solo && (again ? !!paused && !sent.length : said.length > 0) &&
+    !reply && !got.length && !hush.length &&
+    !k.jobs.some(j => !j.ext && (!isDone(j) || j.from >= b.round));
+  const available = () => {
+    const lanes = lanesOf(ctx, k);
+    return lanes.length > 0 && (lanes.some(lane => [...lane.team, ...lane.spare].some(slot => usable(ctx, slot.who, slot.model))) ||
+      ctx.o.accounts.members().some(m => m.agent?.call && usable(ctx, m.id)));
+  };
+  const nudge = watch && l.ownSteps && available() ? dispatchNudge(l.ownSteps) : "";
+  delete l.ownSteps;
+  const calls = new Set<string>();
+  const guidance = paused ?? { steps: 0, nextCheck: 5, attempts: 0, confirmed: 0 };
+  if (watch) l.guidance = guidance;
+  const work: RunEvents["step"] = (id, verb, what) => {
+    if (l.halt || ctx.closing || l.dispatchOff || k.mode !== "split" || k.jobs.length !== jobsBefore) return;
+    if (verb === "think" || calls.has(id) ||
+        /^(?:.*__)?read_skill\b/i.test(what) ||
+        (verb === "tool" && /^(?:.*__)?(?:ToolSearch|TodoWrite|TaskCreate|TaskUpdate|update_plan|dispatch)\b/i.test(what)) ||
+        (verb === "read" && /(?:^|[/\\])SKILL\.md(?:$|\s)/i.test(what))) return;
+    calls.add(id);
+    guidance.steps++;
+    if (guidance.steps < guidance.nextCheck || guidance.attempts >= 2 || b.open || b.reply || b.queue.length || l.unheard.length ||
+        (l.dispatching && !l.dispatching.signal.aborted) ||
+        ctx.asks.some(a => a.talk === k.id) || !available()) return;
+    // 先占次数，兼容同步回执。拒收、没回显与已读未派都只再试一次。
+    guidance.nextCheck = guidance.steps + 5;
+    guidance.attempts++;
+    l.run?.say(dispatchNow(guidance.attempts > 1), INTERNAL);
+  };
   let end: RunEnd = { ok: false, why: "error" },
+    odd = false,
     scribe!: Scribe;
   for (let retry = 0; ; retry++) {
     const fresh = !b.boss?.id || b.boss.who !== k.boss,
@@ -337,6 +371,8 @@ async function speak(ctx: PoolState, s: Saved, again: boolean, back: { undo?: ()
         return parts.filter(Boolean).join("\n\n");
       },
       accepted: delivered,
+      work: watch ? work : undefined,
+      reminded: (ok) => { if (ok && guidance.confirmed < guidance.attempts) guidance.confirmed++; },
       compact: () => {
         // 即使这一轮随后中断，回滚时也不能恢复压缩前的记录。
         compacted = true;
@@ -379,14 +415,21 @@ async function speak(ctx: PoolState, s: Saved, again: boolean, back: { undo?: ()
     for (const f of scribe.files) l.files.add(f);
     // 插进去的话它没来得及读就结束了：放回去，下一轮开头再说
     b.queue.unshift(...l.unheard.splice(0));
-    // 那家的会话找不到了（清理过、坏了）：它一个字没回，就带着结论新开一次
-    if (!end.ok && !end.stopped && !end.rejected && !end.signal && !end.silent && end.why === "error" && !scribe.any && (!sent.length || sent.every(id => b.sent?.includes(id))) && k.jobs.length === jobsBefore && !fresh && !retry && !l.halt) {
+    // 一个字没回就断了。那家说会话没了（清理过、坏了），就带着结论新开一次；没这么说的先在原会话重试，两次都不行才当它坏了
+    odd = !end.ok && !end.stopped && !end.rejected && !end.signal && !end.silent && end.why === "error" && !scribe.any && (!sent.length || sent.every(id => b.sent?.includes(id))) && k.jobs.length === jobsBefore && !fresh && !retry && !l.halt;
+    if (odd && (sessionGone(end) || (l.odd ?? 0) >= 2)) {
+      ctx.o.log("原会话接不上，带着结论换新会话");
+      delete l.odd;
       delete nat.id;
       continue;
     }
     break;
   }
-  l.ownSteps = solo || k.jobs.length !== jobsBefore ? 0 : scribe.count;
+  if (l.halt !== "you" || l.dispatchOff || k.mode !== "split" || k.jobs.length !== jobsBefore ||
+      b.queue.length || b.reply || b.inbox.length || b.quiet?.length) delete l.guidance;
+  // 不能中途收话的引擎只在下次自然发话时补提示，不为此唤醒或打断总控。
+  if (watch && end.ok && !end.stopped && !l.halt && !l.dispatchOff && k.mode === "split" && k.jobs.length === jobsBefore &&
+      (guidance.steps >= 12 || guidance.confirmed < guidance.attempts) && available()) l.ownSteps = guidance.steps;
   clearTurn(ctx, s);
   if (!end.ok && !scribe.any && k.jobs.length === jobsBefore) undo();
   delete b.sent;
@@ -398,10 +441,12 @@ async function speak(ctx: PoolState, s: Saved, again: boolean, back: { undo?: ()
   if (scribe.last) k.end = clip(firstLine(scribe.last), 300);
   if (end.ok) progress(ctx, s);
   if (end.ok || end.stopped) l.retries.delete("");
+  if (end.ok || end.stopped || scribe.any) delete l.odd;
   if (!end.ok) {
     if (!end.stopped && !l.halt) {
-      if (!ctx.closing && reconnect(ctx, s, end)) return;
+      if (!ctx.closing && reconnect(ctx, s, end, undefined, odd)) return;
       l.retries.delete("");
+      if (end.crowded) return cutTurn(ctx, s, "error", end.error ?? "");
       if (end.why === "net") return cutTurn(ctx, s, "net", t("连续重试三次仍无法连接，请稍后再试"));
       if (end.why === "login") return cutTurn(ctx, s, "error", t("多次重连仍无法确认登录状态，请稍后再试"));
       if (end.why === "plan") ctx.o.accounts.barred?.(k.boss, t("当前套餐不支持此项"));

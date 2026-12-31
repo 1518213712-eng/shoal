@@ -1,15 +1,17 @@
 {
   "mac": {
-    "version": "0.3.5",
-    "url": "https://github.com/1518213712-eng/shoal/releases/download/v0.3.5/Shoal-0.3.5-arm64.dmg",
+    "version": "0.3.7",
+    "url": "https://github.com/1518213712-eng/shoal/releases/download/v0.3.7/Shoal-0.3.7-arm64.dmg",
     "size": "107 MB",
     "minOS": "macOS 13",
-    "arch": "Apple 芯片"
+    "arch": "Apple 芯片",
+    "sha256": "9ff4e8eec13335ecf0c2d4dd42ceb0b3765468bff5cc4754decf0badeafa9b99"
   },
   "iphone": {
-    "version": "0.3.5",
-    "url": "https://github.com/1518213712-eng/shoal/releases/download/v0.3.5/Shoal-0.3.5-unsigned.ipa",
+    "version": "0.3.7",
+    "url": "https://github.com/1518213712-eng/shoal/releases/download/v0.3.7/Shoal-0.3.7-unsigned.ipa",
     "size": "22 MB",
-    "minOS": "iOS 26"
+    "minOS": "iOS 26",
+    "sha256": "125afec3d9f92995e377bcfae9d4f163178dfe190c04166e77cb17491b2cd0df"
   }
 }

@@ -3,9 +3,9 @@ import { computer } from "./computer";
 import { search } from "./search";
 import type { DeskJob, DeskTalk as Story } from "../../../product/desk";
 import { can, connection, desk } from "./api";
-import { dye } from "../fish";
+import { quotaEntry } from "./quota";
 import { watchJobs, job } from "./job";
-import { countOf, effortName, holdText, modelOf, quotaOf, since, stand, tally, whyText } from "./facts";
+import { countOf, effortName, holdText, modelOf, since, stand, tally, whyText } from "./facts";
 import { kin, clock } from "../look/marks";
 import { label, shelf } from "./shelf";
 import { notifications } from "./notify";
@@ -50,6 +50,7 @@ export function sidebar(list: Story[], current: string, home: string, doors: Doo
     const halt=s.state==="hold"?t("等待额度恢复"):s.state==="cut"?whyText(s.why)||s.now||t("断点"):"";
     const b=button([s.title,s.now].filter(Boolean).join(", "),()=>open(s.id),"side-item",s.state==="ask"?fin():face(s.face,s.state==="work"),
       el("div","grow",el("b","",s.title),small([s.boss,t("总控")].filter(Boolean).join(" · "))),busy?el("em","work"):"");
+    b.dataset.approvalTalk=s.id;
     if(halt) b.querySelector("small")!.append(" · ",el("span",s.state==="cut"?"lost":"",halt));
     if(busy&&from!==undefined) b.querySelector("small")!.append(" · ",clock(from));
     holdMenu(b,()=>actions(s),true);
@@ -79,16 +80,7 @@ export function sidebar(list: Story[], current: string, home: string, doors: Doo
     area.append(children);
   }
   if(entries.length>6) area.append(button(full?t("收起"):t("还有 {n} 段").replace("{n}",String(entries.length-shown.length)),()=>{full=!full;draw();},"fold"));
-  const bars=el("div","quota",el("span","sub",t("额度")));
-  for(const m of desk.members) {
-    const value=quotaOf(m);
-    if(value===undefined) continue;
-    const meter=dye(el("i","meter"),m.face);
-    meter.style.setProperty("--value",value+"%");
-    const unit=row(face(m.face),meter);
-    unit.setAttribute("aria-label",m.name+" "+t("额度")+" "+value+"%");
-    bars.append(unit);
-  }
+  const bars=quotaEntry();
   const foot=el("div","side-foot");
   const link=(name:Word,key:Glyph,action:()=>void)=>foot.append(button(t(name),action,"tool",icon(key),t(name)));
   if(can("power")) link("电脑","display",computer);
@@ -101,7 +93,6 @@ export function sidebar(list: Story[], current: string, home: string, doors: Doo
   if(can("notify")&&!window.shoalFar) link("提醒","bell",notifications);
   link("设置","gear",settings);
   const from=previous?.offsetTop;
-  bars.hidden=bars.childElementCount<2;
   root.replaceChildren(top,area,bars,foot);
   area.scrollTop=old;
   const next=area.querySelector<HTMLElement>(".side-item[aria-current]");

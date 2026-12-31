@@ -7,10 +7,12 @@ export type Duty =
   | { do: "lap"; rect: Rect; pace: number } // 在自己那道里来回游
   | { do: "roam"; rect: Rect; pace: number } // 整池随便游
   | { do: "drift"; y: number; pace: number; span: number } // 沿池底往右慢慢游，出了右边从左边再进来
-  | { do: "hold"; x: number; y: number; face?: number; still?: boolean }; // 停在一处，脸默认朝右；still 是连尾巴都几乎不动
+  | { do: "hold"; x: number; y: number; face?: number; still?: boolean; travel?: number }; // 停在一处，脸默认朝右；still 是连尾巴都几乎不动
 
 export interface Swimmer extends Shark {
   key: string;
+  paused?: boolean;
+  recentSteps?: number;
   duty: Duty;
   want: number; // 想长到多长
   dir: 1 | -1;
@@ -41,7 +43,7 @@ export function enterLane(s: Swimmer, still: boolean) {
 
 /** 一条小鱼就是一步活；一群小鱼就是派出去或交回来的一件活。 */
 export interface Bait { x: number; y: number; vx: number; vy: number; color: string; gone: boolean; age: number; onEat?: () => void }
-export interface School { from: string; to: string; t: number; label: string; seeds: number[]; onArrive?: () => void; at: { x: number; y: number } }
+export interface School { from: string; to: string; t: number; label: string; seeds: number[]; onArrive?: () => void; at: { x: number; y: number }; origin?: { x: number; y: number }; start?: number }
 
 export class Pool {
   time = 0;
@@ -87,9 +89,10 @@ export class Pool {
     s.bait ??= b;
   }
 
-  send(from: string, to: string, label: string, onArrive?: () => void) {
+  origin?: (from: string, to: string) => School["origin"];
+  send(from: string, to: string, label: string, onArrive?: () => void, origin = this.origin?.(from, to)) {
     const a = this.get(from);
-    this.schools.push({ from, to, label, t: 0, seeds: Array.from({ length: 9 }, () => rand(0, 1)), onArrive, at: { x: a?.nodes[0] ?? 0, y: a?.nodes[1] ?? 0 } });
+    this.schools.push({ from, to, label, origin, start: origin && performance.now(), t: 0, seeds: Array.from({ length: 9 }, () => rand(0, 1)), onArrive, at: origin ?? { x: a?.nodes[0] ?? 0, y: a?.nodes[1] ?? 0 } });
   }
 
   // 切换对话和停止动效都要兑现回调，旧任务的文字不能带到下一段。
@@ -114,11 +117,12 @@ export class Pool {
     for (const c of this.schools) {
       const a = this.get(c.from), b = this.get(c.to);
       if (!b) { c.t = 2; c.onArrive?.(); continue; }
-      c.t += dt / 1.9;
+      c.t = c.start === undefined ? c.t + dt / 1.9 : Math.min(1, (performance.now() - c.start) / 520);
       const k = c.t < 0.5 ? 2 * c.t * c.t : 1 - (2 - 2 * c.t) ** 2 / 2;
-      const ax = a?.nodes[0] ?? c.at.x, ay = a?.nodes[1] ?? c.at.y;
-      const bow = Math.sin(Math.min(1, k) * Math.PI) * 46;
-      c.at = { x: ax + (b.nodes[0] - ax) * k + bow, y: ay + (b.nodes[1] - ay) * k };
+      const ax = c.origin?.x ?? a?.nodes[0] ?? c.at.x, ay = c.origin?.y ?? a?.nodes[1] ?? c.at.y;
+      const bow = Math.sin(Math.min(1, k) * Math.PI) * (c.origin ? -32 : 46);
+      const target = b.nodes[0] - (c.origin ? b.length / 2 : 0);
+      c.at = { x: ax + (target - ax) * k + bow, y: ay + (b.nodes[1] - ay) * k };
       if (c.t >= 1) { this.events.push({ kind: "splash", x: b.nodes[0], y: b.nodes[1] }); c.onArrive?.(); }
     }
     this.schools = this.schools.filter((c) => c.t < 1);
@@ -129,6 +133,16 @@ export class Pool {
     s.length += (s.want - s.length) * Math.min(1, dt * 2.2);
     const L = s.length;
     const d = s.duty;
+    // 行内鱼只沿水平线活动，转弯半径比泳道还大时也不能碰到文字。
+    if (d.do === "hold" && d.travel !== undefined) {
+      if (!d.still && !s.paused) {
+        const rate = 1 + Math.min(1.5, (s.recentSteps ?? 0) / 8);
+        s.phase += dt * 2.4 * rate;
+        const x = Math.round(d.x + Math.sin(s.phase * .34 + s.seed) * d.travel), dx = x - n[0];
+        for (let i = 0; i < n.length; i += 2) n[i] += dx;
+      }
+      return;
+    }
     let tx = 0, ty = 0, pace = 40, agility = 1.6;
 
     if (d.do === "hold") {

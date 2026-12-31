@@ -24,6 +24,8 @@ const api: Shell = {
   drag: (path) => void call("drag", path), saveAs: (path, name) => call("saveAs", path, name) as ReturnType<NonNullable<Shell["saveAs"]>>,
   run: (cmd, cwd) => call("run", cmd, cwd) as ReturnType<NonNullable<Shell["run"]>>,
   web: (site) => void call("web", site), webOut: (site) => void call("web:out", site),
+  onGlance: fn => { ipcRenderer.on("glance:change", () => fn()); },
+  takeGlance: () => ipcRenderer.sendSync("glance:take"),
   onGo: (fn) => void ipcRenderer.on("go", (_e, id: string) => fn(id)),
 };
 contextBridge.exposeInMainWorld("shark", api);

@@ -60,3 +60,17 @@ dialog.reader { color: var(--desk-ink); background: var(--sheet); border-color: 
   .reader [data-read] { padding:9px 8px; }
   .reader footer small { flex: 1 0 100%; padding-inline:8px; }
 }
+
+.reader .code-line > i { font-variant-numeric:tabular-nums }
+.reader .code-line.target-line { background:var(--on); box-shadow:inset 3px 0 var(--w-accent) }
+.reader .target-line > i { color:var(--ink) }
+.reader .source.at-line { background:linear-gradient(var(--on),var(--on)) 0 var(--target-y) / 100% 1lh no-repeat; white-space:pre; overflow:visible }
+
+.reader header strong { display:flex; min-width:0 }
+.reader header strong span { overflow:hidden; text-overflow:ellipsis; flex-shrink:1 }
+.reader .reader-wait { animation:reader-wait 1ms .2s backwards }
+.reader .reader-wait::after {
+  content:""; display:block; width:96px; height:8px; margin-top:12px;
+  background:repeating-linear-gradient(90deg,var(--soft) 0 8px,transparent 8px 12px)
+}
+@keyframes reader-wait { from { visibility:hidden } }

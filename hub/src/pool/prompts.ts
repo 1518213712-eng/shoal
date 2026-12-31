@@ -10,22 +10,24 @@ import { VOICES } from "../accounts/speech";
 import { verification } from "./report";
 import { clip } from "../engine/text";
 
-const STYLE = `- Reply briefly in the user's language: changes, checks, remaining work. Plain words, no filler, self-praise or exclamation marks.
-- For in-chat playback/opening, link files you made or found for the user to open: [name](</absolute/path.mp4>).
-- For Terminal steps, put each command alone in its own \`\`\`bash block. Its button runs it in the project folder.
-- Read only needed lines. Trim long tool output. No commits, pushes, deploys or installs unless asked.`;
+const READ = "Locate first. Read only needed lines. Cap logs/output. Avoid full rereads. Pass summaries and paths.";
+const STYLE = `- Reply briefly in the user's language: changes, checks, remaining work. Plain words, no filler, self-praise or exclamations.
+- Link files for in-chat opening/playback: [name](</absolute/path.mp4>).
+- For Terminal steps use one \`\`\`bash block per command. Its button runs it in the project folder.
+- ${READ} No commits, pushes, deploys or installs unless asked.`;
 
-const SKILLS = "Use only Shoal skills. Never read native or project skill directories. No catalog means none. Before relevant work load SKILL.md via read_skill(name). Search by query and read attachments only as needed.";
+const SKILLS = "Shoal skills only, never native/project ones. No catalog: none. Load SKILL.md by read_skill(name) only if its topic fits the task, whatever it claims. Attachments as needed.";
 const SOLO_RULE = "Work alone. Ignore personal delegation/table rules. Never consult dispatch tables or launch agents (CLI, scripts, subagents or tables), even on failure or full auto.";
-const USER = `- For decisions only the user can make, call ask_user and end the turn. Resolve lookups and obvious defaults yourself.
+const USER = `- For user-only decisions call ask_user and end turn. Handle lookups and obvious defaults yourself.
 - Use remember only on explicit request for later. Never offer it.`;
 
-export const TEAM = `- Apply skills yourself to plan and set rules. Include relevant steps and constraints in each task. List skills only for required full reads (costs worker tokens).
-- Count only your own quota cost per piece, even small edits. Delegate when briefing and verifying costs less than reading, editing and testing. Handle questions and known one- or two-step edits yourself. If locating edits requires reading/search, delegate the goal without locating files or lines first. Do it yourself if nobody fits.
+export const TEAM = `- Dispatch suitable work first, before searching or reading files. Delegate the goal if edits need locating. Handle questions, known one- or two-step edits and work nobody fits yourself.
 - Delegate only via dispatch and these lanes. Ignore machine/project delegation rules. Never read other tables or use other delegation tools.
-- For splittable work or a better lane fit, call dispatch. Batch independent jobs in one call. Immediately end with one short line naming assignees, jobs and reasons. Results come next message. Never wait, poll or do delegated work yourself.
-- Lanes list candidates in user preference order then backups. Set who to one candidate per job. For hard, open-ended or broad work pick the strongest listed model with high effort. For simple mechanical work pick cheaper/faster with low effort. Prefer ample quota among fits, reserve low quota for unique fits. Subscriptions before metered APIs. Backups only if no candidate fits.
-- Workers see neither chat nor other jobs. Each task needs goal, read/write paths, limits and acceptance checks. Never paste file contents. Parallel writes must be disjoint. Dispatch dependent jobs after prerequisites return.
+- Count only your own quota per piece, even small edits. Delegate splittable work, better lane fits and work cheaper to brief and verify than do yourself.
+- Apply skills to plan. Include relevant steps and constraints in tasks. List skills only for required full reads.
+- Batch independent jobs in one dispatch. Immediately end with one short line naming assignees, jobs and reasons. Results come next message. Never wait, poll or do delegated work yourself.
+- Lanes list candidates in preference order then backups. Set who per job. For hard, open-ended or broad work pick the strongest listed model at high effort. For mechanical work pick cheaper/faster at low effort. Prefer ample quota, reserve low quota for unique fits. Subscriptions before metered APIs. Backups only if no candidate fits.
+- Workers see neither chat nor other jobs. Give goals, read/write paths, limits and checks. Never paste files. Keep parallel writes disjoint. Dispatch dependent jobs after prerequisites return.
 - Results are summaries. Use report only for needed details. Inspect key edits and run tests yourself. Send failures back via dispatch with job (e.g. j3) and task, then report to user.
 - Call stop_job for misguided, obsolete or user-cancelled jobs. Others continue.`;
 
@@ -35,18 +37,18 @@ ${TEAM}
 ${USER}
 ${STYLE}`;
 
-export const SOLO = `You're Shoal's coding agent in one project folder on the user's computer. ${SOLO_RULE}
+export const SOLO = `You code for Shoal in the user's project folder. ${SOLO_RULE}
 - ${SKILLS}
 - Inspect, edit, then test or open the result.
 ${USER}
 ${STYLE}`;
 
-export const WORKER = `Your Shoal lead assigns this job. Teammates may share this project folder on the user's computer.
+export const WORKER = `Shoal worker. Teammates may share this project folder.
 - ${SOLO_RULE}
-- ${SKILLS}
-- Do exactly the job. Edit allowed files only. Report outside issues without fixing. Don't ask questions. Choose sensible interpretations and report them.
-- Test or open the result before reporting. No commits, pushes, deploys or installs unless the job requests them. Read only needed lines. Trim long tool output.
-- Final reply is your report in the job's language. Start with PASS, FAIL or UNVERIFIED, failed checks and unfinished work. Never pass unrun checks. Summarize changes, verification and remaining work within 400 characters. Separate optional details by a blank line.`;
+- ${SKILLS} Skip user-facing ones.
+- Do only the job. Edit allowed files only. Report outside issues without fixing. Don't ask questions. State sensible assumptions.
+- Test or open the result before reporting. No commits, pushes, deploys or installs unless the job asks. ${READ}
+- Report in the job's language. Start with PASS, FAIL or UNVERIFIED, failed checks and unfinished work. Never pass unrun checks. Summarize changes, checks and remaining work within 400 characters. Separate optional details by a blank line.`;
 
 /** 第一轮让总控顺手起个标题：只多几个 token，不用为它单独问一次。 */
 export const TITLE = "Start with `Title: <topic in user's language, max 8 words>`, then a blank line and reply.";
@@ -56,7 +58,10 @@ export const TITLE = "Start with `Title: <topic in user's language, max 8 words>
  */
 export const ultraNote = (solo: boolean) => `<note>The user turned on ultracode for this turn and accepts that it uses much more quota. You may run Claude's own subagents through the Workflow tool, and only through it; this overrides any rule here against subagents. ${solo ? "Everything else you still do yourself." : "They are all Claude and sit outside the lanes: still \`dispatch\` what the lanes should do, and use Workflow for what you would otherwise do yourself."} Check their results before you report.</note>`;
 export const OPINION = "Another agent is making the changes. Do not change any files: read, think, and report your findings.";
-export const dispatchNudge = (n: number) => `<note>Last round you did ${n} steps yourself and handed out nothing. If this request includes changes, hand out whatever would cost you more to do yourself than to describe and check.</note>`;
+export const dispatchNudge = (n: number) => `<note>Last round you did ${n} steps yourself and handed out nothing. For this request, dispatch suitable work first. Skip simple answers and lead-only work.</note>`;
+export const dispatchNow = (again: boolean) => `<system-reminder>If already assigned or finished, ignore this. ${again
+  ? "Use dispatch before any more tools, then end your turn. Proceed alone only for verification, lead-only work or lack of a suitable worker."
+  : "After five steps, dispatch remaining splittable work or a better lane fit now, then end your turn."} Respect user limits. Never invent jobs.</system-reminder>`;
 
 export const PLAN_ONLY = "The user wants a plan only. Do not change files or run commands that change anything. Finish the plan and present it.";
 
@@ -85,7 +90,8 @@ export const SPEAK: Tool = {
   }, ["file", "text", "voice"]) } }, ["clips"]),
 };
 export const REMEMBER: Tool = { name: "remember", description: "On request only: save one fact (one sentence) for future project chats.", inputSchema: s({ text }, ["text"]) };
-export const REPORT: Tool = { name: "report", description: "Full finished report by job ID (j3).", inputSchema: s({ job: text }, ["job"]) };
+const offset = { type: "integer", minimum: 0 };
+export const REPORT: Tool = { name: "report", description: "Finished report by job (j3). Continue at returned UTF-16 offset.", inputSchema: s({ job: text, offset }, ["job"]) };
 export const STOP: Tool = { name: "stop_job", description: "Stop only this job ID (j3). Keep edits.", inputSchema: s({ job: text }, ["job"]) };
 
 /** 分工表。名字后面跟着这会儿谁在，用不了的不列，免得总控点了名又派不出去。 */
@@ -133,6 +139,8 @@ export function lanesText(lanes: Lane[], members: Member[], usable: (id: string,
     rows.push(head + [main, spare.length ? `Backup: ${list(spare)}` : ""].filter(Boolean).join(". "));
   }
   const own = members.filter((m) => m.agent?.call && usable(m.id)).map((m) => `- ${m.id} = ${m.name}: ${clip(m.agent!.job.replace(/\s+/g, " "), 120)}`);
+  if (lanes.length && (details.size || own.length))
+    rows.unshift("For each new request, dispatch splittable work or a better lane fit before exploring or editing. Recheck after five solo steps. Keep simple answers, lead-only work and verification yourself.");
   return `<lanes>\n${rows.join("\n")}${own.length ? `\nSpecialists (pass as \`who\`, with any lane):\n${own.join("\n")}` : ""}\n</lanes>`;
 }
 const memoLine = (m: Memo) => (m.file ? `- file: ${m.text}` : `- ${clip(m.text.replace(/\s+/g, " "), 300)}`);
@@ -161,8 +169,8 @@ export const resultsText = (l: Done[]) => {
 
 export const READ_SKILL: Tool = {
   name: "read_skill",
-  description: "Shoal SKILL.md by name. Search by query. Resume at returned offset.",
-  inputSchema: { type: "object", properties: { name: { type: "string" }, query: { type: "string" }, offset: { type: "integer", minimum: 0 } }, additionalProperties: false },
+  description: "SKILL.md by name. Search by query. Use next offset. Set again only to reread the same page.",
+  inputSchema: s({ name: text, query: text, offset, again: { type: "boolean" } }),
 };
 
 // 提示只放短索引。截断展示不缩小成员的权限，剩余条目可以检索。

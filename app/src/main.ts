@@ -16,10 +16,11 @@ import "./parts/events";
 import { watchTheme } from "./parts/theme";
 import { layout, listen, resize, paint } from "./water";
 import { drawRows } from "./parts/pool";
-import { ACT } from "./parts/actions";
+import { bindGlance } from "./glance";
+import { ACT, showPending } from "./parts/actions";
 import { t as tr } from "../../product/i18n";
 import { $ } from "./bits";
-import { onFail } from "./data";
+import { onFail, refresh } from "./data";
 import { toast } from "./parts/notice";
 import { ui } from "./act";
 import { fixed, drawAll, loop } from "./parts/loop";
@@ -38,7 +39,7 @@ import { onCmd } from "./cmd";
 import { onFiles } from "./files";
 import { drawBox } from "./parts/composer";
 import { drawTalk, chatView } from "./parts/chat";
-import { shell, connect } from "./live";
+import { A, link, shell, connect } from "./live";
 import { see } from "./parts/pages";
 
 listen(drawRows, (id) => ACT.shark!(id, document.body));
@@ -137,6 +138,16 @@ shell?.onGo((id) => see(id));
 drawAll();
 initComputers(drawSide, redrawPair);
 initTray(drawSide, (x) => toast(x));
-connect();
+const glanceReady = bindGlance(shell, () => link.on, A,
+  () => { refresh(); ACT.new!("", document.body); },
+  asks => { refresh(); showPending(asks); });
+connect(glanceReady);
 follow();
 requestAnimationFrame(loop);
+
+// 错误留到用户关闭，分工表的尺寸仍在提示后更新。
+import { notice } from "./parts/notice";
+onFail(m => {
+  notice(m, "error");
+  if (S.table) layout();
+});

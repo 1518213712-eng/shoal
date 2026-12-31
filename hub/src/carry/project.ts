@@ -1,3 +1,4 @@
+import { disks } from "../disk";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -66,33 +67,31 @@ function attachment({ talk, thread, pasted }: Conversation, name: string) {
 }
 
 /** 这段对话准看、准存的文件。sent 是自己发的附件，不在项目里。 */
-export function permitted(context: Conversation | undefined, id: string, name: string) {
+export async function permitted(context: Conversation | undefined, id: string, name: string) {
   if (!context || context.talk.id !== id || context.talk.gone === "deleted") throw denied();
   const { root, pasted } = context, attached = attachment(context, name), sent = attached !== undefined;
   const base = sent ? pasted! : root, rel = attached ?? relative(root, name);
   if (!rel || !path.isAbsolute(base) || !sent && !allowed(context, rel)) throw denied();
-  // 项目把附件目录包在里面时，话里提一句也不能拿到别的对话的附件。
-  if (!sent && pasted && path.join(real(root), rel).toLowerCase().startsWith((real(pasted) + path.sep).toLowerCase())) throw denied();
+  if (!sent && pasted) {
+    const dir = (await disks.info(root))?.real ?? root;
+    if (path.join(dir, rel).toLowerCase().startsWith((real(pasted) + path.sep).toLowerCase())) throw denied();
+  }
   try {
-    const file = checkedPath(base, rel, sent), st = fs.lstatSync(file);
-    if (sent && (!st.isFile() || st.nlink !== 1)) throw denied();
-    return { file, sent };
+    const st = await checkedPath(base, rel, sent);
+    if (sent && !st.file) throw denied();
+    if (!sent && pasted && st.real.toLowerCase().startsWith((real(pasted) + path.sep).toLowerCase())) throw denied();
+    return { file: st.real, st, sent };
   } catch (e) {
     if (["ENOENT", "ENOTDIR"].includes((e as NodeJS.ErrnoException).code ?? "")) throw new Gone(t("文件已经不在了"));
-    throw e;
+    throw denied();
   }
 }
 
-export function checkedPath(base: string, rel: string, own = false) {
-  if (relative(base, rel, own) !== rel || !fs.lstatSync(base).isDirectory()) throw denied();
-  const root = fs.realpathSync.native(base);
-  if (root === "/" || root === os.homedir() ||
+export async function checkedPath(base: string, rel: string, own = false, exact = false) {
+  if (relative(base, rel, own) !== rel) throw denied();
+  const st = await disks.check(base, rel, exact);
+  const root = st.real.slice(0, -rel.length - 1);
+  if (!root || root === os.homedir() ||
       root.split("/").some(p => /^\.(ssh|aws|kube|gnupg|docker|cloudflared|azure|config|codex|claude|gemini|grok)$/i.test(p))) throw denied();
-  let file = root;
-  for (const part of rel.split("/")) {
-    file = path.join(file, part);
-    if (fs.lstatSync(file).isSymbolicLink()) throw denied();
-  }
-  if (fs.realpathSync.native(file) !== file || path.relative(root, file) !== rel) throw denied();
-  return file;
+  return st;
 }

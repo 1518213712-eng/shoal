@@ -50,8 +50,8 @@
 
 ```
 ios/build-ipa.sh               # 两份没用证书签过的：
-                               #   dist/ios/Shoal-0.3.5-unsigned.ipa            带小组件
-                               #   dist/ios/Shoal-0.3.5-no-widget-unsigned.ipa  不带，别的都一样
+                               #   dist/ios/Shoal-0.3.7-unsigned.ipa            带小组件
+                               #   dist/ios/Shoal-0.3.7-no-widget-unsigned.ipa  不带，别的都一样
 ios/build-ipa.sh ABCDE12345    # 用这个团队签名。要先在 Xcode 里登录过账号，并用它装过一次
 ```
 

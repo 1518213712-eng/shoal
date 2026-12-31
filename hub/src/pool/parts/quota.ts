@@ -1,7 +1,6 @@
 import { choice } from "../../language";
-import fs from "node:fs";
 import { backAt, quotaDeadline, watchQuota } from "./quotaWait";
-import { type Job, type Slot, type Why } from "../../../../product/contract";
+import { type Ask, type Job, type Slot, type Why } from "../../../../product/contract";
 import { t } from "../../../../product/i18n";
 import { clip, str } from "../../engine/text";
 import { type RunEnd } from "../../engine/types";
@@ -101,6 +100,18 @@ function summary(plans: Plan[]) {
   return lines.join("\n");
 }
 
+// 只看按钮文字分不出同名候补。回话前再核对一次实际接手的成员和模型。
+const batchKeys = new WeakMap<Ask,string>();
+const moved = new WeakSet<Job>();
+export function refreshBatch(ctx:PoolState, a:Ask, rebind = false) {
+  const s = ctx.store.talks.get(a.talk);
+  if (!s || !a.batch) return;
+  const plans = [...ctx.plans.values()].filter(p=>p.s===s && !p.job.cut && p.job.state!=="done" &&
+    (a.batch==="failure" ? p.job.blocked : p.job.who===a.who && p.quotaAsk));
+  if (rebind) for (const p of plans) moved.add(p.job);
+  card(ctx,s,plans,a.batch==="quota" ? a.who : undefined);
+}
+
 // 一个等待者对应一张卡。增减任务时连同选项和回调一起替换，避免同一张卡留下旧的候补。
 function card(ctx: PoolState, s: Saved, plans: Plan[], quotaWho?: string) {
   const batch = quotaWho === undefined ? "failure" : "quota";
@@ -112,15 +123,19 @@ function card(ctx: PoolState, s: Saved, plans: Plan[], quotaWho?: string) {
   }
   const { job } = first, block = job.blocked, n = plans.length;
   const name = getMember(ctx, job.who)?.name ?? job.who;
-  const targets = plans.map(p => nextOf(ctx, p, p.job.blocked?.why)?.m);
+  const choices = plans.map(p => nextOf(ctx, p, p.job.blocked?.why));
+  const targets = choices.map(x=>x?.m);
   const next = targets.every(m => m?.id === targets[0]?.id) ? targets[0] : undefined;
   const running = plans.some(p => p.quotaAsk?.running);
   const until = quotaWho && (running ? backAt(ctx, job.who, first.slot.model) : job.hold?.until);
+  // 仅改绑后的等待需要重新展示目录，重算候补时也要保留。
+  const folders = plans.some(p => moved.has(p.job)) ? [...new Set(plans.map(p => rootOf(ctx,p)))] : [];
   const ask = choice({
-    id: old?.id ?? newId("a"), at: old?.at ?? Date.now(), kind: "choice",
+    id: newId("a"), at: old?.at ?? Date.now(), kind: "choice",
     project: s.talk.project, talk: s.talk.id, by: s.talk.boss, who: job.who,
     job: job.id, jobs: plans.map(p => p.job.id), batch,
   }, () => {
+    const location = folders.length ? t("继续执行的文件夹：{folders}", {folders:folders.join(t("、"))}) + "\n" : "";
     const stay = block
       ? { title: n > 1 ? t("全部由原成员继续") : t("继续由 {name} 执行", { name }), why: t("保留原会话、模型和推理设置") }
       : { title: t("等额度恢复后继续"), why: until ? t("预计 {at} 恢复，届时由它接着做", { at: when(until) }) : t("恢复时间未知，每半小时重试一次") };
@@ -135,16 +150,22 @@ function card(ctx: PoolState, s: Saved, plans: Plan[], quotaWho?: string) {
     });
     if (block) return {
       title: n > 1 ? t("{n} 份任务已中断", { n }) : t("{name} 的任务已中断：「{title}」", { name, title: job.title }),
-      why: n > 1 ? summary(plans) : [t("原成员：{name}", { name }), t("失败原因：{reason}", { reason: block.error ?? block.why })].join("\n"),
+      why: location + (n > 1 ? summary(plans) : [t("原成员：{name}", { name }), t("失败原因：{reason}", { reason: block.error ?? block.why })].join("\n")),
       options,
     };
     return {
       title: n > 1 ? t("{name} 额度已用尽，涉及 {n} 份任务", { name, n })
         : t(running ? "{name} 额度已用尽，「{title}」仍在进行" : "{name} 额度已用尽，「{title}」做到一半停下了", { name, title: job.title }),
-      why: running ? t("未选择时继续执行，中断后再等待额度恢复") : t("未选择时默认等待，额度恢复后自动继续"),
+      why: location + (running ? t("未选择时继续执行，中断后再等待额度恢复") : t("未选择时默认等待，额度恢复后自动继续")),
       options,
     };
   });
+  // 恢复时间的估计会在等待中更新，不改变「等额度」这项选择的含义。
+  const key = JSON.stringify([ask.jobs, ask.who, ask.title, ask.why,
+    ask.options?.map((o,i)=>!block && !i ? o.title : o), choices.map(c=>c?.slot)]);
+  if (old && batchKeys.get(old)===key) return;
+  batchKeys.set(ask,key);
+  if (old) ctx.waits.delete(old.id);
   ctx.waits.set(ask.id, r => {
     if (!r || ctx.closing) return;
     const stay = r.picks?.includes(ask.options![0]!.title);
@@ -278,13 +299,8 @@ export function swap(ctx: PoolState, plan: Plan, why: Why, confirmed = false, ta
 
 /** 这个文件夹是群游里的哪个项目。 */
 export function projectAt(ctx: PoolState, dir: string) {
-  return ctx.store.base.projects.find((p) => {
-    try {
-      return fs.realpathSync(p.path) === dir;
-    } catch {
-      return p.path === dir;
-    }
-  });
+  return ctx.store.base.projects.find(p => p.path === dir);
+
 }
 
 /** 「始终允许」管的是哪个项目：活在哪个文件夹干就算哪个；那个文件夹不是群游里的项目，就不记。 */
@@ -327,7 +343,7 @@ export function quotaDry(ctx: PoolState, id: string) {
 
 export function askQuota(ctx: PoolState, plan: Plan, running: boolean, answer: (choice: QuotaChoice) => void) {
   const { s, job: { who } } = plan;
-  const update = () => card(ctx, s, [...ctx.plans.values()].filter(p => p.s === s && p.job.who === who && p.quotaAsk), who);
+  const update = () => card(ctx, s, [...ctx.plans.values()].filter(p => p.s === s && p.job.who === who && !p.job.cut && p.quotaAsk), who);
   const entry = plan.quotaAsk = { running, answer };
   update();
   refresh(ctx, s);

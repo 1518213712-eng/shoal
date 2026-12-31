@@ -2,7 +2,7 @@
 //
 // 口令只走两条路：进程间消息给后台，预加载脚本给自己的窗口。不进环境变量、不进地址、不进日志。
 // 窗口只加载自己起的那个后台：等它报「好了」再开，别人先占着端口装成后台也骗不到口令。
-import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, nativeTheme, Notification, powerMonitor, screen, session, shell, systemPreferences, type IpcMainEvent, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, nativeTheme, Notification, powerMonitor, powerSaveBlocker, screen, session, shell, systemPreferences, type IpcMainEvent, type IpcMainInvokeEvent } from "electron";
 import { execFile, fork, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
@@ -13,15 +13,18 @@ import { buildOf, leftAt, type Left } from "../../shared/hub";
 import { kindOf, runs } from "../../shared/files";
 import { lang, setLang, t } from "../../product/i18n";
 import { hueOf, tintOf, type Water } from "../../shared/waters";
+import type { Info } from "../../hub/src/disk";
 import type { Settings } from "../../shared/contract";
 import type { RemoteStage } from "../../shared/remote";
 import { isSite } from "../../shared/web";
 import { registerFar, setupFar } from "./far";
 import { reportPower, Wake } from "./power";
-import type { ToShell } from "../../product/shell";
+import { glanceMenu } from "./glance";
+import type { GlanceReply, ToShell, RemoteNotice, PermissionFocus } from "../../product/shell";
 import { fits, keep } from "./term";
 import { askWeb, closeWeb, forgetWeb, openWeb, setupWeb } from "./web";
-import { Revive, busyStatus, forceKillAllowed, restartAllowed, safeSend, shouldPromptForBusy, copyOut, saveName, trayFile } from "./main-reliability";
+import { CaptureLifetime } from "./capture-lifetime";
+import { busyStatus, forceKillAllowed, restartAllowed, safeSend, shouldPromptForBusy, copyOut, saveName, trayFile } from "./main-reliability";
 
 const ROOT = path.resolve(__dirname, "../.."), HOME = process.env.SHARK_HOME || path.join(os.homedir(), ".sharkpool"), OWN = path.join(ROOT, "native/own/dist/sp-own");
 /** 每起一次后台换一把：后台要是被人弄死、端口被占去装成它，旧口令拿到也没用。 */
@@ -47,14 +50,52 @@ let win: BrowserWindow | undefined, eye: BrowserWindow | undefined, hub: Hub | u
 /** 后台：自己起的，或者接回来的（它一直在干活，是它把这个外壳拉起来的）。 */
 interface Hub { readonly connected: boolean; send(m: object): void; kill(s?: NodeJS.Signals): void; on(e: "message", fn: (m: Said) => void): unknown; off(e: "message", fn: (m: Said) => void): unknown; gone(fn: () => void): void }
 let far: ReturnType<typeof setupFar> | undefined, stopPower: (() => void) | undefined;
+const widget = process.platform === "darwin" ? glanceMenu(HOME, () => { if (!leaving) menu(); }, () => {
+  // 远程电脑有独立窗口。只唤起自己的窗口，不把快捷键发给当前焦点。
+  if (!port || leaving) return;
+  if (!win) open();
+  show();
+  if (win?.webContents.getURL().startsWith(origin() + "/")) win.webContents.send("glance:change");
+}, () => log("shell: could not save widget preference")) : undefined;
 const wake = new Wake(message => { if (hub?.connected && port && !leaving) hub.send(message); });
+let heartbeat: NodeJS.Timeout | undefined;
+function monitor(current: Hub) {
+  clearInterval(heartbeat);
+  let last = performance.now(), asking = false;
+  current.on("message", () => { last = performance.now(); });
+  heartbeat = setInterval(async () => {
+    if (current !== hub || leaving || asking) return;
+    if (performance.now() - last < 15000) {
+      if (port && current.connected) current.send({ t: "ping" });
+      return;
+    }
+    asking = true;
+    const options: Electron.MessageBoxOptions = { type: "warning", message: t("后台已有 15 秒没有回应"),
+      buttons: [t("重开后台"), t("继续等待")], defaultId: 1, cancelId: 1 };
+    const result = await (win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options));
+    if (current !== hub || leaving) return;
+    asking = false;
+    if (result.response || performance.now() - last < 15000) { last = performance.now(); return; }
+    // 旧进程可能停在内核里，发出终止信号后就放开，迟到的 ready 和 exit 都忽略。
+    hub = undefined;
+    current.kill("SIGKILL");
+    detach();
+    watch("off");
+    port = 0;
+    void win?.loadURL(waiting());
+    void startHub(0);
+  }, 1000);
+}
 function connected() {
   stopPower?.();
   const current = hub;
+  widget?.attach(m => { if (current === hub && current?.connected) current.send(m); }, { lang: lang(), dark });
   stopPower = reportPower(powerMonitor, message => { if (current?.connected && !leaving) current.send(message); });
   open();
 }
 function detach() {
+  widget?.detach();
+  clearInterval(heartbeat);
   stopPower?.(); stopPower = undefined;
   far?.close();
 }
@@ -98,22 +139,25 @@ async function startHub(at?: number) {
   delete env.NODE_TLS_REJECT_UNAUTHORIZED;
   if (at !== undefined) env.SHARK_PORT = String(at);
   const c = fork(path.join(ROOT, "hub/dist/hub.mjs"), [], { execPath: process.execPath, env, detached: true, stdio: ["ignore", "pipe", "pipe", "ipc"] }), born = Date.now();
-  hub = mineHub(c); const me = hub; key = randomBytes(32).toString("hex");
+  hub = mineHub(c); const me = hub; monitor(me); key = randomBytes(32).toString("hex");
   c.stdout!.on("data", (b: Buffer) => log(b.toString())); c.stderr!.on("data", (b: Buffer) => log(b.toString()));
   c.on("message", (m: Said) => {
+    if (hub !== me) return;
     if (m.t === "key?" && !leaving) hub?.send({ key });
     if (m.t === "ready" && m.port && !leaving) { port = m.port; log(`shell: hub ready on ${port}`); connected(); }
     if (!leaving) hear(m);
-    if (m.t === "failed" && !leaving) c.removeAllListeners("exit").on("exit", () => { if (leaving) return; if (m.why === "EADDRINUSE" && at !== 0) void startHub(0); else fail(); });
+    if (m.t === "failed" && !leaving) c.removeAllListeners("exit").on("exit", () => { if (leaving || hub !== me) return; clearInterval(heartbeat); if (m.why === "EADDRINUSE" && at !== 0) void startHub(0); else fail(); });
   });
   c.on("error", (e) => log(`shell: hub ${e.message}`));
+  c.once("disconnect", () => { if (me === hub) { widget?.detach(); watch("off"); } });
   c.on("exit", (code, sig) => { if (me === hub) fell(born, `${code ?? sig}`); });
 }
-type Said = Partial<Omit<ToShell, "t">> & { t?: string; port?: number; pid?: number; key?: string; why?: string; settings?: Settings; stage?: RemoteStage; sites?: unknown; request?: string; perm?: unknown };
+type Said = Partial<Omit<ToShell, "t"> & RemoteNotice> & { t?: string; port?: number; pid?: number; key?: string; why?: string; settings?: Settings; sites?: unknown; request?: string; files?: (Info | null)[]; perm?: unknown };
 function hear(m: Said) {
+  if (m.t === "glance") widget?.receive(m as GlanceReply);
   if (m.t === "woke" && m.n !== undefined && m.sent !== undefined) wake.reply({ t: "woke", n: m.n, sent: m.sent });
   if (m.t === "settings" && m.settings) dress(m.settings);
-  if (m.t === "remote" && m.stage) watch(m.stage);
+  if (m.t === "remote" && m.stage) watch(m.stage, m.idle, m.capture);
   if (m.t === "web?") askWeb(m.sites, m.request);
   if (m.t === "perm") askPerm(m.perm);
 }
@@ -150,11 +194,13 @@ function join() {
     kill: (s) => { if (pid) try { process.kill(pid, s); } catch { /* 已经没了 */ } },
     on: (e, fn) => process.on(e, fn as never), off: (e, fn) => process.off(e, fn as never), gone: (fn) => { if (!process.connected) fn(); else process.once("disconnect", fn); }
   };
+  const me = hub; monitor(me);
   process.on("message", (m: Said) => {
+    if (hub !== me) return;
     if (!leaving && m?.t === "adopt" && m.key && m.port) { key = m.key; port = m.port; pid = m.pid ?? 0; log(`shell: back to the running hub on ${port}`); connected(); }
     if (!leaving) hear(m);
   });
-  process.on("disconnect", () => fell(born, "gone"));
+  process.on("disconnect", () => { if (hub === me) fell(born, "gone"); });
   if (process.send) safeSend((message, callback) => process.send!(message, undefined, undefined, callback), { t: "hello" }, (e) => log(`shell: hello ${e.message}`));
 }
 /**
@@ -224,6 +270,9 @@ function open() {
     webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
   }));
   fence(w);
+  w.on("focus", () => {
+    if (win === w && port && !leaving && hub?.connected) hub.send({ t: "permission-focus" } satisfies PermissionFocus);
+  });
   w.on("query-session-end", leaveForSystem);
   // 测试时（临时目录）不抢用户的焦点
   w.once("ready-to-show", () => (process.env.SHARK_HOME ? w.showInactive() : w.show()));
@@ -252,27 +301,38 @@ function fence(w: BrowserWindow) {
 }
 function dress(s: Settings) { water = s.water ?? "tide"; setLang(s.lang); if (!follow) dark = s.theme !== "light"; tint(); menu(); }
 /** 跟随系统时不锁颜色，网页才问得到系统真正的深浅。 */
-function tint() { nativeTheme.themeSource = follow ? "system" : dark ? "dark" : "light"; win?.setBackgroundColor(background()); far?.look(); }
+function tint() { widget?.style({ dark, lang: lang() }); nativeTheme.themeSource = follow ? "system" : dark ? "dark" : "light"; win?.setBackgroundColor(background()); far?.look(); }
 
-// ---------- 截屏小窗：手机要连的时候才开，断了就关，屏幕录制的小点跟着灭 ----------
+// ---------- 截屏小窗：手机要看画面的时候才开，断了就关，屏幕录制的小点跟着灭 ----------
 // 电脑睡不睡归后台管（hub/src/power/awake.ts），屏幕黑不黑归输入助手管：只有它知道有没有人在看画面。
-const revive = new Revive(look);
-function watch(stage: RemoteStage) {
-  const on = stage === "ready" || stage === "asking" || stage === "live";
-  revive.want(on);
-  if (!on) { const old = eye; eye = undefined; old?.destroy(); }
+const capture = new CaptureLifetime(look, () => {
+  const old = eye;
+  eye = undefined;
+  old?.destroy();
+});
+let activity: number | undefined;
+function watch(stage: RemoteStage, idle = false, screenNeeded = false) {
+  // 隐藏的采集页没有可见窗口。只在手机前台时阻止应用暂停，屏幕仍可熄灭。
+  const active = stage === "live" && !idle;
+  if (active && activity === undefined) activity = powerSaveBlocker.start("prevent-app-suspension");
+  if (!active && activity !== undefined) {
+    powerSaveBlocker.stop(activity);
+    activity = undefined;
+  }
+  eye?.webContents.setBackgroundThrottling(!active);
+  capture.watch(stage, idle, screenNeeded);
 }
 function look() {
   const w = (eye = new BrowserWindow({
     show: false, width: 320, height: 200, skipTaskbar: true, focusable: false,
     // 画面流过不了隔离层，这个窗口只能让预加载脚本和页面待在一起；它只装自己那一页，别处去不了
-    webPreferences: { preload: path.join(__dirname, "eye.cjs"), contextIsolation: false, sandbox: true, nodeIntegration: false, backgroundThrottling: false, partition: "eye" },
+    webPreferences: { preload: path.join(__dirname, "eye.cjs"), contextIsolation: false, sandbox: true, nodeIntegration: false, backgroundThrottling: activity === undefined, partition: "eye" },
   }));
   fence(w);
   w.webContents.session.setPermissionRequestHandler((_w, p, done) => done(p === "display-capture" || p === "media"));
   w.webContents.session.setDisplayMediaRequestHandler((_q, done) => { void pickScreen().then((s) => done(s ? { video: s } : {}), () => done({})); });
   w.webContents.on("render-process-gone", (_e, d) => { if (eye === w) { log(`shell: capture gone ${d.reason}`); w.destroy(); } });
-  w.on("closed", () => { if (eye === w) { eye = undefined; revive.lost(); } });
+  w.on("closed", () => { if (eye === w) { eye = undefined; capture.lost(); } });
   void w.loadURL(`${origin()}/capture/index.html`);
 }
 let wanted = "";
@@ -293,35 +353,59 @@ const screens = () => eye?.webContents.send("screens");
 const mine = (e: IpcMainEvent | IpcMainInvokeEvent) => !!win && e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame && e.senderFrame.url.startsWith(`${origin()}/`);
 const on = (name: string, fn: (...a: never[]) => unknown) => ipcMain.handle(name, (e, ...a) => { if (!mine(e)) throw new Error("no"); return fn(...(a as never[])); });
 const text = (v: unknown, n: number) => (typeof v === "string" ? v.slice(0, n) : "");
-const folder = (v: unknown) => { const p = text(v, 4096); return p && path.isAbsolute(p) && fs.existsSync(p) ? p : undefined; };
+// 系统对话框以外的检查和后台共用同一个卷状态，外壳不再自行查盘。
+function inspect(paths: string[]) {
+  return new Promise<(Info | null)[]>(resolve => {
+    const current = hub;
+    if (!current?.connected) return resolve([]);
+    const request = randomBytes(16).toString("hex");
+    const finish = (files: (Info | null)[]) => {
+      clearTimeout(timer);
+      current.off("message", receive);
+      resolve(files);
+    };
+    const receive = (m: Said) => { if (m.t === "inspected" && m.request === request) finish(m.files ?? []); };
+    const timer = setTimeout(() => finish([]), 6500);
+    current.on("message", receive);
+    current.send({ t: "inspect", request, paths });
+  });
+}
+const folder = async (v: unknown) => {
+  const p = text(v, 4096);
+  return p && path.isAbsolute(p) && (await inspect([p]))[0]?.dir ? p : undefined;
+};
 const browserSecret = /(?:^|[-_.])(credentials?|secrets?|passwords?|tokens?|id_rsa|private[-_]?key|service[-_]?account)(?:$|[-_.])/i;
 const browserSafePath = async (value: unknown, rootValue: unknown): Promise<string | undefined> => {
   const file = text(value, 4096), root = text(rootValue, 4096);
   if (!file || !root || !path.isAbsolute(file) || !path.isAbsolute(root)) return;
   try {
-    const basePath = path.resolve(root), base = await fs.promises.realpath(basePath), requested = path.resolve(file);
+    const basePath = path.resolve(root), requested = path.resolve(file);
+    const [dir, target] = await inspect([basePath, requested]);
+    if (!dir?.dir || !target?.file) return;
+    const base = dir.real;
     if (base === path.parse(base).root || base === os.homedir()) return;
     const inside = (baseDir: string, p: string) => {
       const rel = path.relative(baseDir, p);
       return !!rel && !rel.startsWith("..") && !path.isAbsolute(rel) && !rel.split(path.sep).some(part => /^\./.test(part) || browserSecret.test(part));
     };
     if (!inside(basePath, requested)) return;
-    const real = await fs.promises.realpath(requested);
+    const real = target.real;
     if (!inside(base, real)) return;
-    const stat = await fs.promises.stat(real);
-    if (!stat.isFile()) return;
     return real;
   } catch { return; }
 };
+ipcMain.on("glance:take", e => { e.returnValue = !leaving && port && mine(e) ? widget?.take() ?? null : null; });
 ipcMain.on("key", (e) => { e.returnValue = mine(e) ? key : ""; });
 on("folder", async (o: { title?: string; at?: string }) => {
-  const r = await dialog.showOpenDialog(win!, { message: text(o?.title, 100), defaultPath: folder(o?.at), properties: ["openDirectory", "createDirectory"] }), p = r.filePaths[0];
+  const r = await dialog.showOpenDialog(win!, { message: text(o?.title, 100), defaultPath: await folder(o?.at), properties: ["openDirectory", "createDirectory"] }), p = r.filePaths[0];
   if (r.canceled || !p) return null;
   // 项目里已经写好的说明，建项目时问要不要一起带上
-  const reads = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", "README.md"].filter((f) => fs.existsSync(path.join(p, f)));
+  const names = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", "README.md"];
+  const info = await inspect(names.map(f => path.join(p, f)));
+  const reads = names.filter((_, i) => info[i]?.file);
   return { path: p, name: path.basename(p), reads };
 });
-on("files", async (o: { title?: string; at?: string }) => (await dialog.showOpenDialog(win!, { message: text(o?.title, 100), defaultPath: folder(o?.at), properties: ["openFile", "openDirectory", "multiSelections"] })).filePaths);
+on("files", async (o: { title?: string; at?: string }) => (await dialog.showOpenDialog(win!, { message: text(o?.title, 100), defaultPath: await folder(o?.at), properties: ["openFile", "openDirectory", "multiSelections"] })).filePaths);
 on("image", async (b: ArrayBuffer, type: string) => {
   const ext = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" }[text(type, 40)];
   if (!ext || !(b instanceof ArrayBuffer)) throw new Error(t("不支持该图片格式"));
@@ -354,11 +438,11 @@ on("browser", async (u: unknown, root: unknown) => {
 });
 on("file", async (p: unknown, how: unknown) => {
   if (typeof p !== "string" || p.length > 4096 || !path.isAbsolute(p)) return "gone";
-  const s = await fs.promises.stat(p).catch(() => undefined); if (!s) return "gone";
+  const [s] = await inspect([p]); if (!s) return "gone";
   if (how === "look") { win?.previewFile(p, path.basename(p)); return "ok"; }
   if (how === "show") { shell.showItemInFolder(p); return "ok"; }
   // 双击就会跑起来的不替人开：文件是 agent 写的，跑不跑由人在访达里决定
-  if (runs(p) || (s.isFile() && !kindOf(p) && s.mode & 0o111)) { shell.showItemInFolder(p); return "held"; }
+  if (runs(p) || (s.file && !kindOf(p) && (s.mode ?? 0) & 0o111)) { shell.showItemInFolder(p); return "held"; }
   if (await shell.openPath(p)) { shell.showItemInFolder(p); return "shown"; }
   return "ok";
 });
@@ -379,9 +463,9 @@ on("saveAs", async (p: unknown, name: unknown) => {
   catch (e) { log(`shell: save ${(e as NodeJS.ErrnoException).code ?? "failed"}`); return "fail"; }
 });
 // 对话里的命令，人点了「在终端中运行」才到这儿
-on("run", (cmd: unknown, cwd: unknown) => {
+on("run", async (cmd: unknown, cwd: unknown) => {
   if (!fits(cmd)) return "bad";
-  const at = folder(cwd); if (!at || !fs.statSync(at).isDirectory()) return "gone";
+  const at = await folder(cwd); if (!at) return "gone";
   return new Promise((r) => execFile("/usr/bin/open", ["-b", "com.apple.Terminal", keep(path.join(HOME, "term"), cmd, at)], (e) => { if (e) log(`shell: terminal ${e.message.split("\n")[0]}`); r(e ? "fail" : "ok"); }));
 });
 on("theme", (d: boolean, auto: boolean) => { dark = d === true; follow = auto === true; tint(); });
@@ -394,14 +478,33 @@ on("notify", (title: string, body: string, talk?: string) => {
 // ---------- 菜单 ----------
 /** 快捷键由页面自己认；菜单里点的时候，替他按一下。 */
 const press = (k: string) => () => { show(); win?.webContents.sendInputEvent({ type: "keyDown", keyCode: k, modifiers: ["meta"] }); win?.webContents.sendInputEvent({ type: "keyUp", keyCode: k, modifiers: ["meta"] }); };
+function shortcutHelp() {
+  const detail = [
+    ["⌘N", t("新对话")], ["⌘K", t("搜索")], ["⌘1–9", t("按顺序打开对话")],
+    ["⇧⌘[   ⇧⌘]", t("上一段或下一段对话")], ["⌃⌘S", t("收放侧栏")],
+    ["⌃⌘P", t("收放池子")], ["⌘.", t("停止")], ["⌘,", t("设置")],
+    ["F6   ⇧F6", t("切换区域")], ["⇧F10", t("对话操作")],
+  ].map(([key, title]) => key + "    " + title).join("\n");
+  void dialog.showMessageBox({ message: t("键盘快捷键"), detail, buttons: [t("完成")] });
+}
 function menu() {
   const item = (label: string, k: string): Electron.MenuItemConstructorOptions => ({ label, accelerator: `Cmd+${k}`, registerAccelerator: false, click: press(k) });
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: t("群游"), submenu: [{ role: "about", label: t("关于群游") }, { type: "separator" }, item(t("设置"), ","), { type: "separator" }, { role: "hide", label: t("隐藏群游") }, { role: "hideOthers", label: t("隐藏其他") }, { type: "separator" }, { role: "quit", label: t("退出群游") }] },
     { label: t("对话"), submenu: [item(t("新对话"), "N"), item(t("搜索"), "K"), { type: "separator" }, { label: t("断开"), click: () => far?.disconnect() }, { role: "close", label: t("关闭窗口") }] },
     { label: t("编辑"), submenu: [{ role: "undo", label: t("撤销") }, { role: "redo", label: t("重做") }, { type: "separator" }, { role: "cut", label: t("剪切") }, { role: "copy", label: t("复制") }, { role: "paste", label: t("粘贴") }, { role: "selectAll", label: t("全选") }] },
-    { label: t("显示"), submenu: [{ role: "reload", label: t("重新加载") }, { role: "zoomIn", label: t("放大") }, { role: "zoomOut", label: t("缩小") }, { role: "resetZoom", label: t("原始大小") }, { type: "separator" }, { role: "togglefullscreen", label: t("全屏") }] },
+    { label: t("显示"), submenu: [
+      ...(widget ? [{ type: "checkbox" as const, label: t("桌面小组件"), checked: widget.checked, enabled: widget.available, click: () => widget.toggle() }, { type: "separator" as const }] : []),
+      { role: "reload", label: t("重新加载") }, { role: "zoomIn", label: t("放大") }, { role: "zoomOut", label: t("缩小") }, { role: "resetZoom", label: t("原始大小") }, { type: "separator" }, {
+        label: t("收放侧栏"), accelerator: "Ctrl+Cmd+S", registerAccelerator: false,
+        click: () => {
+          show();
+          for (const type of ["keyDown", "keyUp"] as const)
+            win?.webContents.sendInputEvent({ type, keyCode: "S", modifiers: ["control", "meta"] });
+        },
+      }, { role: "togglefullscreen", label: t("全屏") }] },
     { role: "windowMenu", label: t("窗口") },
+    { role: "help", label: t("帮助"), submenu: [{ label: t("键盘快捷键"), click: shortcutHelp }] },
   ]));
 }
 

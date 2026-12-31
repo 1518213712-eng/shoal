@@ -162,7 +162,7 @@ it("画面一直没变不催电脑重开；头一张等不来才催；断了 15 
       const client = new RemoteClient({ onState: () => {}, onStream: () => {}, onJpeg: () => {} }), sent: { t: string }[] = [];
       let cut = 0;
       const inner = client as unknown as { startPing(): void; requestRelay(): void; clearAllTimers(): void; lastMessage: number; lastPicture: number; awaiting: boolean };
-      Object.assign(client, { snap: { ...client.snapshot(), phase: "live", can, quality, link: "relay" }, ws: { readyState: 1 }, handshaked: true, sendJson: (m: { t: string }) => sent.push(m), retryConnection: () => { cut ||= Date.now(); inner.clearAllTimers(); } });
+      Object.assign(client, { snap: { ...client.snapshot(), phase: "live", can, quality, link: "relay" }, ws: { readyState: 1 }, handshaked: true, sendJson: (m: { t: string }) => { sent.push(m); return true; }, retryConnection: () => { cut ||= Date.now(); inner.clearAllTimers(); } });
       const from = Date.now();
       inner.startPing(); inner.requestRelay();
       for (let s = 1; s <= secs && !cut; s++) {
@@ -205,7 +205,7 @@ function joined() {
   let swaps = 0;
   vi.stubGlobal("RTCPeerConnection", Peer); vi.stubGlobal("RTCSessionDescription", class {});
   const client = new RemoteClient({ onState() {}, onSwap: () => swaps++, onStream: (_s, ready) => { if (ready) shown.push(ready); }, onJpeg: (j, ack, displayed) => { jpegs.push(j); displayed(); ack(); } });
-  Object.assign(client, { snap: { ...client.snapshot(), phase: "live" }, sendJson: (m: { t: string }) => sent.push(m) });
+  Object.assign(client, { snap: { ...client.snapshot(), phase: "live" }, sendJson: (m: { t: string }) => { sent.push(m); return true; } });
   const recv = (m: unknown) => (client as unknown as { handleMacMsg(m: unknown): void }).handleMacMsg(m);
   const look = (link: string) => recv({ t: "look", display: "1", w: 100, h: 100, link });
   const offer = async () => { recv({ t: "rtc", sdp: { type: "offer", sdp: "v=0" } }); await Promise.resolve(); await Promise.resolve(); };
@@ -452,3 +452,101 @@ it("1000 组随机延迟、断路和换屏，交给助手的操作恰好是本�
     }
   } finally { vi.useRealTimers(); }
 }, 60000);
+
+it("连续批准 20 条，等名单、迟到的回执不触发补发、并发对话不串单",()=>{
+  vi.useFakeTimers();
+  try {
+    vi.stubGlobal("localStorage",storage());vi.stubGlobal("sessionStorage",storage());
+    vi.stubGlobal("location",{hash:""});vi.stubGlobal("document",{addEventListener:vi.fn()});vi.stubGlobal("window",{addEventListener:vi.fn()});
+    const client=new RemoteClient({onState:()=>{},onStream:()=>{},onJpeg:()=>{}});
+    const got:string[]=[], rows=(i:number)=>({id:"a"+i,talk:i<20?"one":"two",who:"Codex",title:"a".repeat(60)+i,detail:"echo local sample\n".repeat(100)});
+    const other=rows(20);
+    const list=(...asks:ReturnType<typeof rows>[])=>(client as unknown as {handleMacMsg(m:unknown):void}).handleMacMsg({t:"asks",list:asks});
+    Object.assign(client,{snap:{...client.snapshot(),phase:"live"},connected:()=>true,sendJson:({id}:{id:string})=>{
+      setTimeout(()=>{got.push(id);setTimeout(()=>list(other),300)},id==="a9"?1600:300);
+      return true;
+    }});
+    for(let i=0;i<20;i++){
+      const a=rows(i);
+      list(a,other);expect(client.answerAsk(a.id,true)).toBe(true);
+      vi.advanceTimersByTime(200);list(other,a);
+      expect(client.snapshot().asks).toContainEqual(a);
+      if(i===9)vi.advanceTimersByTime(1300);
+      vi.advanceTimersByTime(600);
+      expect(client.snapshot().asks).toEqual([other]);
+      expect(got).toEqual(Array.from({length:i+1},(_,j)=>rows(j).id));
+      vi.advanceTimersByTime(i===9?2900:4200);
+    }
+  }finally{vi.useRealTimers()}
+});
+
+it("允许和拒绝可互改，切后台恢复后只发最后一次点击，不补发",()=>{
+  vi.useFakeTimers();
+  try {
+    const {client,page,recv,sent}=joined();
+    Object.assign(client,{connected:()=>true,psk:new Uint8Array(32),stopped:false,ws:{},
+      startPing:vi.fn(),armRelayFallback:vi.fn(),armDeadline:vi.fn()});
+    const list=[{id:"a",talk:"one",title:"build",who:"Codex"}];
+    recv({t:"asks",list});
+    const first=client.answerAsk("a",true);
+    page.pagehide!();
+    expect(client.snapshot().asks).toEqual([]);
+    vi.advanceTimersByTime(300);
+    page.pageshow!();
+    recv({t:"asks",list});
+    vi.advanceTimersByTime(400);
+    const second=client.answerAsk("a",false);
+    vi.advanceTimersByTime(1000);
+    const last=client.answerAsk("a",true);
+    vi.advanceTimersByTime(1700);
+    expect(sent.filter(m=>m.t==="answer").map(m=>m.ok)).toEqual([true,false,true]);
+    expect([first,second,last]).toEqual([true,true,true]);
+    expect(client.answerAsk("a",true)).toBe(false);
+  }finally{vi.useRealTimers()}
+});
+
+it("同一条的发送记录跨页面保留，电脑撤回后清除，入队失败可马上重选",()=>{
+  const {client,page,recv}=joined();
+  const list=[{id:"a",talk:"one",title:"build",who:"Codex"}];
+  const sendJson=vi.fn(()=>true);
+  Object.assign(client,{connected:()=>true,psk:new Uint8Array(32),stopped:false,ws:{},sendJson,
+    startPing:vi.fn(),armRelayFallback:vi.fn(),armDeadline:vi.fn()});
+  recv({t:"asks",list});
+  expect(client.answerAsk("a",false)).toBe(true);
+  const state=client.answerState("a");
+  page.pagehide!();
+  expect(client.answerState("a")).toBe(state);
+  page.pageshow!();
+  recv({t:"asks",list});
+  expect(client.answerState("a")).toMatchObject({ok:false,until:0});
+  sendJson.mockReturnValueOnce(false);
+  expect(client.answerAsk("a",true)).toBe(false);
+  expect(client.answerState("a")?.until).toBe(0);
+  expect(client.answerAsk("a",true)).toBe(true);
+  recv({t:"asks",list:[]});
+  expect(client.answerState("a")).toBeUndefined();
+});
+
+it.each(["回前台","等满三秒","别处先答"])("保存中不能改选，失败后才能重选：%s",mode=>{
+  vi.useFakeTimers();
+  try {
+    const {client,page,recv,sent}=joined();
+    Object.assign(client,{connected:()=>true,psk:new Uint8Array(32),stopped:false,ws:{},
+      startPing:vi.fn(),armRelayFallback:vi.fn(),armDeadline:vi.fn()});
+    const ask={id:"a",talk:"one",title:"build",who:"Codex",area:"Weather"};
+    recv({t:"asks",list:[ask]});
+    if(mode!=="别处先答")expect(client.answerAsk("a",true,undefined,"always")).toBe(true);
+    if(mode==="回前台"){page.pagehide!();vi.advanceTimersByTime(300);page.pageshow!()}
+    recv({t:"asks",list:[{...ask,busy:true}]});
+    vi.advanceTimersByTime(3200);
+    expect(client.answerAsk("a",false)).toBe(false);
+    expect(client.answerAsk("a",true)).toBe(false);
+    expect(sent.filter(m=>m.t==="answer").map(m=>m.keep)).toEqual(mode==="别处先答"?[]:["always"]);
+    recv({t:"asks",list:[ask]});
+    recv({t:"asks",list:[ask]});
+    expect(client.answerState("a")).toMatchObject({saving:"failed"});
+    expect(client.answerAsk("a",false)).toBe(true);
+    recv({t:"asks",list:[]});
+    expect(client.answerState("a")).toBeUndefined();
+  }finally{vi.useRealTimers()}
+});

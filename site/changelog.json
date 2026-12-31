@@ -1,5 +1,85 @@
 [
   {
+    "version": "0.3.7",
+    "date": "2026-12-31",
+    "zh": {
+      "added": [
+        "Mac、iPhone App 和手机网页都能为卡上的成员选「这段对话里都允许」或「本项目始终允许」。两种授权都能在 Mac 的「设置 → 已授权免确认」里收回。",
+        "Mac 桌面小组件默认关闭，点「显示 → 桌面小组件」就能打开。它会显示几件事在做、几件等你处理，还能打开群游或新建对话。",
+        "iPhone App 和手机网页新增额度看板，能看各家还剩多少额度、几点恢复。",
+        "在 Mac 上切回对话，会停在上次读到的位置，标出「上次看到这里」。也能在当前对话里找字。",
+        "Mac 对话里的图能看出谁在做、谁已交回、谁在等谁，还能看到步骤和这一轮的时间分配。回复里的数字适合比较时，会自动画成图。"
+      ],
+      "improved": [
+        "手机上只有对应的对话会显示批准卡，别处只留提示。长命令能直接允许，也能按提示展开剩下的几行，决定没送到可以再点。",
+        "跨项目派活时，Mac 批准卡会写清授权给哪个项目，拒绝时能写原因。别的设备先答了问题，写到一半的回答也会保留。",
+        "长对话闲置后，Mac 会释放它占用的内存，用时再读回来。手机只聊天、不看电脑画面时，Mac 会关掉录屏窗口。",
+        "Mac 忙时会优先处理手机上的点按、画面更新和消息收发。",
+        "分工时，总控连做几步还没派活，群游会在这一轮就提醒它。",
+        "总控分段读交回的报告和技能说明，每次读到的命令输出也更短。成员只读和手头工作相关的技能，给长对话留出更多空间。",
+        "在电脑或手机上换了模型、强度或速度再插话，成员通常下一步就能看到这句话。新设置从下一轮起生效。",
+        "Mac 左栏写清谁在做什么，派出去的活都交回后，卡片收成一行。粘贴的长文字收成小卡，排队消息标出排第几，断线时也能写草稿。",
+        "Mac 对话里的代码块标出语言，也有了复制按钮。增删行分色，长代码先收起，表格里的数字也对齐了。",
+        "在 Mac 上查找能看到匹配处的前后文，阅读器会标出对应行。分工表标出谁不可用、谁能接手，技能列表也能筛选。",
+        "Mac 额度看板把剩余额度和恢复时间放在一起。群游会排队查询，减少同时启动的程序。",
+        "开启动画后，Mac 每天第一次打开群游时播放完整动画，当天再打开只放约半秒。"
+      ],
+      "fixed": [
+        "手机上接连来的批准请求可以逐个处理，Mac 保存你的选择时，手机会显示「正在处理」。更新 Mac 版后，请把手机上开着的旧网页刷新一次。",
+        "两种「不再问」都只管卡上项目的文件夹。访问文件夹外的文件，每次都要再问。",
+        "收回授权时，同一范围内还没保存完的授权也会作废。",
+        "删除成员会停掉它还没做完的任务。停掉任务、删除成员或移除项目后，相关的旧批准卡立即失效。",
+        "移除项目或删除成员后，同一张卡上的其他任务仍能答复。",
+        "把项目改到另一个文件夹后，群游会停下仍在旧文件夹里运行的任务，并说明原因。",
+        "Mac 上打字不会误批准。只有焦点在批准区时，数字键才会选择批准选项。",
+        "Mac 不再把没收到结果的活写成已交回。对话里的上下文用量百分比也更准了。",
+        "群游重新打开后，没答过的选择题还在。意外退出后，撤回的排队消息也不会再发出去。",
+        "任务卡住时，在电脑或手机上点停止，群游会尝试结束卡住的进程，让你继续对话。",
+        "连接刚开始就断了，Mac 会先在原对话里重试，保留上下文。系统开不了更多进程时，群游会说明原因并自动重试。",
+        "Mac、iPhone App 和手机网页同时搜索时不再互相打断。手机先筛选可见的对话，其他项目不会挤掉搜索结果。",
+        "Mac 上一块硬盘卡住时，其他盘上的项目还能继续用。"
+      ]
+    },
+    "en": {
+      "added": [
+        "On Mac, in the iPhone app or in a phone browser, choose “Allow for this conversation” or “Always allow in this project” for the agent on the card. Revoke either in Settings → Auto-approved permissions on your Mac.",
+        "Choose View → Desktop Widget on your Mac to see how many jobs are running and how many need you. You can also open Shoal or start a chat from the widget. It’s off by default.",
+        "Check remaining quota and reset times for each provider in the iPhone app or a phone browser.",
+        "Reopen a chat on your Mac to pick up at the “Last read here” marker. You can also search within that chat.",
+        "A diagram in Mac chats shows who’s working, who’s reported back and who’s waiting for whom. A row of steps shows where the time went. Shoal also charts comparable numbers in replies."
+      ],
+      "improved": [
+        "Approval cards on your phone appear only in the relevant chat. You can approve long commands directly or check the hidden line count and expand them first. If your decision fails to reach the Mac, you can try again.",
+        "When a job crosses projects, the Mac approval card names the project you’re granting access to. You can give a reason for denying a request. If another device answers a question first, your draft stays available.",
+        "Your Mac frees up memory from idle long chats and loads them again when needed. When you only chat on your phone, the Mac closes its screen capture window.",
+        "When your Mac is busy, it gives priority to taps, screen updates and messages on your phone.",
+        "If the lead takes several steps without assigning work, Shoal reminds it to delegate during the same turn.",
+        "The lead reads reports and skill instructions in sections and gets shorter chunks of command output. Agents read only relevant skills, leaving more room for the conversation.",
+        "After you change the model, effort or speed on your Mac or phone, a follow-up usually reaches the agent at its next step. The new settings take effect next turn.",
+        "The Mac sidebar shows who’s doing what. Assignment cards collapse into one line once everyone reports back. Long pastes fold into a card, queued messages show their position, and you can draft offline.",
+        "Code blocks in Mac chats show the language and a copy button. Added and removed lines use different colors, long blocks start folded, and numbers in tables line up.",
+        "Mac search results show surrounding text, and the reader highlights the matching line. The roster shows who’s unavailable and who can step in. You can also filter the skills list.",
+        "The Mac quota panel shows remaining quota alongside reset times. Shoal queues checks so fewer programs launch at once.",
+        "With the opening animation on, your Mac plays it in full once a day. After that, the animation lasts about half a second."
+      ],
+      "fixed": [
+        "You can handle back-to-back approval requests on your phone. It shows “Processing” while your Mac saves your decision. After updating Shoal on your Mac, refresh any Shoal page already open on your phone.",
+        "Both ways to skip future prompts apply only inside the project folder on the card. Access to files outside that folder requires approval each time.",
+        "Revoking a permission also cancels any pending grants for the same scope.",
+        "Removing an agent stops its unfinished jobs. Stopping a job or removing an agent or project invalidates the affected approval cards.",
+        "When you remove a project or an agent, you can still respond to the other jobs on the same card.",
+        "When you point a project to a different folder, Shoal stops tasks still running in the old folder and explains why.",
+        "Typing on your Mac no longer approves a request by mistake. Number shortcuts work only when the approval controls have focus.",
+        "Mac chats no longer mark a job as reported back before its result arrives. The percentage of context used is also more accurate.",
+        "Unanswered questions are still there when you reopen Shoal. After an unexpected exit, withdrawn messages stay out of the queue.",
+        "If a job stalls, tap Stop on your Mac or phone. Shoal tries to end the stalled process so you can continue the chat.",
+        "If a connection drops at the start, your Mac retries in the same chat to keep the context. If the system can’t start another process, Shoal explains why and retries automatically.",
+        "Searches on Mac, in the iPhone app and in a phone browser no longer interrupt each other. Your phone checks which chats are visible first, so other projects don’t crowd out matches.",
+        "If one drive stops responding on your Mac, you can keep working on projects on other drives."
+      ]
+    }
+  },
+  {
     "version": "0.3.5",
     "date": "2026-12-30",
     "zh": {

@@ -84,7 +84,7 @@ function format(file: string, text: string) {
     case "text": {
       // 代码只作为转义后的文本排版，绝不交给浏览器执行。保留源码切换，窄窗下可横向滚动。
       if (/^(css|scss|js|jsx|ts|tsx|mjs|cjs|vue|svelte|yaml|yml|toml|xml|sql|sh)$/.test(ext(file))) {
-        return `<pre class="code-preview">${text.split("\n").map((line, i) => `<span class="code-line"><i>${i + 1}</i>${esc(line) || " "}</span>`).join("\n")}</pre>`;
+        return `<pre class="code-preview">${text.split("\n").map((line, i) => `<span class="code-line"><i>${i + 1}</i>${esc(line) || " "}</span>`).join("")}</pre>`;
       }
       return "";
     }
@@ -100,7 +100,7 @@ async function copy(b: HTMLButtonElement, value: string) {
 }
 const button = (type: string, name: string) => `<button type="button" data-read="${type}">${name}</button>`;
 const browserButton = () => shell?.openBrowser ? button("browser", t("在浏览器打开")) : "";
-type ReaderScope = string | { id: string; root?: string };
+type ReaderScope = string | { id: string; root?: string; path?: string };
 export function reader(project: string, target: string, line?: number, root?: string) {
   if (document.querySelector("dialog.reader[open]")) return;
   const dialog = document.createElement("dialog");
@@ -117,7 +117,10 @@ export function reader(project: string, target: string, line?: number, root?: st
   dialog.addEventListener("click",e => { if (e.target === dialog && (e.clientX < dialog.getBoundingClientRect().left || e.clientX > dialog.getBoundingClientRect().right || e.clientY < dialog.getBoundingClientRect().top || e.clientY > dialog.getBoundingClientRect().bottom)) dialog.close(); });
   async function open(path: string, y = 0, raw = false, at?: number) {
     const current = ++seq;
-    dialog.innerHTML = `<header>${stack.length ? button("back",t("返回")) : ""}<strong title="${esc(path)}">${esc(path.split("/").at(-1)!)}</strong><small>${ext(path).toUpperCase()}</small>${button("close",t("关闭"))}</header><section tabindex="0" class="say">${t("正在读取…")}</section><footer></footer>`;
+    const name = path.split("/").at(-1)!;
+    const split = Math.max(0, Array.from(name).length - 16);
+    const title = split ? `<span>${esc(Array.from(name).slice(0, split).join(""))}</span>${esc(Array.from(name).slice(split).join(""))}` : esc(name);
+    dialog.innerHTML = `<header>${stack.length ? button("back",t("返回")) : ""}<strong title="${esc(path)}">${title}</strong><small>${ext(path).toUpperCase()}</small>${button("close",t("关闭"))}</header><section tabindex="0" autofocus class="say"><span class="reader-wait" aria-busy="true">${t("正在读取…")}</span></section><footer></footer>`;
     const area = dialog.querySelector("section")!, bar = dialog.querySelector("footer")!;
     let doc: DocumentResult | undefined, html = "", layout:HTMLElement|undefined, imageSrc = "";
     // 默认使用应用自身的静态排版。HTML 原页面的样式只在用户明确点“查看排版”后进入隔离的 shadow root，避免白底页面抢走阅读器视觉。
@@ -140,11 +143,21 @@ export function reader(project: string, target: string, line?: number, root?: st
         button("copy",t("复制内容")) + button("path",t("复制路径")) +
         (shell?.file ? button("show",t("在访达中显示")) : "") + browserButton();
       if (!source && documentKind(path) === "html") bar.insertAdjacentHTML("afterbegin",`<small>${showLayout ? t("仅展示本地排版") : t("静态阅读")}</small>`);
-      area.scrollTop = y;
+      // 设置 scrollTop 会立即排版，定位到行时交给下方的一次滚动。
+      if (y || !at) area.scrollTop = y;
+      if (at && at > 0 && !source && !imageSrc) {
+        const row = area.querySelector(".code-preview")?.children[at - 1];
+        if (row instanceof HTMLElement) {
+          row.classList.add("target-line");
+          row.scrollIntoView({ block: "center", inline: "nearest" });
+        }
+      }
       if (source && at && at <= 100000) {
         const pre = area.querySelector("pre")!;
         pre.classList.add("at-line");
-        area.scrollTop = Math.max(0,(at - 3) * parseFloat(getComputedStyle(pre).lineHeight));
+        const height = parseFloat(getComputedStyle(pre).lineHeight);
+        pre.style.setProperty("--target-y", (at - 1) * height + "px");
+        area.scrollTop = Math.max(0, (at - 3) * height);
       }
     };
     dialog.onclick = e => {
@@ -186,7 +199,7 @@ export function reader(project: string, target: string, line?: number, root?: st
       }
     };
     if (!dialog.open) dialog.showModal();
-    area.focus();
+    else area.focus({ preventScroll: true });
     doc = await call("file.preview",{project,path}).catch(() => undefined);
     if (current !== seq || !dialog.open) return;
     if (!doc || "problem" in doc || !doc.text) {
@@ -210,6 +223,7 @@ export function reader(project: string, target: string, line?: number, root?: st
       return;
     }
     try { html = format(doc.path,doc.text); } catch { html = ""; }
+    if (at && !html.startsWith('<pre class="code-preview"')) raw = true;
     if (documentKind(doc.path)==="html") {
       try { layout=layoutPage(doc.text); } catch { /* 复杂网页仍能阅读正文与源文件。 */ }
     }
@@ -218,13 +232,14 @@ export function reader(project: string, target: string, line?: number, root?: st
   void open(target,0,false,line);
 }
 const lineNo = (s:string) => Number(/(?:#L|:)(\d+)(?::\d+)?$/.exec(s)?.[1]) || undefined;
-export function bindReader(project: () => ReaderScope) {
+export function bindReader(project: (path:string) => ReaderScope) {
   addEventListener("click", e => {
     const b = (e.target as HTMLElement).closest?.<HTMLButtonElement>("[data-preview],[data-copy-link]");
     if (b?.dataset.copyLink) void copy(b,b.dataset.copyLink);
     if (b?.dataset.preview) {
-      const scope = project(), id = typeof scope === "string" ? scope : scope.id;
-      reader(id,plain(b.dataset.preview),lineNo(b.dataset.preview),typeof scope === "string" ? undefined : scope.root);
+      const path = plain(b.dataset.preview), scope = project(path);
+      if (typeof scope === "string") reader(scope,path,lineNo(b.dataset.preview));
+      else reader(scope.id,scope.path ?? path,lineNo(b.dataset.preview),scope.root);
     }
   });
   addEventListener("keydown",e => {

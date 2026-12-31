@@ -3,6 +3,7 @@
 //
 // ⚠️ 它们的档位里有自动放行（auto / yolo / always / full）。一律换到「每次都问」，由后台按用户选的档替他答；
 // 换不到就不说。中途自己变成放行的档，马上停掉。我们没声明读写文件、跑命令的能力，这些请求一律回错。
+import { disks } from "../disk";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -10,7 +11,7 @@ import type { Effort, Mode } from "../../../product/contract";
 import { t } from "../../../shared/i18n";
 import type { Bridge } from "./bridge";
 import { processFailure, start, type Proc } from "./proc";
-import { broke, card, cardOf, clip, fileOf, readFileOf, firstLine, inside, isObj, kindOf, minus, num, plus as added, reason, sanitize, showPath, stepOf, str } from "./text";
+import { broke, targetsOf, card, cardOf, clip, fileOf, readFileOf, firstLine, inside, isObj, kindOf, minus, num, plus as added, reason, sanitize, showPath, stepOf, str } from "./text";
 import { none, plus, split, type AskAns, type AskReq, type Plug, type Run, type RunEnd, type RunOpts } from "./types";
 
 /** 各家不一样的地方。 */
@@ -65,23 +66,25 @@ const argsOf = (c: Json): Json => {
   return raw;
 };
 /** 它来要批准的一件事 → 批准卡。 */
-export function acpCard(c: Json, cwd: string): AskReq {
+export async function acpCard(c: Json, cwd: string): Promise<AskReq> {
   const kind = toolKind(c), raw = argsOf(c), diffs = (Array.isArray(c.content) ? c.content : []).filter((x: Json) => x?.type === "diff") as Json[];
-  if (kind === "run") return card(cardOf("bash", raw, cwd));
+  const targets = targetsOf(c, targetsOf(raw, diffs.map(d=>str(d.path) ?? "")));
+  const rawBytes = Buffer.byteLength(JSON.stringify([raw, c.content]));
+  if (kind === "run") return { ...cardOf("bash", raw, cwd), targets, rawBytes };
   const paths = [...diffs.map((d) => d.path), ...(Array.isArray(c.locations) ? c.locations.map((l: Json) => l?.path) : [])].filter((x) => x !== undefined);
   if (kind === "edit" && diffs.length) {
     const detail = diffs.map((d) => `${diffs.length > 1 ? `${showPath(String(d.path ?? ""), cwd)}\n` : ""}${d.oldText ? `${minus(String(d.oldText))}\n` : ""}${added(String(d.newText ?? ""))}`).join("\n\n");
-    return { ...card({ kind: "edit", title: `${showPath(String(diffs[0]!.path ?? ""), cwd)}${diffs.length > 1 ? t("等 {n} 个文件", { n: diffs.length }) : ""}`, detail }), plain: paths.every((p) => inside(p, cwd)) };
+    return { ...card({ targets, rawBytes, kind: "edit", title: `${showPath(String(diffs[0]!.path ?? ""), cwd)}${diffs.length > 1 ? t("等 {n} 个文件", { n: diffs.length }) : ""}`, detail }), plain: (await Promise.all(paths.map(p => inside(p, cwd)))).every(Boolean) };
   }
   if (kind === "edit") {
     // 看不到改成什么的，不算「看得清的改文件」
     const seen = ["content", "new_string", "newText"].some((k) => typeof raw[k] === "string"), file = fileOf(raw) ?? paths[0];
-    return { ...card(cardOf("edit", { ...raw, ...(file ? { file_path: file } : {}) }, cwd)), plain: seen && inside(file, cwd) && paths.every((p) => inside(p, cwd)) };
+    return { ...card(cardOf("edit", { ...raw, ...(file ? { file_path: file } : {}) }, cwd)), rawBytes, targets: file ? [...targets,file] : [""], plain: seen && await inside(file, cwd) && (await Promise.all(paths.map(p => inside(p, cwd)))).every(Boolean) };
   }
   const name = nameOf(c) ?? str(c.title) ?? "tool", made = card(cardOf(name, raw, cwd));
   const reader = nameOf(c) ?? (c.kind === "read" ? "read" : "");
   const readFile = !diffs.length && (!c.kind || c.kind === "read") ? readFileOf(reader, raw) : undefined;
-  return { ...made, ...(readFile && paths.every(p => p === readFile) ? { readFile } : {}), kind: "tool", title: str(c.title) && c.title !== name ? `${sanitize(name)}: ${clip(firstLine(c.title), 120)}` : made.title };
+  return { ...made, targets, rawBytes, ...(readFile && paths.every(p => p === readFile) ? { readFile } : {}), kind: "tool", title: str(c.title) && c.title !== name ? `${sanitize(name)}: ${clip(firstLine(c.title), 120)}` : made.title };
 }
 function outOf(c: Json): string {
   if (typeof c.rawOutput === "string") return c.rawOutput;
@@ -89,8 +92,8 @@ function outOf(c: Json): string {
 }
 
 /** 有的家把工具说明写成文件放在自己的目录里，先读一遍再用。真在那儿的才算，绕过去的、软链的不算。 */
-function manual(file: unknown, server: string): boolean {
-  try { const f = fs.realpathSync(String(file)); return f.startsWith(`${fs.realpathSync(os.homedir())}/.`) && f.includes(`/mcp/${server}/`); } catch { return false; }
+async function manual(file: unknown, server: string) {
+  try { const f = (await disks.info(String(file)))?.real; return !!f && f.startsWith(`${(await disks.info(os.homedir()))!.real}/.`) && f.includes(`/mcp/${server}/`); } catch { return false; }
 }
 export function runAcp(o: RunOpts, plug: Plug, bridge: Pick<Bridge, "own">, flavor: AcpFlavor): Run {
   const { on, cwd } = o, waiting = new Map<number, { ok(v: any): void; no(e: Error): void }>(), open = new Set<string>(), began = new Set<string>(), kept = new Map<string, Json>();
@@ -98,7 +101,7 @@ export function runAcp(o: RunOpts, plug: Plug, bridge: Pick<Bridge, "own">, flav
   const done = new Promise<RunEnd>((r) => (finish = r));
   let stopTimer: NodeJS.Timeout | undefined;
   const end = (e: RunEnd) => { if (over) return; over = true; clearTimeout(stopTimer); for (const x of open) on.stepEnd(x, false, ""); plug.close(); p.kill(); finish(stopped ? { ok: false, stopped: true, why: "you" } : e); };
-  const fail = (raw: string, code: number | null = 1) => { const r = reason(o.name, o.launch.lastError?.() ?? raw, code); end({ ok: false, why: r.why, error: r.text }); };
+  const fail = (raw: string, code: number | null = 1) => { const r = reason(o.name, o.launch.lastError?.() ?? raw, code); end({ ok: false, why: r.why, error: r.text, ...(r.crowded ? { crowded: true } : {}) }); };
   const call = (method: string, params: object, load = false) => new Promise<any>((ok, no) => { waiting.set(++id, { ok, no }); if (load) replay = id; p.send({ jsonrpc: "2.0", id, method, params }); });
   const pause = () => { if (speaking) { speaking = ""; on.pause(); } };
   const speak = (kind: "text" | "think", d: unknown) => { if (typeof d !== "string" || !d) return; if (speaking !== kind) pause(); speaking = kind; on[kind](d); };
@@ -109,13 +112,13 @@ export function runAcp(o: RunOpts, plug: Plug, bridge: Pick<Bridge, "own">, flav
    * 带着命令的一律不算，免得有人拿这个名头夹带。
    */
   // 一次读好几个的不算：头一个是说明，后面可以夹带别的
-  const manuals = (c: Json, r: Json) => { const l = [fileOf(r), ...(Array.isArray(c.locations) ? c.locations.map((x: Json) => x?.path) : [])].filter((x) => x !== undefined); return l.length > 0 && !Object.values(r).some((x) => typeof x === "object" && x !== null) && l.every((x) => manual(x, plug.server)); };
-  const mine = (c: Json): boolean => {
+  const manuals = async (c: Json, r: Json) => { const l = [fileOf(r), ...(Array.isArray(c.locations) ? c.locations.map((x: Json) => x?.path) : [])].filter((x) => x !== undefined); return l.length > 0 && !Object.values(r).some((x) => typeof x === "object" && x !== null) && (await Promise.all(l.map(x => manual(x, plug.server)))).every(Boolean); };
+  const mine = (c: Json, check = false) => {
     const r: Json = isObj(c.rawInput) ? c.rawInput : {}, n = nameOf(c) ?? "";
     if (!o.tools.length || ["command", "cmd", "CommandLine", "commandLine"].some((k) => r[k] !== undefined)) return false;
     // 服务名对得上还不够，工具也得是这一轮真给了它的
     const given = (x: unknown) => { const name = String(x ?? ""); return o.tools.some((y) => name === y.name || (name.endsWith(y.name) && /[_.:/-]/.test(name.at(-y.name.length - 1)!))); };
-    return (bridge.own(n) && given(n)) || (r.ServerName === plug.server && given(r.ToolName)) || (n === "use_tool" && String(r.tool_name ?? "").startsWith(`${plug.server}__`) && given(r.tool_name)) || (n === "DeferExecuteTool" && bridge.own(str(r.toolName)) && given(r.toolName)) || (c.kind === "read" && manuals(c, r));
+    return (bridge.own(n) && given(n)) || (r.ServerName === plug.server && given(r.ToolName)) || (n === "use_tool" && String(r.tool_name ?? "").startsWith(`${plug.server}__`) && given(r.tool_name)) || (n === "DeferExecuteTool" && bridge.own(str(r.toolName)) && given(r.toolName)) || (check && c.kind === "read" && manuals(c, r));
   };
   const update = (u: Json) => {
     const k = u.sessionUpdate;
@@ -148,8 +151,8 @@ export function runAcp(o: RunOpts, plug: Plug, bridge: Pick<Bridge, "own">, flav
     const yes = pick("allow_once"), no = pick("reject_once");
     // 只答「这一次可以」。没有这一项就不问人，直接拒绝
     if (!yes || over || stopped) return no;
-    if (mine(c)) return yes;
-    const a = await on.ask(acpCard(c, cwd)).catch((): AskAns => ({ ok: false }));
+    if (await mine(c, true)) return yes;
+    const a = await on.ask(await acpCard(c, cwd)).catch((): AskAns => ({ ok: false }));
     if (over || stopped) return no;
     // Grok 一步没批准就整轮停下，也带不了话：停下以后接着告诉它
     if (!a.ok) retell = a.say || "The last step was not allowed. Find another way, or stop and explain.";

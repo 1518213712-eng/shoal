@@ -62,15 +62,22 @@ export function drawTable(host: HTMLElement) {
   // list 是手机上的清单；stack 是窗口窄到放不下鲨鱼时，一人一行、首选在上备选在下，还能拖
   const list = geo.W <= 800, stack = !list && narrow(), flat = list || stack, g = grid;
   host.classList.toggle("list", list); host.classList.toggle("stack", stack); host.classList.toggle("tight", !flat && g.h < 96); host.classList.toggle("two", !flat && g.rows === 2);
+  const members = new Map<string, { name: string; out: boolean; short: string }>();
   const item = (s: { lane: string; zone: string; id: string; model: string; i: number }, at = "") => {
-    const out = down(s.id), m = nameOfModel(s.id, s.model), l = TABLE.find((x) => x.id === s.lane), chosen = l && s.zone !== "tray" ? l[s.zone as "team" | "spare"].find((x) => x.who === s.id && x.model === s.model) : undefined, e = chosen && slotLevel(chosen);
+    let info = members.get(s.id);
+    if (!info) {
+      info = { name: ai(s.id).name, out: down(s.id), short: short(s.id) };
+      members.set(s.id, info);
+    }
+    const out = info.out, m = nameOfModel(s.id, s.model), l = TABLE.find((x) => x.id === s.lane), chosen = l && s.zone !== "tray" ? l[s.zone as "team" | "spare"].find((x) => x.who === s.id && x.model === s.model) : undefined, e = chosen && slotLevel(chosen);
     const label = `${g.h < 96 && !flat ? m.replace(/^(DeepSeek|Gemini|Claude) /, "") : m}${chosen?.fast ? ` · ${t("快速")}` : ""}`;
-    return `<div class="slot z-${s.zone}${out ? " out" : ""}" style="${at}"><b>${flat ? logo(s.id, 18) : ""}${esc(short(s.id))}</b>${member(s.id)?.tool ? `<small>${t("出图")}</small>` : `<button class="md" type="button" data-pop="slotm" data-lane="${s.lane}" data-zone="${s.zone}" data-who="${s.id}" data-m="${esc(s.model)}" aria-haspopup="menu" aria-label="${t("切换模型和推理强度")}"><span>${esc(label)}</span>${DOWN}</button>`}${e ? `<button type="button" class="slot-effort"
+    return `<div class="slot z-${s.zone}${out ? " out" : ""}" style="${at}"><b title="${esc(info.name)}">${s.zone === "spare" ? `<span class="rank">${s.i + 1}</span>` : ""}${flat ? logo(s.id, 18) : ""}${esc(info.short)}</b>${member(s.id)?.tool ? `<small>${t("出图")}</small>` : `<button class="md" type="button" data-pop="slotm" data-lane="${s.lane}" data-zone="${s.zone}" data-who="${s.id}" data-m="${esc(s.model)}" aria-haspopup="menu" aria-label="${t("切换模型和推理强度")}"><span>${esc(label)}</span>${DOWN}</button>`}${e ? `<button type="button" class="slot-effort"
       data-act="clearEffort" data-lane="${s.lane}" data-zone="${s.zone}" data-who="${s.id}" data-m="${esc(s.model)}"
       title="${t("由总控决定")}" aria-label="${esc(m)} · ${EFFORT(e)} · ${t("由总控决定")}">${EFFORT(e)}</button>` : ""}${out ? `<small>${esc(whyDown(s.id))}</small>` : ""}<button class="rm" type="button" data-act="unslot" data-lane="${s.lane}" data-zone="${s.zone}" data-who="${s.id}" data-m="${esc(s.model)}" aria-label="${esc(t("移除 {name}", { name: short(s.id) }))}">${X}</button></div>`;
   };
   const plus = (l: Lane, zone: "team" | "spare", at = "") => (l[zone].length < MOST ? `<button class="add" type="button" data-pop="add" data-lane="${l.id}" data-zone="${zone}" style="${at}" aria-haspopup="menu" aria-label="${esc(l.name)}${t("，")}${zone === "team" ? t("添加首选") : t("添加备选")}">${PLUS}</button>` : "");
-  const how = (l: Lane) => (l.team.length > 1 ? `<button type="button" class="how" data-act="how" data-id="${l.id}" title="${l.how === "all" ? t("每次全部派发，便于对比结果") : t("由总控按额度与难度择优派发")}"><i class="${l.how === "auto" ? "on" : ""}">${t("择优")}</i><i class="${l.how === "all" ? "on" : ""}">${t("全派")}</i></button>` : "");
+  const policy = t("择优按额度和难度选，全派交给所有首选");
+  const how = (l: Lane) => (l.team.length > 1 ? `<button type="button" class="how" aria-description="${policy}" data-act="how" data-id="${l.id}" title="${l.how === "all" ? t("每次全部派发，便于对比结果") : t("由总控按额度与难度择优派发")}"><i class="${l.how === "auto" ? "on" : ""}">${t("择优")}</i><i class="${l.how === "all" ? "on" : ""}">${t("全派")}</i></button>` : "");
   const lane = (l: Lane, k: number) => {
     const y = geo.TOP + g.h * k;
     if (stack) {
@@ -95,9 +102,9 @@ export function drawTable(host: HTMLElement) {
   const reset = TABLE.some(l => [...l.team, ...l.spare].some(slotLevel))
     ? `<button type="button" class="reset-efforts" data-act="clearEfforts">${t("全部改回由总控决定")}</button>` : "";
   const controls = reset + spreadHtml();
-  const html = (list ? controls : stack ? "" : `<div class="heads"><span style="left:${g.team + 12}px">${t("首选，最多 {n} 个", { n: MOST })}</span><span style="left:${g.spare + 12}px">${t("备选，按序替补")}</span></div>`)
+  const html = (list ? controls : stack ? "" : `<div class="heads"><span style="left:${g.team + 12}px">${t("首选，最多 {n} 个", { n: MOST })}${g.col * MOST >= (document.documentElement.lang === "en" ? 460 : 364) ? " · " + policy : ""}</span><span style="left:${g.spare + 12}px">${t("备选，按序替补")}</span></div>`)
     + TABLE.map(lane).join("")
-    + (flat ? "" : slots.filter((s) => s.zone !== "tray").map((s) => item(s, px({ left: g[s.zone as "team"] + g.col * s.i, top: s.y + Math.max(13, g.h * 0.15), width: g.col }))).join(""))
+    + (flat ? "" : slots.filter((s) => s.zone !== "tray").map((s) => item(s, px({ left: g[s.zone as "team"] + g.col * s.i, top: Math.round(s.y + Math.max(13, s.L * .24)), width: g.col }))).join(""))
     + `<section class="tray" style="${flat ? "" : px({ left: g.left, top: g.tray, width: g.trayW, height: geo.H - g.tray - 10 })}"><header><b>${t("备选池")}</b>${group(t("订阅"), here().length)}${group("API", trayApis().length)}${group(t("自建 agent"), agents().filter((a) => a.agent!.call).length)}<small>${list ? t("点按添加") : t("拖到上方即可分配，可重复使用")}</small><button type="button" class="pk" data-act="page" data-id="settings">${PLUS}${t("接入更多")}</button></header>${flat ? all.map(tray).join("") : ""}</section>${flat ? "" : all.map(tray).join("")}`;
   const bar = document.querySelector<HTMLElement>("#tbar-spread");
   const changed = renderOnce(host, html);
@@ -179,9 +186,20 @@ function dragRows(host: HTMLElement, mark: (to: { lane: Lane; zone: "team" | "sp
     const rm = el.querySelector<HTMLElement>(".rm"), d = el.classList.contains("slot") ? { lane: rm!.dataset.lane!, zone: rm!.dataset.zone as "team", id: rm!.dataset.who!, model: rm!.dataset.m ?? "" } : { lane: "", zone: "tray" as const, id: el.dataset.who!, model: "" };
     const x0 = e.clientX, y0 = e.clientY, box = el.getBoundingClientRect();
     let ghost: HTMLElement | null = null, to: { lane: Lane; zone: "team" | "spare" } | null = null;
+    let marker: HTMLElement | undefined;
     const aim = (x: number, y: number) => {
+      marker?.classList.remove("insert-before", "insert-after");
       const z = document.elementFromPoint(x, y)?.closest<HTMLElement>(".zone"), [lane, zone] = (z?.dataset.drop ?? "").split("/");
-      return z && TABLE.some((l) => l.id === lane) ? { lane: TABLE.find((l) => l.id === lane)!, zone: zone as "team" | "spare", z } : null;
+      const target = TABLE.find(l => l.id === lane);
+      if (!z || !target) return null;
+      const slots = [...z.querySelectorAll<HTMLElement>(".slot:not(.lift)")];
+      const index = slots.filter(c => {
+        const r = c.getBoundingClientRect();
+        return r.bottom < y || (r.top <= y && r.left + r.width / 2 < x);
+      }).length;
+      marker = slots[index] ?? slots.at(-1);
+      marker?.classList.add(index === slots.length ? "insert-after" : "insert-before");
+      return { lane: target, zone: zone as "team" | "spare", index };
     };
     // 备选池在整页最下面，目标在上面：拖到页边时整页跟着滚
     let cx = x0, cy = y0, raf = 0;
@@ -193,7 +211,7 @@ function dragRows(host: HTMLElement, mark: (to: { lane: Lane; zone: "team" | "sp
     const run = (ev: PointerEvent) => {
       cx = ev.clientX; cy = ev.clientY;
       if (!ghost && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 6) return;
-      if (!ghost) { ghost = el.cloneNode(true) as HTMLElement; ghost.classList.add("ghost"); ghost.style.cssText = `position:fixed;left:${box.left}px;top:${box.top}px;width:${box.width}px;pointer-events:none;z-index:30;opacity:.9`; host.append(ghost); el.classList.add("lift"); document.body.classList.add("dragging"); carrying = true; raf = requestAnimationFrame(roll); }
+      if (!ghost) { ghost = el.cloneNode(true) as HTMLElement; ghost.inert = true; ghost.classList.add("ghost"); ghost.style.cssText = `position:fixed;left:${box.left}px;top:${box.top}px;width:${box.width}px;pointer-events:none;z-index:30;opacity:.9`; host.append(ghost); el.classList.add("lift"); document.body.classList.add("dragging"); carrying = true; raf = requestAnimationFrame(roll); }
       ghost.style.transform = `translate(${ev.clientX - x0}px,${ev.clientY - y0}px)`;
       const a = aim(ev.clientX, ev.clientY); to = a && { lane: a.lane, zone: a.zone }; mark(to);
     };
@@ -201,14 +219,14 @@ function dragRows(host: HTMLElement, mark: (to: { lane: Lane; zone: "team" | "sp
       window.removeEventListener("pointermove", run); window.removeEventListener("pointerup", end); window.removeEventListener("pointercancel", end);
       cancelAnimationFrame(raf); carrying = false;
       if (!ghost) return;
+      const a = ev.type === "pointerup" ? aim(ev.clientX, ev.clientY) : null;
+      marker?.classList.remove("insert-before", "insert-after");
       ghost.remove(); el.classList.remove("lift"); mark(null); document.body.classList.remove("dragging");
       // 拖过就不算点：把紧跟着的那一下点击吃掉
       const stop = (c: Event) => c.stopPropagation(); window.addEventListener("click", stop, true); setTimeout(() => window.removeEventListener("click", stop, true), 60);
       // 手势被系统收走（来电、切桌面、触摸变成滚动）不是放手，照原样留着
       if (ev.type !== "pointerup") return;
-      const a = aim(ev.clientX, ev.clientY);
-      // 放的位置：同一区里排在它前面的几个（按一行一行数）
-      const i = a ? [...a.z.querySelectorAll<HTMLElement>(".slot:not(.lift)")].filter((c) => { const r = c.getBoundingClientRect(); return r.bottom < ev.clientY || (r.top <= ev.clientY && r.left + r.width / 2 < ev.clientX); }).length : 0;
+      const i = a?.index ?? 0;
       move(d, a && { lane: a.lane, zone: a.zone }, i); save();
     };
     window.addEventListener("pointermove", run); window.addEventListener("pointerup", end); window.addEventListener("pointercancel", end);

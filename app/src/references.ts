@@ -26,3 +26,35 @@ export function replyPaths(text:string):string[] {
   for (const m of masked.matchAll(bareLocal)) add(m.index,m[2]!);
   return [...new Set(found.sort((a,b)=>a[0]-b[0]).map(x=>x[1]))].slice(0,40);
 }
+
+import type { call as request } from "./live";
+// 未经项目核验，正文仍是普通文本。只处理本次挂载的节点。
+const inspected = new WeakSet<HTMLElement>();
+export function checkSources(box: HTMLElement, project: string, call: typeof request) {
+  const groups = new Map<string,HTMLElement[]>();
+  for (const span of box.querySelectorAll<HTMLElement>(".say:not(.streaming) [data-source]")) {
+    const path = plain(span.dataset.source!);
+    if (inspected.has(span) || path.split("/").includes("..") || !documentKind(path)) continue;
+    inspected.add(span);
+    if (!groups.has(path)) groups.set(path, []);
+    groups.get(path)!.push(span);
+  }
+  const all = [...groups.keys()];
+  for (let i = 0; i < all.length; i += 100) {
+    const paths = all.slice(i, i+100);
+    void call("file.look", {project, paths}).then(({list}) => {
+      paths.forEach((path, j) => {
+        if (list[j]?.kind !== "file") return;
+        for (const span of groups.get(path)!) {
+          if (!box.contains(span)) continue;
+          const a = document.createElement("a");
+          a.dataset.preview = a.title = span.dataset.source!;
+          a.setAttribute("role", "link");
+          a.tabIndex = 0;
+          a.append(...span.childNodes);
+          span.replaceWith(a);
+        }
+      });
+    }).catch(() => groups.forEach(nodes => nodes.forEach(node => inspected.delete(node))));
+  }
+}

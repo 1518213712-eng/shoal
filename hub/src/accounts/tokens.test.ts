@@ -360,10 +360,10 @@ it("回拨后两次官网超时仍能启动第三家，迟到的回复不能结�
       a.web({ t: "web", site, state: "in", at: now, reading: { wins: [{ name: "5h", left: 74 }] } });
     now -= 3600000;
     const jobs = (["kimi", "qwen", "minimax"] as const).map(site => a["readSite"](site));
-    await vi.advanceTimersByTimeAsync(90000);
+    await vi.advanceTimersByTimeAsync(180000);
     expect(sent).toHaveLength(3);
     const again = a["readSite"]("kimi");
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(90000);
     expect(sent[3]).toBeTruthy();
     expect(sent[3]).not.toBe(sent[0]);
     const reply = (request: string, left: number) => a.web({ t: "web", site: "kimi", request, state: "in", at: now,

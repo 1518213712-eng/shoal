@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { start } from "./engine/proc";
+import { invoke } from "./carry/clip";
 import { hire, killTree, sweep } from "./own";
 
 const wait = (n: number) => new Promise((r) => setTimeout(r, n));
@@ -121,3 +123,22 @@ it.each(denied ? [false] : [false, true])("后台直接退出清掉后代，另�
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }, 45000);
+
+it.runIf(process.platform === "darwin")("模型命令和另开进程组的孙进程继承 nice，剪贴板保持原值", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "priority-"));
+  try {
+    const base = os.getPriority();
+    const report = 'console.log(JSON.stringify({count:require("node:os").getPriority()}))';
+    const run = (script: string) => `require("node:child_process").execFileSync(process.execPath, ["-e", ${JSON.stringify(script)}], {detached:true, stdio:"inherit"})`;
+    const levels: number[] = [];
+    const code = await new Promise<number | null>(resolve => start(process.execPath, ["-e", report + ";" + run(run(report))], {
+      cwd: dir, env: process.env, line: m => levels.push(m.count), close: resolve,
+    }));
+    expect(code).toBe(0);
+    expect(levels).toEqual([Math.min(base + 10, 20), Math.min(base + 10, 20)]);
+    const bin = path.join(dir, "clip");
+    fs.writeFileSync(bin, `#!${process.execPath}\n${report}\n`, { mode: 0o700 });
+    expect((await invoke({ bin, privateName: "test" }, { op: "status" })).count).toBe(base);
+    expect(os.getPriority()).toBe(base);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

@@ -200,7 +200,7 @@ it("read：主份的 SKILL.md，最多 200 KB；指向外面的不读", () => {
   expect(() => sk.read({ name: "b" })).toThrow();
 });
 
-it("add：只复制已发现的 Harness 技能到群游数据目录，不带外部链接", () => {
+it("add：只复制已发现的 Harness 技能到群游数据目录，不带外部链接", async () => {
   const src = path.join(home, ".claude/skills/mine");
   fs.mkdirSync(path.join(src, "sub"), { recursive: true });
   fs.writeFileSync(path.join(src, "SKILL.md"), "---\nname: mine\n---\n");
@@ -209,27 +209,27 @@ it("add：只复制已发现的 Harness 技能到群游数据目录，不带外�
   fs.symlinkSync(path.join(tmp, "private.txt"), path.join(src, "leak"));
   fs.symlinkSync("sub/f.txt", path.join(src, "inner"));
   fs.symlinkSync(path.join(src, "sub/f.txt"), path.join(src, "absolute"));
-  expect(sk.add({ path: src })).toEqual({ name: "mine" });
+  expect(await sk.add({ path: src })).toEqual({ name: "mine" });
   const d = path.dirname(sk.selected().find((x) => x.name === "mine")!.file);
   expect(fs.readFileSync(path.join(d, "sub/f.txt"), "utf8")).toBe("f");
   expect(fs.existsSync(path.join(d, "leak"))).toBe(false);
   expect(fs.readlinkSync(path.join(d, "inner"))).toBe("sub/f.txt");
   expect(fs.readlinkSync(path.join(d, "absolute"))).toBe(path.relative(path.dirname(path.join(d, "absolute")), path.join(d, "sub/f.txt")));
   expect(sk.list().selected.find(x => x.name === "mine")?.available).toBe(true);
-  expect(sk.add({ path: src })).toEqual({ name: "mine" });
-  expect(() => sk.add({ path: "relative/p" })).toThrow();
-  expect(() => sk.add({ path: path.join(tmp, "outside") })).toThrow();
+  expect(await sk.add({ path: src })).toEqual({ name: "mine" });
+  await expect(sk.add({ path: "relative/p" })).rejects.toThrow();
+  await expect(sk.add({ path: path.join(tmp, "outside") })).rejects.toThrow();
 });
 
-it("跳过指向用户技能根目录外的技能软链接", () => {
+it("跳过指向用户技能根目录外的技能软链接", async () => {
   const outside = path.join(tmp, "outside/escape");
   fs.mkdirSync(outside, { recursive: true });
   fs.writeFileSync(path.join(outside, "SKILL.md"), "---\nname: escape\n---\n");
   fs.mkdirSync(path.join(home, ".claude/skills"), { recursive: true });
   fs.symlinkSync(outside, path.join(home, ".claude/skills/escape"));
   expect(sk.list().skills.some(x => x.name === "escape")).toBe(false);
-  expect(sk.nativePath(".claude/skills/escape/SKILL.md", home)).toBe(false);
-  expect(() => sk.add({ path: outside })).toThrow();
+  expect(await sk.nativePath(".claude/skills/escape/SKILL.md", home)).toBe(false);
+  await expect(sk.add({ path: outside })).rejects.toThrow();
 });
 
 it("公共副本目录被替换成外部软链接时停止注入", () => {
@@ -287,14 +287,14 @@ it("短索引只发名称与说明，长路径不影响授权", async () => {
   expect(long.text.length).toBeLessThanOrEqual(4000);
   for (const ref of long.refs) expect(long.text).not.toContain(ref.file);
 });
-it("兼容目录和公共目录按实际来源显示，选择后所有角色都能按需读取", () => {
+it("兼容目录和公共目录按实际来源显示，选择后所有角色都能按需读取", async () => {
   skill(".gemini/skills","extra"); skill(".agents/skills","common");
   const book=sk.list();
   expect(book.sources.common).toHaveLength(1);
   expect(book.sources.extra).toHaveLength(1);
   sk.set({name:"extra",who:"shoal:"+book.sources.extra![0]!.who,on:true});
   expect(sk.selected().map(x=>x.name)).toEqual(["extra"]);
-  expect(sk.nativePath(".agents/skills/common/SKILL.md",home)).toBe(true);
+  expect(await sk.nativePath(".agents/skills/common/SKILL.md",home)).toBe(true);
 });
 it("查看和加入同名技能时都用点中的来源，不会打开第一份",()=>{
   skill(".claude/skills","layout","first"); skill(".codex/skills","layout","second");
@@ -303,23 +303,33 @@ it("查看和加入同名技能时都用点中的来源，不会打开第一份"
   expect(sk.readSelected("layout",sk.selected().map(x=>x.file)).text).toContain("second");
 });
 
-it("长技能按需分页，不截断中文，移除后无法续读",()=>{
-  const body = "说明\n"+"🔬，协作指引".repeat(18000)+"\n尾页";
+it("长技能按字节分页，跨页保留中文和 emoji，移除后无法续读",()=>{
+  const limit = 12 << 10;
+  const body = "a".repeat(limit-1)+"🔬，协作指引".repeat(18000)+"\n尾页";
   w(".claude/skills/book/SKILL.md",body);
   const source = {name:"book",who:"shoal:claude"};
   sk.set({...source,on:true});
   const files=sk.selected().map(x=>x.file);
   let page=sk.readSelected("book",files), text=page.text;
-  expect(page.next).toBeGreaterThan(0);
-  expect(Buffer.byteLength(text)).toBeLessThanOrEqual(48<<10);
-  for(let i=0;page.next && i<12;i++) {
+  const next = page.next;
+  expect(next).toBe(limit-1);
+  expect(()=>sk.readSelected("book",[],next)).toThrow();
+  expect(()=>sk.readSelected("book",files,limit)).toThrow("Invalid offset");
+  let bytes = Buffer.byteLength(text);
+  while(page.next !== undefined) {
+    expect(page.next).toBe(bytes);
     page=sk.readSelected("book",files,page.next);
+    const size = Buffer.byteLength(page.text);
+    expect(size).toBeGreaterThan(0);
+    expect(size).toBeLessThanOrEqual(limit);
+    bytes+=size;
     text+=page.text;
   }
   expect(text).toEqual(body);
-  expect(()=>sk.readSelected("book",files,-1)).toThrow();
+  for (const offset of [-1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER+1])
+    expect(()=>sk.readSelected("book",files,offset)).toThrow("Invalid offset");
   sk.set({...source,on:false});
-  expect(()=>sk.readSelected("book",files,1024)).toThrow();
+  expect(()=>sk.readSelected("book",files,next)).toThrow();
 });
 
 it("替换相同大小和修改时间的文件也会更新版本与说明", () => {
@@ -429,10 +439,10 @@ it("公共技能提示先于原生技能，重复名公共版本优先且不授�
 });
 
 
-it("5 双点名称可重读", () => {
+it("5 双点名称可重读", async () => {
   const name = "draft..v2";
   skill(".claude/skills", name);
-  sk.add({ path: path.join(home, ".claude/skills", name) });
+  await sk.add({ path: path.join(home, ".claude/skills", name) });
   sk = new Skills(home, data);
   expect(sk.list().selected[0]).toMatchObject({ name, available: true });
   expect(sk.read({ name }).text).toContain(name);
@@ -454,30 +464,30 @@ it("5 跳过并保留坏记录", () => {
   expect(sk.list().selected).toEqual([]);
 });
 
-it("7 同名来源需确认", () => {
+it("7 同名来源需确认", async () => {
   const name = "same";
   for (const who of ["claude", "codex", "grok"]) skill("." + who + "/skills", name, "version: " + who + "\n");
   const add = { path: path.join(home, ".codex/skills", name) };
   sk.set({ name, who: "shoal:claude", on: true });
-  const result = sk.add(add);
+  const result = await sk.add(add);
   expect(sk.list().selected).toMatchObject([{ who: "claude", available: true }]);
   expect(result.conflict).toMatchObject({ old: "claude", next: "codex" });
-  expect(sk.add({ ...add, scope: "project", project: "p" })).toEqual({ name });
+  expect(await sk.add({ ...add, scope: "project", project: "p" })).toEqual({ name });
   sk.set({ name, who: "shoal:grok", on: true });
-  const changed = sk.add({ ...add, replace: result.conflict });
+  const changed = await sk.add({ ...add, replace: result.conflict });
   expect(changed.conflict).toMatchObject({ old: "grok" });
-  expect(sk.add({ ...add, replace: changed.conflict })).toEqual({ name });
+  expect(await sk.add({ ...add, replace: changed.conflict })).toEqual({ name });
   expect(sk.list().selected.find(x => x.scope === "global")).toMatchObject({ who: "codex", available: true });
 });
 
-it("8 嵌套绝对链接指向副本", () => {
+it("8 嵌套绝对链接指向副本", async () => {
   const src = path.join(home, ".claude/skills/nested");
   skill(".claude/skills", "nested");
   w(".claude/skills/nested/assets/a.txt", "a");
   mkhome(".claude/skills/nested/scripts");
   fs.symlinkSync(path.join(src, "assets/a.txt"), path.join(src, "scripts/ref"));
   fs.symlinkSync(home, path.join(src, "scripts/out"));
-  sk.add({ path: src });
+  await sk.add({ path: src });
   const copy = path.dirname(sk.list().selected[0]!.file!);
   expect(fs.readlinkSync(path.join(copy, "scripts/ref"))).toBe("../assets/a.txt");
   expect(fs.realpathSync(path.join(copy, "scripts/ref"))).toBe(path.join(copy, "assets/a.txt"));

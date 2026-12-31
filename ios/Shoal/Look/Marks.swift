@@ -69,11 +69,9 @@ struct Fuel: View {
     if let left = member.remaining {
       HStack(spacing: 3) {
         FaceIcon(face: member.face, size: 15)
-        ForEach(0..<7, id: \.self) { i in
-          Rectangle().fill(look.member(member.face)).frame(width: 3, height: 8)
-            .opacity(Double(i) < left * 7 / 100 ? 1 : 0.18)
-        }
-      }.accessibilityElement().accessibilityLabel("\(member.name) \(Int(left))%")
+        Text(quotaPercent(left)).font(.caption.monospacedDigit().weight(.semibold))
+          .foregroundStyle(left < 20 ? look.paint("amber") : look.ink).fixedSize()
+      }.accessibilityElement().accessibilityLabel(member.quotaSpeech)
     }
   }
 }
@@ -166,7 +164,7 @@ struct Course: View {
           Spin().foregroundStyle(look.member(job.face))
           if let from = job.from { clock(now - from) }
         }
-      case .ask: Circle().fill(look.paint("amber")).frame(width: 7, height: 7).accessibilityElement().accessibilityLabel(T("等你点头"))
+      case .ask: Circle().fill(look.paint("amber")).frame(width: 7, height: 7).accessibilityElement().accessibilityLabel(T("待确认"))
       case .done:
         DeskIcon("check", size: 14, with: .footnote).accessibilityHidden(false).accessibilityLabel(T("已交回"))
         if let from = job.from, let to = job.to { clock(to - from) }

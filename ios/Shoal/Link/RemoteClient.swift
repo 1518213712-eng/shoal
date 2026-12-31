@@ -155,7 +155,7 @@ struct DirectRetry {
     private var fresh = false
     /** 局域网里的地址说不认这台手机。换了别人的电脑也会这么说，别处都连不上才信。 */
     private var refused: String?
-    private var sentAnswers = Set<String>()
+    lazy var gate = AskGate(clock:clock)
     private var watching: String?
 
     init(vault: Vault, clock: Clock, dial: @escaping (String) -> Wire, makePeer: @escaping ([IceServer]) -> Peer?) {
@@ -237,7 +237,7 @@ struct DirectRetry {
         rejects = 0; misses = 0
         backoff = Self.firstRetry
         watching = nil
-        sentAnswers = []
+        gate.received([])
         let saved = vault.mac(t.origin), kept = Set((can ?? saved?.capabilities ?? []).compactMap(Capability.init(rawValue:)))
         snap = Snapshot(can: held ? kept : [], phase: held ? .reconnecting : .connecting, origin: t.origin, usingDevice: t.device != nil, held: held,
                         water: saved?.water, mac: mac ?? saved?.name ?? "", quality: preferredQuality)
@@ -366,7 +366,7 @@ struct DirectRetry {
         if !hold { vault.session = nil }
         vault.last = nil
         desk.clear()
-        target = nil; watching = nil; sentAnswers = []; ice = []
+        target = nil; watching = nil; gate.received([]); ice = []
         hooks.track(nil)
         set { $0 = Snapshot(quality: $0.quality) }
     }
@@ -566,12 +566,16 @@ struct DirectRetry {
         send(.fit(px: span > 0 ? span : nil, quality: preferredQuality))
         trace("fit \(span) \(preferredQuality.rawValue)")
     }
-    func answer(_ id: String, ok: Bool, picks: [String]? = nil) {
-        guard snap.phase == .live, !sleeping, connected, let ask = snap.asks.first(where: { $0.id == id }) else { return }
-        if ok, ask.options != nil ? picks?.isEmpty != false : ask.onMacOnly { return }
-        sentAnswers.insert(id)
-        send(.answer(id: id, ok: ok, picks: picks))
-        set { s in s.asks.removeAll { $0.id == id } }
+    @discardableResult
+    func answer(_ id: String, ok: Bool, picks: [String]? = nil, keep: String? = nil) -> Bool {
+        guard snap.phase == .live, !sleeping, connected, let ask = snap.asks.first(where: { $0.id == id }), ask.busy != true else { return false }
+        if ok, ask.options != nil ? picks?.isEmpty != false : ask.onMacOnly { return false }
+        if let keep, !ok || picks != nil || ask.area == nil || ask.isQuestion || !["talk","always"].contains(keep) { return false }
+        let d = gate.delivery(ask)
+        if d.answered, d.allowed == ok, clock.now - d.sentAt < 3000 { return false }
+        let sent = write(PhoneMsg.answer(id:id,ok:ok,picks:picks,keep:keep).bytes)
+        d.record(ok,at:clock.now,sent:sent)
+        return sent
     }
     /** 人在不在看画面。没在看就不让电脑点亮屏幕。 */
     private var looking = false
@@ -623,6 +627,7 @@ struct DirectRetry {
         clearTimers()
         if target?.device == nil, var s = vault.session, !stopped { s.at = Date(); vault.session = s }
         if connected, snap.phase == .live {
+            gate.awaitRefresh()
             set { $0.asks = [] }
             endInputs()
             send(.rest(tell: tell))
@@ -1003,8 +1008,10 @@ struct DirectRetry {
         case let .perms(screen, input): set { $0.screenAllowed = screen; $0.inputAllowed = input }
         case let .asks(list):
             // 回答发出后可能还有旧列表在路上，等电脑把那一版移走再放行
-            sentAnswers = sentAnswers.filter { id in list.contains { $0.id == id } }
-            if !sleeping { set { $0.asks = list.filter { !self.sentAnswers.contains($0.id) } } }
+            if !sleeping {
+                gate.received(list)
+                set { $0.asks = list }
+            }
         case let .board(talks): if !sleeping && desk.recent.desk == nil { set { $0.talks = talks } }
         case let .detail(talk): if !sleeping && watching == talk.id { set { $0.detail = talk } }
         case let .cursor(x, y): hooks.cursor(x, y)
@@ -1022,7 +1029,7 @@ struct DirectRetry {
             closeWire()
             return nextAddress()
         }
-        sentAnswers = []
+        gate.awaitRefresh()
         fresh = false; pairing = nil
         settled()
         let origin = target?.origin ?? snap.origin, water = Water.known(ok.water)

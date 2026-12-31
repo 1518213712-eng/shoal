@@ -1174,3 +1174,14 @@
 }
 @media(prefers-reduced-motion:reduce) {#skills .sk-tray {transition:none;}}
 
+
+#skills .sk-scroll { mask-image:linear-gradient(black calc(100% - 24px),transparent); padding-bottom:24px; scroll-padding-bottom:28px }
+#skills .sk-description { white-space:normal; overflow-wrap:anywhere; line-height:1.5; text-wrap:pretty }
+#skills mark { background:color-mix(in srgb,var(--amber) 26%,transparent); color:var(--ink); border-radius:2px }
+#skills .sk-scroll { overscroll-behavior:contain }
+
+#skills .sk-group { display:inline-flex; align-items:center; gap:4px; flex:none; padding:0 4px; min-height:28px; font-size:12px; border-radius:6px; color:var(--soft) }
+#skills .sk-group .ic { width:12px; height:12px }
+#skills .sk-group[aria-expanded=false] .ic { rotate:-90deg }
+#skills .sk-group:hover { color:var(--ink); background:var(--hover) }
+#skills .sk-group:active { background:var(--on) }

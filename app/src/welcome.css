@@ -59,3 +59,11 @@ body.welcoming :is(#water, #side, #work, #tbar), body.welcoming > :is(.page, #po
 @media (max-width: 860px) { #welcome:not([hidden]) { grid-template-columns: 1fr; } .welcome-sea { display: none; } }
 @media (max-height: 720px) { .welcome-side { padding-top: 52px; padding-bottom: 18px; } .welcome-step { padding-top: 26px; } .welcome-account { min-height: 52px; } }
 @media (prefers-reduced-motion: reduce) { .welcome-spinner { animation: none; } }
+
+.welcome-progress li { position:relative; min-width:0; white-space:normal; text-wrap:balance }
+.welcome-progress li::before {
+  content:""; position:absolute; left:0; top:-5px; width:8px; height:8px;
+  border-radius:50%; background:var(--rail)
+}
+.welcome-progress .done::before { background:var(--w-mid) }
+.welcome-progress .current::before { background:var(--w-accent) }

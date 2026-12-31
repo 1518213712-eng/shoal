@@ -13,6 +13,18 @@ struct Glance: Codable, Equatable {
     var rows: [Row]
     /** 等你的第一段。 */
     var talk: String?
+    // 锁屏只带提醒编号，不保存用来批准的编号。
+    var notice: String?
+    var question: Bool?, busy: Bool?
+    func waiting(en: Bool) -> String {
+        if busy == true { return en ? "processing" : "条正在处理" }
+        return question == true ? (en ? "to answer" : "条等你回答") : (en ? "pending" : "条等你确认")
+    }
+    var approvalURL: URL? {
+        guard let talk, var u = URLComponents(string: "shoal://talk") else { return nil }
+        u.queryItems = [URLQueryItem(name:"id",value:talk),URLQueryItem(name:"ask",value:notice ?? "1")]
+        return u.url
+    }
     /** night 空着就跟着系统。 */
     var water: String?, night: Bool?, lang: String
     /** 这些数最后一次确实是对的，是什么时候。 */

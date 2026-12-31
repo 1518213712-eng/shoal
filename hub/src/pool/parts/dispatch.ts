@@ -27,22 +27,45 @@ import { reusable, openSession, draw, pump } from "./jobs";
 import { handoffText } from "./pause";
 import { slotKey, projectAt, rootOf, keep } from "./quota";
 
-export function dispatch(ctx: PoolState, s: Saved, a: Record<string, unknown>, listed?: string[]): string {
-  if (s.talk.mode === "solo") return bad("The user switched to solo mode. Do not dispatch. Existing jobs will report back. Do remaining work yourself.");
-  if (lively(ctx, s).dispatchOff) return bad("Team mode starts next turn. Do not dispatch this turn.");
+export async function dispatch(ctx: PoolState, s: Saved, a: Record<string, unknown>, listed?: string[]) {
+  const live = lively(ctx, s), turn = live.dispatching;
+  const check = () => {
+    if (s.talk.mode === "solo") bad("The user switched to solo mode. Do not dispatch. Existing jobs will report back. Do remaining work yourself.");
+    if (live.dispatchOff) bad("Team mode starts next turn. Do not dispatch this turn.");
+    if (!turn || turn.signal.aborted || live.dispatching !== turn || live.halt || ctx.closing ||
+        ctx.store.talks.get(s.talk.id) !== s) bad("Stopped");
+  };
+  check();
   const list = (Array.isArray(a.jobs) ? a.jobs : []) as Record<string, unknown>[],
-    lanes = lanesOf(ctx, s.talk),
     p = getProject(ctx, s.talk.project);
   if (!list.length) return bad("jobs is empty");
-  const out: string[] = [],
-    made: Plan[] = [],
-    lead = leadChoice(ctx, s);
-  // 派活前再看一次，上一句话之后用户可能关掉了某项技能。
-  const enabled = list.some((x) => x?.skills !== undefined || x?.job !== undefined) ? ctx.skills.selected() : [];
-  const available = new Map(enabled.filter((x) => !listed || listed.includes(x.file)).map((x) => [x.name, x.file]));
-  for (const input of list.slice(0, 6)) {
+  // 整批先查目录。等磁盘时可能切换模式、调整分工或结束本轮，不能先建半批任务。
+  const base = p.path;
+  const folders = new Map<string, string>();
+  const batch = list.slice(0, 6).map(input => {
+    if (!input || typeof input !== "object") return bad("Invalid job.");
     const ref = typeof input.job === "string" ? input.job.trim() || undefined : input.job;
     const source = typeof ref === "string" && /^j[1-9]\d*$/.test(ref) ? s.talk.jobs[Number(ref.slice(1)) - 1] : undefined;
+    const target = str(input.folder)?.trim() ? str(input.folder) : source?.dir;
+    const who = str(input.who)?.split("@")[0] || source?.who;
+    if (target && !(who && isStitch(getMember(ctx, who)))) folders.set(target, "");
+    return { input, ref, source, target };
+  });
+  if (folders.size) {
+    await Promise.all([...folders.keys()].map(async target => {
+      const real = await folder(ctx, path.resolve(base, target)).catch(() => "");
+      folders.set(target, real);
+    }));
+    check();
+    if (getProject(ctx, s.talk.project).path !== base) return bad("Project folder changed. Check the current folder first.");
+  }
+  // 从这里到落单不再异步让出，按最新的分工、技能、额度和写入占用选人。
+  const lanes = lanesOf(ctx, s.talk), out: string[] = [],
+    made: Plan[] = [],
+    lead = leadChoice(ctx, s);
+  const enabled = list.some((x) => x?.skills !== undefined || x?.job !== undefined) ? ctx.skills.selected() : [];
+  const available = new Map(enabled.filter((x) => !listed || listed.includes(x.file)).map((x) => [x.name, x.file]));
+  for (const { input, ref, source, target } of batch) {
     if (ref != null && (!source || source.ext || !isDone(source))) {
       out.push(source && !source.ext
         ? `NOT SENT: Wait for ${ref} to finish before dispatching it again.`
@@ -55,7 +78,6 @@ export function dispatch(ctx: PoolState, s: Saved, a: Record<string, unknown>, l
       ...input,
       lane: str(input.lane)?.trim() || source.lane,
       title: str(input.title)?.trim() || source.title,
-      folder: str(input.folder)?.trim() ? input.folder : source.dir,
       who: str(input.who)?.trim() || undefined,
       effort: str(input.effort)?.trim() || undefined,
       skills: input.skills ?? source.skills,
@@ -111,18 +133,14 @@ export function dispatch(ctx: PoolState, s: Saved, a: Record<string, unknown>, l
       continue;
     }
     // 活可以派到别的文件夹：在群游里加过的项目随便派；没加过的，只有人选了「全部自动」才行，别的档位本来就要一步步点头
-    let dir = p.path;
-    if (!design && str(x.folder)) {
-      try {
-        dir = folder(ctx, path.resolve(p.path, x.folder as string));
-      } catch {
-        no("folder must be an existing folder, not the whole home folder or disk.");
-        continue;
-      }
-      if (dir !== p.path && s.talk.perm !== "bypass" && !projectAt(ctx, dir)) {
-        no("that folder is not a project in this app. Ask the user to add it as a project first.");
-        continue;
-      }
+    const dir = !design && target ? folders.get(target) : p.path;
+    if (!dir) {
+      no("folder must be an existing folder, not the whole home folder or disk.");
+      continue;
+    }
+    if (dir !== p.path && (live.active?.perm ?? s.talk.perm) !== "bypass" && !projectAt(ctx, dir)) {
+      no("that folder is not a project in this app. Ask the user to add it as a project first.");
+      continue;
     }
     // 已保存的相对路径中，空字符串代表整个工作目录，不能按空输入丢掉。
     const inheritScope = source && !design && input.writes == null;

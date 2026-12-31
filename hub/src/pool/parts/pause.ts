@@ -25,13 +25,17 @@ export function status(ctx: PoolState, s: Saved, job?: string, entry?: Waiting) 
 }
 
 // 登录和网络交替失败也共用上限，避免互相重置。静默已经等过几分钟，只再起两次。
-export function reconnect(ctx: PoolState, s: Saved, end: RunEnd, plan?: Plan) {
-  const why = end.silent ? "silent" : end.why;
-  if (why !== "login" && why !== "net" && why !== "silent") return false;
+// odd：说不清原因、一个字没回就断了。先在原会话再试两次，还不行才由调用的地方换新会话。
+export function reconnect(ctx: PoolState, s: Saved, end: RunEnd, plan?: Plan, odd = false) {
+  const why = odd || end.silent ? "silent" : end.crowded ? "crowded" : end.why;
+  if (why !== "login" && why !== "net" && why !== "silent" && why !== "crowded") return false;
   const job = plan?.job.id, who = plan?.job.who ?? s.talk.boss;
-  const l = lively(ctx, s), tries = (l.retries.get(job ?? "") ?? 0) + 1;
-  const delay = (why === "silent" ? [2000, 5000] : [5000, 20000, 60000])[tries - 1];
+  const l = lively(ctx, s), before = l.retries.get(job ?? "") ?? 0, at = plan ?? l;
+  // odd 单独计数：之前断过网不能占掉它在原会话重试的次数
+  const tries = odd ? Math.max(1, before) : before + 1;
+  const delay = odd ? [5000, 20000][at.odd ?? 0] : (why === "silent" ? [2000, 5000] : [5000, 20000, 60000])[tries - 1];
   if (!delay) return false;
+  if (odd) at.odd = (at.odd ?? 0) + 1;
   const since = Date.now();
   park(ctx, s, { why, who, tries, since, next: since + delay, job }, plan);
   return true;

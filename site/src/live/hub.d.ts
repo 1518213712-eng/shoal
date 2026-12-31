@@ -13,7 +13,7 @@ export class DeskSession {
 type Origin = Pick<MobileReview, "face" | "by" | "task"> & { who: string };
 export function origin(a: Ask, members: Member[], talk?: Talk): Origin;
 export function mobileReview(a: Ask, who: string, project?: string, from?: Origin): MobileReview;
-export function accepts(a: MobileReview, ok: boolean, picks?: string[]): boolean;
+export function accepts(a: MobileReview, ok: boolean, picks?: string[], keep?: "talk" | "always"): boolean;
 interface Source { talks: Talk[]; projects: AppState["projects"]; asks: Ask[]; thread(id: string): Item[] | undefined; member(id: string): Member | undefined; now: number }
 export function phoneBoard(o: Source): PhoneTalk[];
 export function phoneDetail(o: Source, id: string): PhoneDetail | undefined;

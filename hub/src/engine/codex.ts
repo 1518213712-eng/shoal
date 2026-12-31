@@ -9,8 +9,8 @@ import { codexOnly, type Mode, type Tokens } from "../../../product/contract";
 import { t } from "../../../product/i18n";
 import { processFailure, start, type Proc } from "./proc";
 import { codexMcpStatus, codexMcpVersion, MCP_CHECK_MS, MCP_POLL_MS, mcpRejected } from "./strictMcp";
-import { cardOf, card, clip, firstLine, inside, isObj, minus, num, plus as added, pretty, reason, sanitize, showPath, stepOf, str, type Card } from "./text";
-import { none, plus, type AskAns, type AskReq, type Plug, type Run, type RunEnd, type RunOpts } from "./types";
+import { targetsOf, cardOf, card, clip, firstLine, inside, isObj, minus, num, plus as added, pretty, reason, sanitize, showPath, stepOf, str, type Card } from "./text";
+import { INTERNAL, none, plus, type AskAns, type AskReq, type Plug, type Run, type RunEnd, type RunOpts } from "./types";
 
 type Json = Record<string, any>;
 export function codexPolicy(mode: Mode): { approvalPolicy: "untrusted" | "on-request" | "never"; sandbox: "read-only" | "workspace-write" | "danger-full-access" } {
@@ -32,27 +32,32 @@ const CHANGE = ["threadId", "turnId", "itemId", "startedAtMs", "reason", "grantR
 /** 我们不认识的、有值的字段：可能会改变效果，摆出来。 */
 const unknown = (p: Json, known: string[]) => { const r = Object.entries(p).filter(([k, v]) => !known.includes(k) && v !== null && v !== undefined && v !== false); return r.length ? pretty(Object.fromEntries(r)) : undefined; };
 
-interface Asked { req: AskReq; reply(a: AskAns): unknown }
+interface Asked { files?: string[]; req: AskReq; reply(a: AskAns): unknown }
 /** 它要批准的一件事 → 批准卡。看不懂的返回 undefined，调用方回绝。改文件的请求自己不带改动内容，从之前报过的 item 里取。 */
 export function codexAsk(method: string, p: Json, item: Json | undefined, cwd: string): Asked | undefined {
-  const why = str(p.reason) ? { why: clip(firstLine(p.reason), 200) } : {};
-  const wrap = (c: Card, plain = false): AskReq => ({ ...card(c), ...why, ...(plain ? { plain } : {}) });
+  const why = str(p.reason) ? { why: sanitize(p.reason) } : {};
+  const wrap = (c: Card, paths: string[] = []): AskReq => card({
+    ...c, ...why, targets: targetsOf(p, paths),
+    rawBytes: Math.max(c.rawBytes ?? 0, Buffer.byteLength(JSON.stringify(p))),
+  });
   if (method === "item/commandExecution/requestApproval") {
     if (p.kind === "humanCommand") return undefined;
-    const raw = str(p.command) ?? str(item?.command) ?? "", net = isObj(p.networkApprovalContext) ? p.networkApprovalContext : undefined, dir = str(p.cwd) ?? cwd;
+    const raw = str(p.command) ?? str(item?.command) ?? "", net = isObj(p.networkApprovalContext) ? p.networkApprovalContext : undefined, dir = str(p.cwd) ?? str(item?.cwd) ?? cwd;
     const extra = [dir !== cwd ? `cwd: ${sanitize(dir)}` : "", net ? t("请求联网访问 {host}", { host: sanitize(`${net.host ?? "?"}`) }) : "", unknown(p, COMMAND)].filter(Boolean).join("\n");
-    return { req: wrap({ ...cardOf("Bash", { command: unwrap(raw) }, cwd), ...(extra ? { extra } : {}) }), reply: (a) => ({ decision: a.ok ? "accept" : "decline" }) };
+    return { req: wrap({ ...cardOf("Bash", { command: unwrap(raw) }, cwd), rawBytes: Buffer.byteLength(raw), ...(extra ? { extra } : {}) }, [dir, ...targetsOf(item ?? {})]), reply: (a) => ({ decision: a.ok ? "accept" : "decline" }) };
   }
   if (method === "item/fileChange/requestApproval") {
     const files: string[] = [], parts: string[] = [], list = (Array.isArray(item?.changes) ? item!.changes : []).filter(isObj) as Json[];
     for (const c of list) {
-      const file = str(c.path) ?? "", kind = isObj(c.kind) ? c.kind.type : c.kind, move = isObj(c.kind) ? str(c.kind.move_path) : undefined;
+      const file = str(c.path) ?? "", kind = isObj(c.kind) ? c.kind.type : c.kind, move = isObj(c.kind) ? str(c.kind.move_path ?? c.kind.movePath) : undefined;
       files.push(file, ...(move ? [move] : []));
+      if (isObj(c.kind) && (c.kind.move_path != null || c.kind.movePath != null) && !move) files.push("");
       parts.push(`${showPath(file, cwd)}${move ? ` → ${showPath(move, cwd)}` : ""}\n${kind === "add" ? added(c.diff ?? "") : kind === "delete" ? minus(c.diff ?? "") : sanitize(c.diff ?? "")}`);
     }
     const root = str(p.grantRoot), extra = [root ? t("同时需要该目录的写入权限：{dir}", { dir: sanitize(root) }) : "", unknown(p, CHANGE)].filter(Boolean).join("\n");
     return {
-      req: wrap({ kind: "edit", title: files.length ? `${showPath(files[0]!, cwd)}${list.length > 1 ? t("等 {n} 个文件", { n: list.length }) : ""}` : t("（未指定文件）"), ...(parts.length ? { detail: parts.join("\n\n") } : {}), ...(extra ? { extra } : {}) }, files.length > 0 && !root && files.every((f) => inside(f, cwd))),
+      req: wrap({ kind: "edit", title: files.length ? `${showPath(files[0]!, cwd)}${list.length > 1 ? t("等 {n} 个文件", { n: list.length }) : ""}` : t("（未指定文件）"), ...(parts.length ? { detail: parts.join("\n\n") } : {}), rawBytes: Buffer.byteLength(JSON.stringify(item?.changes ?? [])), ...(extra ? { extra } : {}) },
+        files.length && list.length === item?.changes?.length ? files : [""]), files: !root && files.length ? files : undefined,
       reply: (a) => ({ decision: a.ok ? "accept" : "decline" }),
     };
   }
@@ -126,6 +131,14 @@ export function runCodex(o: RunOpts, plug: Plug, verified?: () => void): Run {
   const { on, cwd } = o, waiting = new Map<number, { ok(v: any): void; no(e: Error): void }>(), items = new Map<string, Json>(), open = new Set<string>(), streamed = new Set<string>();
   let id = 0, thread = "", turn = "", speaking = "", stopped = false, over = false, lastError = "", used = none(), base: Json | undefined, p!: Proc, finish!: (e: RunEnd) => void;
   const queue: { text: string; id?: string }[] = [];
+  // turn/completed 和用户插话的 RPC 回包可乱序。只保留请求号和消息编号。
+  const steers = new Map<number, string | undefined>();
+  let receiptTimer: NodeJS.Timeout | undefined, drained: (() => void) | undefined;
+  const release = () => {
+    clearTimeout(receiptTimer);
+    steers.clear();
+    drained?.();
+  };
   const done = new Promise<RunEnd>((r) => (finish = r));
   let checking = o.strictMcp === true, timeout: NodeJS.Timeout | undefined;
   const checks = checking ? new AbortController() : undefined;
@@ -159,6 +172,9 @@ export function runCodex(o: RunOpts, plug: Plug, verified?: () => void): Run {
     const close = () => {
       if (!closing) return;
       closing = undefined;
+      drained = undefined;
+      clearTimeout(receiptTimer);
+      steers.clear();
       clearTimeout(stopTimer);
       clearTimeout(timeout);
       cancelCalls();
@@ -166,19 +182,27 @@ export function runCodex(o: RunOpts, plug: Plug, verified?: () => void): Run {
       finish(result);
     };
     closing = close;
-    if (gone || !usedDesktop.size || !alive()) return close();
+    if (gone) return close();
+    if (result.stopped) steers.clear();
+    // 接收回执与桌面清理并行，不能延长清理的总时限。
+    if (steers.size) receiptTimer = setTimeout(release, 500);
+    const afterReset = () => {
+      if (steers.size) drained = close;
+      else close();
+    };
+    if (!usedDesktop.size || !alive()) return afterReset();
 
     // 先锁定结果，等原线程里的监听释放后才让下一轮续聊。退出时不阻挡进程树清场。
     p.child.once("exit", close);
     const interrupted = !!result.stopped;
     if (!stopTimer) timeout = setTimeout(close, interrupted ? 1500 : 3000);
-    void Promise.all([...usedDesktop].map(server => resetDesktop(server, interrupted))).then(close, close);
+    void Promise.all([...usedDesktop].map(server => resetDesktop(server, interrupted))).then(afterReset, afterReset);
   };
   const fail = (raw: string, code: number | null = 1) => {
     if (over) return;
     if (checking) return end(mcpRejected());
     const r = reason(o.name, o.launch.lastError?.() ?? raw, code);
-    end({ ok: false, why: r.why, error: r.text });
+    end({ ok: false, why: r.why, error: r.text, ...(r.crowded ? { crowded: true } : {}) });
   };
   const pause = () => { if (speaking) { speaking = ""; on.pause(); } };
   const speak = (kind: "text" | "think", item: unknown, d: unknown) => { if (typeof d !== "string" || !d) return; if (speaking !== kind) pause(); speaking = kind; if (str(item)) streamed.add(item as string); on[kind](d); };
@@ -191,7 +215,18 @@ export function runCodex(o: RunOpts, plug: Plug, verified?: () => void): Run {
     // 工具名叫 js，写成它是干什么的，用户才看得懂
     const s = stepOf(i.type === "mcpToolCall" && i.tool === "js" && desktop?.includes(i.server) ? "Computer Use" : x.name, x.input, cwd); on.step(i.id, s.verb, s.what, s.file);
   };
-  const steer = (text: string, id?: string, mine = false) => call("turn/steer", { threadId: thread, expectedTurnId: turn, input: [{ type: "text", text, text_elements: [] }] }).then(() => { if (!mine) on.heard(id); }, () => undefined);
+  const steer = (text: string, message?: string, mine = false) => {
+    const params = { threadId: thread, expectedTurnId: turn, input: [{ type: "text", text, text_elements: [] }] };
+    if (!mine && message !== INTERNAL) {
+      steers.set(++id, message);
+      p.send({ id, method: "turn/steer", params });
+      return;
+    }
+    void call("turn/steer", params).then(
+      () => { if (message === INTERNAL) on.reminded?.(true); },
+      () => { if (message === INTERNAL) on.reminded?.(false); },
+    );
+  };
   let compactSource = "";
   const notice = (m: string, q: Json) => {
     // 它自己的子 agent 有自己的 thread，说的话不混进来
@@ -222,7 +257,7 @@ export function runCodex(o: RunOpts, plug: Plug, verified?: () => void): Run {
       const x = toolOf(i); if (!x || own(i)) return;
       begin(i); open.delete(i.id); items.delete(i.id); on.stepEnd(i.id, x.ok, sanitize(x.out));
       // 一次改好几个文件的，后面几个补上，不然数不全
-      if (i.type === "fileChange" && x.ok) for (const [k, c] of (i.changes ?? []).slice(1).entries()) { const s = stepOf("Edit", { file_path: c?.path }, cwd); on.step(`${i.id}+${k}`, s.verb, s.what, s.file); on.stepEnd(`${i.id}+${k}`, true, ""); }
+      if (i.type === "fileChange" && x.ok) for (const [k, c] of (i.changes ?? []).slice(1).entries()) { const s = stepOf("Edit", { file_path: c?.path }, cwd); on.step(`${i.id}+${k}`, s.verb, s.what, s.file, i.id); on.stepEnd(`${i.id}+${k}`, true, ""); }
     } else if (m === "thread/tokenUsage/updated" && isObj(q.tokenUsage)) {
       const u = q.tokenUsage as Json, all = u.total ?? {}, last = u.last ?? {}, k = ["inputTokens", "cachedInputTokens", "outputTokens"] as const;
       // 接上旧对话时它先报一次以前的数，不是这一轮用的
@@ -251,6 +286,7 @@ export function runCodex(o: RunOpts, plug: Plug, verified?: () => void): Run {
     if (m.method === "mcpServer/elicitation/request" && q.serverName === plug.server && o.tools.length && !over && !stopped) return p.send({ id: m.id, result: { action: "accept", content: {}, _meta: null } });
     const a = codexAsk(m.method, q, items.get(q.itemId), cwd);
     if (!a) return p.send(/requestApproval|requestUserInput|elicitation/.test(m.method) ? { id: m.id, result: refuse(m.method) } : { id: m.id, error: { code: -32601, message: "not supported" } });
+    if (a.files) a.req.plain = (await Promise.all(a.files.map(f => inside(f, cwd)))).every(Boolean);
     let ans = await on.ask(a.req).catch((): AskAns => ({ ok: false }));
     // 点了停下之后它还能活一秒多：这时才到的「允许」不算
     if (over || stopped) ans = { ok: false };
@@ -273,6 +309,13 @@ export function runCodex(o: RunOpts, plug: Plug, verified?: () => void): Run {
       if (over) {
         if (!closing || m.id === undefined) return;
         if (m.method) return p.send({ id: m.id, result: refuse(m.method) });
+      }
+      if (!m.method && steers.has(m.id)) {
+        const message = steers.get(m.id);
+        steers.delete(m.id);
+        if (!stopped && !m.error && isObj(m.result)) on.heard(message);
+        if (!steers.size) release();
+        return;
       }
       if (checking) {
         // 旧轮的 turn/started 不能提前放行追加消息或批准请求。
@@ -376,10 +419,17 @@ export function runCodex(o: RunOpts, plug: Plug, verified?: () => void): Run {
   })().catch((e: Error) => fail(e.message));
   return {
     done,
-    say(text, id) { if (checking || over || stopped) return false; if (turn) void steer(text, id); else queue.push({ text, id }); return true; },
+    say(text, id) {
+      if (checking || over || stopped) return false;
+      if (turn) void steer(text, id);
+      else if (id === INTERNAL) return false;
+      else queue.push({ text, id });
+      return true;
+    },
     stop() {
       if (stopped) return;
       stopped = true;
+      release();
       if (over) {
         if (closing) stopTimer = setTimeout(closing, 1500);
         return;

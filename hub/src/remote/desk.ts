@@ -16,13 +16,17 @@ import { t } from "../../../product/i18n";
 import { keysOf, nth } from "../../../product/names";
 import { cleanTerminalText } from "../../../product/prose";
 import { DeskFiles, type Uploads } from "./desk-files";
+import type { Finder } from "../pool/find";
+import { memberName, reading, week } from "./desk-quota";
 
-type State = Pick<AppState, "members" | "projects" | "talks" | "asks" | "settings"> & Partial<Pick<AppState, "lanes">>;
+type State = Pick<AppState, "members" | "projects" | "talks" | "asks" | "settings"> & Partial<Pick<AppState, "lanes" | "days">>;
 type Power = Extract<keyof DeskCalls, "wake" | `power.${string}`>;
 type Handler<A, B> = (a: A) => B | Promise<B>;
 export interface DeskOptions {
   state(): State;
-  calls: { [K in OpenCall]: Handler<Calls[K][0], Calls[K][1]> };
+  calls: { [K in Exclude<OpenCall, "talk.find"> | "member.check"]: Handler<Calls[K][0], Calls[K][1]> };
+  finder?: Pick<Finder, "find" | "cancel">;
+  disconnected?(session: DeskSession): void;
   subscribe(fn: (p: Push) => void): () => void;
   thread(id: string): Item[];
   /** 末尾一页，或 before 前面的一页：不必读完整段对话。 */
@@ -156,17 +160,18 @@ function seats(s: State, own: WorkerLane[] | undefined, picks: LanePick[]): Work
 }
 const short = (x: string, n: number) => x.length <= n ? x : Array.from(x.slice(0, 2 * n)).slice(0, n).join("");
 
-function sidebar(s: State, o: DeskOptions): Desk {
+function sidebar(s: State, o: DeskOptions, usage: Map<string, number[]>): Desk {
   const { lang, theme, water } = s.settings;
   // 和桌面左边栏的算法一样：归档的对话不算，一段都没有才看建项目的时间。
   const moved = new Map<string, number>();
   for (const k of s.talks) if (!k.gone) moved.set(k.project, Math.max(moved.get(k.project) ?? k.touched, k.touched));
   return {
-    sendId: true, mac: o.mac, lang, font: s.settings.font ?? "serif", night: theme === "dark", water: water ?? "tide",
+    sendId: true, quota: true, mac: o.mac, lang, font: s.settings.font ?? "serif", night: theme === "dark", water: water ?? "tide",
     projects: s.projects.filter(p => !p.quiet).map(({ id, name, boss, pinned, at }) => ({ id, name, boss, pinned, at: moved.get(id) ?? at })),
     members: s.members.filter(m => !m.tool).map(m => ({
-      id: m.id, name: m.name, face: parent(s, m)?.base ?? "", ready: m.state === "ready", state: m.state,
-      lead: lead(s, m) || undefined, wins: m.wins,
+      id: m.id, name: memberName(m), face: parent(s, m)?.base ?? "", ready: m.state === "ready", state: m.state,
+      lead: lead(s, m) || undefined, wins: m.wins?.map(({ name, left, reset, guess }) => ({ name, left, reset, guess })),
+      ...reading(m, parent(s, m), usage.get(m.id)),
       // 自建成员别的模型用不上，给了手机只会让人白选。
       models: (m.agent ? [m.models.find(x => x.id === m.agent!.model) ?? { id: m.agent.model, name: m.agent.model, efforts: undefined }] : m.models)
         .map(({ id, name, efforts }) => ({ id, name, efforts })),
@@ -208,7 +213,7 @@ function describe(s: State, k: Talk, j: Job, key: string, o: DeskOptions, trail 
   return { id: j.id, who: j.who, thread: ses?.id, ...(ses?.model ? { model: ses.model } : {}),
     effort: ses?.codexEffort ?? ses?.effort, from: j.from, to: j.to, now: now ? short(now, 80) : undefined,
     ...(trail && j.trail ? { trail: j.trail } : {}),
-    name: (m?.name ?? j.who) + nth(key), face: parent(s, m)?.base ?? "", title: short(j.title, 60),
+    name: (m ? memberName(m) : j.who) + nth(key), face: parent(s, m)?.base ?? "", title: short(j.title, 60),
     // 停着却没有待确认卡的也算在做：写成交回，人就以为这件完了。
     state: j.cut ? "cut" : !open ? "done" : ask ? "ask" : "work",
     ...(j.cut ? { why: j.cut } : {}), ...(j.pair ? { pair: j.pair } : {}),
@@ -255,7 +260,7 @@ function summary(s: State, k: Talk, o: DeskOptions): DeskTalk {
     cut ? t(reason[cut]) : undefined;
   const from = state === "work" || state === "ask" || state === "hold" ? k.rounds.at(-1)?.from : undefined;
   return {
-    id: k.id, title: short(k.title, 120), project: k.project, who: k.boss, boss: boss?.name ?? k.boss,
+    id: k.id, title: short(k.title, 120), project: k.project, who: k.boss, boss: boss ? memberName(boss) : k.boss,
     face: parent(s, boss)?.base ?? "", model: k.model, effort: k.effort, mode: k.mode, perm: k.perm,
     ...(k.fast ? { fast: true } : {}), ...(k.ultracode ? { ultracode: true } : {}),
     // 单独做时也带着：切回分工还是原来那一份。
@@ -360,7 +365,7 @@ const reads = new Set<string>([
   "power.state", "notify.state", "tray.list", "tray.text", "tray.thumb", "clip.now",
 ] satisfies CallMsg["do"][]);
 const rate = Symbol();
-export const methods: ReadonlySet<string> = new Set<string>([...OPEN, "desk.open", "desk.close", "desk.thread", "desk.file", "desk.jobs", "desk.files", "desk.put", "desk.put.at", "desk.put.drop",
+export const methods: ReadonlySet<string> = new Set<string>([...OPEN, "member.check", "desk.open", "desk.close", "desk.thread", "desk.file", "desk.jobs", "desk.files", "desk.put", "desk.put.at", "desk.put.drop",
   "power.state", "power.do", "power.unlock", "power.awake", "wake",
   "notify.state", "notify.web", "notify.app", "notify.set", "notify.test", "notify.off",
   "tray.list", "tray.add", "tray.text", "tray.thumb", "tray.take", "tray.drop", "clip.now", "clip.put", "file.pick", "file.get"] satisfies CallMsg["do"][]);
@@ -397,6 +402,9 @@ export class DeskSession {
   private base = new Map<string, string>();
   private rows = new Map<string, string>();
   private refresh?: NodeJS.Timeout;
+  private usage = new Map<string, number[]>();
+  private nextUsage = 0;
+  private usageTimer?: NodeJS.Timeout;
   private batch?: NodeJS.Timeout;
   private pending = new Set<string>();
 
@@ -486,6 +494,13 @@ export class DeskSession {
     const o = this.o;
     switch (op) {
       case "desk.close": shape(a); this.stop(); this.traying = false; return {};
+      case "member.check": {
+        shape(a, "id");
+        const s = o.state(), m = member(s, a.id);
+        const source = m.agent ? member(s, m.agent.of) : m;
+        if (!source.refreshing && !source.queued) await o.calls[op]({ id: m.id });
+        return {};
+      }
       case "desk.open": {
         shape(a, "lang");
         check(a.lang === undefined || a.lang === "zh" || a.lang === "en");
@@ -695,7 +710,7 @@ export class DeskSession {
         // 重启后上传凭据已失效，已收的消息只回原对话，不再次打开附件。
         const received = a.sid && this.o.sent?.(a.project, a.sid);
         if (received) return { talk: received };
-        const files = a.files?.map(f => this.files.attachment(base, f));
+        const files = a.files && await Promise.all(a.files.map(f => this.files.attachment(base, f)));
         const lanes = picks && seats(s, own as WorkerLane[] | undefined, picks);
         return calls[op]({ ...rest, ...(files ? { files } : {}), ...(lanes === undefined ? {} : { lanes }) });
       }
@@ -743,7 +758,10 @@ export class DeskSession {
         return calls[op](a);
       case "talk.find": {
         shape(a, "q"); check(string(a.q, 200));
-        const result = await calls[op](a), current = this.o.state();
+        if (!this.o.finder) throw unsupported;
+        const allowed = new Set(s.talks.filter(k => available(s, k)).map(k => k.id));
+        const result = await this.o.finder.find(a.q, allowed), current = this.o.state();
+        // 读盘期间项目可能已被隐藏。
         const visible = new Set(current.talks.filter(k => available(current, k)).map(k => k.id));
         return { ...result, hits: result.hits.filter(h => visible.has(h.talk)) };
       }
@@ -751,7 +769,7 @@ export class DeskSession {
         shape(a, "project paths");
         const base = this.root(s, a.project);
         check(Array.isArray(a.paths) && a.paths.length > 0 && a.paths.length <= 100);
-        const paths = this.files.look(base, a.paths), seen = paths.filter(f => f !== undefined);
+        const paths = await this.files.look(base, a.paths), seen = paths.filter(f => f !== undefined);
         const found = seen.length ? (await calls[op]({ project: a.project, paths: seen })).list : [];
         // 桌面的本地媒体口令不能随元数据下发。
         return { list: paths.map(f => {
@@ -845,7 +863,7 @@ export class DeskSession {
 
   private open() {
     this.stop();
-    const s = this.o.state(), desk = sidebar(s, this.o);
+    const s = this.o.state(), desk = this.sidebar(s);
     let left = FRAME_MAX - bytes(desk) - 128;
     check(left >= 0);
     for (const [key, value] of Object.entries(desk)) if (key !== "talks") this.base.set(key, JSON.stringify(value));
@@ -899,6 +917,14 @@ export class DeskSession {
       // 它在这台电脑上的位置不给出去。
       const { path: _, ...item } = p.item;
       return this.emit({ t: "tray", item });
+    }
+    if (this.base.size && p.t === "set" && p.days && this.nextUsage > this.o.now()) {
+      // 最后一笔用量也要送达。仅用量变化时免去每次重算整张对话列表。
+      this.usageTimer ??= setTimeout(() => {
+        this.usageTimer = undefined;
+        if (!this.refresh) this.update();
+      }, this.nextUsage - this.o.now());
+      if (Object.keys(p).length === 2) return;
     }
     if (this.base.size && !this.refresh && p.t !== "oops") {
       this.refresh = setTimeout(() => this.update(), 250);
@@ -983,9 +1009,20 @@ export class DeskSession {
     }
   }
 
+  private sidebar(s: State) {
+    const now = this.o.now();
+    if (now >= this.nextUsage) {
+      clearTimeout(this.usageTimer);
+      this.usageTimer = undefined;
+      this.usage = week(s.days, s.members, now);
+      this.nextUsage = now + 60_000;
+    }
+    return sidebar(s, this.o, this.usage);
+  }
+
   private update() {
     this.refresh = undefined;
-    const s = this.o.state(), desk = sidebar(s, this.o), changed: Record<string, unknown> = {};
+    const s = this.o.state(), desk = this.sidebar(s), changed: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(desk)) {
       if (key === "talks") continue;
       const json = JSON.stringify(value);
@@ -1007,6 +1044,11 @@ export class DeskSession {
   }
 
   private stop() {
+    this.o.finder?.cancel();
+    clearTimeout(this.usageTimer);
+    this.usageTimer = undefined;
+    this.nextUsage = 0;
+    this.usage.clear();
     clearTimeout(this.refresh);
     clearTimeout(this.batch);
     clearTimeout(this.trailTimer);
@@ -1020,6 +1062,7 @@ export class DeskSession {
 
   close(gone = false) {
     this.closed = true;
+    this.o.disconnected?.(this);
     clearTimeout(this.summary);
     this.stop();
     this.files.close(gone);

@@ -1,3 +1,4 @@
+import "./fixture-disk";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -252,9 +253,16 @@ it("5 分组后最多六行，不同候补不允许批量改派", async () => {
 it("5 批量改派只认卡上的候补", async () => {
   await open(3);
   await failAll();
-  expect(pool.asks[0]?.options?.[1]?.title).toBe("全部改派给 gemini");
+  const old = pool.asks[0]!;
+  expect(old.options?.[1]?.title).toBe("全部改派给 gemini");
   pool.setLanes([{ ...lane, spare: [{ who: "claude" }] }]);
-  await pick(1);
+  expect(pool.asks[0]?.id).not.toBe(old.id);
+  expect(pool.asks[0]?.options?.[1]?.title).toBe("全部改派给 claude");
+  expect(() => pool.answer({ id: old.id, do: "choose", picks: [old.options![1].title] })).toThrow(/过期/);
+  await drain();
+  expect(jobs().every(j => j.blocked && j.who === "codex")).toBe(true);
+  expect(pool.asks).toHaveLength(1);
+  await pick(2);
   expect(jobs().every(j => j.state === "done" && j.who === "codex")).toBe(true);
 });
 

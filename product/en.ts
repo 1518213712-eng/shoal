@@ -8,8 +8,30 @@ import { threadWords } from "./en-thread";
 import { turnWords } from "./en-turn";
 import { idleWords } from "./en-idle";
 export const desktop: Record<string, string> = {
+  "桌面小组件": "Desktop Widget",
+  "打开群游": "Open Shoal",
+  "移除小组件": "Remove Widget",
+  "{h} 小时后": "in {h}h",
+  "{m} 分钟": "{m} min",
+  "{h} 小时": "{h} hr",
+  "等你确认": "Needs approval",
+  "{n} 项等你确认": "{n} pending",
+  "在做": "Working",
+  "{at} 恢复": "Resets {at}",
+  "搜了 {n} 段对话，用时 {ms} 毫秒": "Searched {n} chats in {ms} ms",
+  "外接硬盘 {name} 没有回应，这里的活先停着": "External drive {name} isn’t responding. Work here is paused.",
+  "磁盘没有回应，这里的活先停着": "The disk isn’t responding. Work here is paused.",
   "模式未切换，请重试": "Couldn’t switch modes. Try again.",
+  "{name}（{folder}）": "{name} ({folder})",
+  "继续执行的文件夹：{folders}": "Resume in {folders}",
+  "授权刚被收回，请重新选择": "Permission was just revoked. Choose again.",
+  "授权名单已变化，请重新查看": "Permissions have changed. Check the updated list.",
+  "项目换了文件夹，这件任务已停下。重新开始会使用新文件夹": "The project folder changed, so this task stopped. Restarting will use the new folder.",
+  "正在保存先前的选择，请稍候": "Your previous choice is being saved. Please wait.",
+  "授权未保存，请检查磁盘空间后重试": "Permission wasn’t saved. Check disk space and try again.",
+  "已暂停免确认，收回尚未保存，正在重试": "Automatic approval is paused. Retrying the unsaved revocation.",
   "设置未保存，请检查磁盘空间后重试": "Settings weren’t saved. Check disk space and try again.",
+  "撤回未保存，请检查磁盘空间后重试": "Couldn’t save the recall. Check disk space and try again.",
   "本段调整": "Customized here",
   "已切换到单独": "Switched to Solo",
   "已切换到分工": "Switched to Team",
@@ -368,3 +390,70 @@ export const desktop: Record<string, string> = {
   "开屏动画": "Opening animation",
   "打开群游时先放一小段，只对这台电脑有效": "Plays briefly when Shoal opens. Applies to this computer only",
 };
+
+// 各页
+Object.assign(desktop, {
+  "等你回答": "Needs your answer",
+  "{n} 段等你处理": "{n:chat needs|chats need} your attention",
+  "{at} 读取": "Read {at}",
+  "管理这台电脑上的账号、派活方式和外观": "Manage accounts, delegation and appearance on this computer",
+  "删除固定地址「{host}」？": "Delete the fixed address “{host}”?",
+  "移除这台设备": "Remove this device",
+  "移除这台电脑": "Remove this Mac",
+  "在 {agent} 中关闭「{name}」？": "Disable “{name}” for {agent}?",
+  "将移除该目录的技能链接，原文件保留。通过该链接读取的工具也将无法使用它。": "The link will be removed from this directory. Tools using it will lose access. The original files will stay in place.",
+  "整个技能文件夹将移到 skills-off 备份目录。依赖这份副本的工具将无法再读取它。": "The entire folder will move to the skills-off backup directory. Tools that rely on this copy will lose access.",
+  "移除技能链接": "Remove skill link",
+  "移到备份目录": "Move to backup",
+  "清空中转站里的 {n} 件物品？": "Clear {n:item|items} from the shelf?",
+  "清空中转站": "Clear shelf",
+  "多选": "Select items",
+  "取消选择": "Cancel selection",
+  "删掉所选 {n} 件": "Delete {n:item|items}",
+  "删掉所选 {n} 件？": "Delete {n:selected item|selected items}?",
+  "已选择": "Selected",
+  "搜索记忆和文件": "Search notes and files",
+  "没有匹配的记录": "No matching entries",
+  "跟随系统时，界面随电脑切换深浅色": "Match the light or dark appearance of your computer",
+  "更改你在对话里的头像": "Change your avatar in chats",
+  "择优按额度和难度选，全派交给所有首选": "Auto weighs quota and difficulty. All uses every pick.",
+  "重新扫描": "Scan again",
+  "{n} 个来源": "{n:source|sources}",
+});
+
+
+Object.assign(desktop, {
+  "{h} 小时后": "in {h}h",
+  "{m} 分钟": "{m} min",
+  "{h} 小时": "{h} hr",
+  "等你确认": "Needs approval",
+  "{n} 项等你确认": "{n} pending",
+  "在做": "Working",
+  "{at} 恢复": "Resets {at}",
+  "搜了 {n} 段对话，用时 {ms} 毫秒": "Searched {n} chats in {ms} ms",
+  "未发送的草稿": "Unsent draft",
+  "等你回答": "Needs your answer",
+  "{n} 在做": "{n} working",
+  "{n} 等你": "{n} waiting",
+  "侧栏宽度": "Sidebar width",
+});
+Object.assign(desktop, {
+  "{n} 项等你处理": "{n} awaiting you",
+});
+
+
+Object.assign(desktop, {
+  "做了 {n} 步": "{n:step|steps} taken",
+  "还有 {n} 个已交回": "{n} more returned",
+  "等你确认": "Needs approval",
+  "等你回答": "Needs your answer",
+  "在想": "Thinking",
+  "在做": "Working",
+  "等 {n} 份结果": "Waiting for {n:result|results}",
+  "额度用完 · 查看额度": "Quota used up · View quota",
+  "未登录 · 连接账号": "Signed out · Connect account",
+  "网络中断 · 检查连接": "Offline · Check connection",
+  "已中断 · 查看详情": "Interrupted · View details",
+  "本次未派活": "No job assigned this time",
+  "分工表没排": "Not on the roster",
+});

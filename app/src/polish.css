@@ -43,3 +43,20 @@ input, textarea, [contenteditable="true"] { -webkit-user-select: text; user-sele
 .trow > .ib { position: absolute; right: 0; top: calc(50% - 15px); }
 .mem .wide small, .mem.api small { white-space: normal; overflow-wrap: anywhere; }
 @container (max-width: 739px) { .trow > .ib { top: 13px; } }
+
+#pop, #pop .in { transition-duration:120ms; transition-timing-function:var(--out) }
+#pop.open, #pop.open .in { transition-duration:180ms; transition-timing-function:var(--silk) }
+.page:not(.out) { animation-duration:280ms; animation-fill-mode:backwards }
+.page.out { animation-duration:120ms }
+@media (prefers-reduced-motion:reduce) {
+  #pop, #pop .in, .page, .page.out { transition:none!important; animation:none!important }
+}
+
+#pop .ultra .shoal[data-on="false"], #pop .ultra .shoal[data-on="0"] { display:none }
+#pop .ultra { gap:8px; margin-bottom:4px }
+#fp .said { white-space:pre-wrap; overflow-wrap:anywhere; -webkit-line-clamp:unset; max-height:none }
+#fp .said mark { border-radius:2px }
+
+@media (prefers-reduced-motion:no-preference) {
+  #pop:not(.open) { transform:scale(.98) }
+}

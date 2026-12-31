@@ -40,7 +40,7 @@ import WidgetKit
         guard let sent else { return write(next, file) }
         if next.same(sent) { timer?.cancel(); timer = nil; return }
         let urgent = next.ask != sent.ask || next.work < sent.work ||
-            next.talk != sent.talk || (next.rows.first?.title == nil && sent.rows.first?.title != nil)
+            next.talk != sent.talk || next.notice != sent.notice || next.question != sent.question || next.busy != sent.busy || (next.rows.first?.title == nil && sent.rows.first?.title != nil)
         let left = sentAt + Self.gap - clock.now
         if left > 0 && !urgent {
             if timer == nil {
@@ -75,17 +75,56 @@ import WidgetKit
     #endif
 }
 
+// 后台的对话摘要只有等待状态。只保留组件需要的字段，不留正文和能提交答复的编号。
+struct WidgetAsks {
+    struct Item {
+        let talk: String?
+        var notice: String?, question: Bool?, busy: Bool?
+    }
+    private(set) var asks: [Item]
+    init(_ list: [Ask] = []) {
+        asks = list.map { Item(talk:$0.talk, notice:$0.notice, question:$0.isQuestion, busy:$0.busy) }
+    }
+    mutating func received(_ note: DeskCall) {
+        guard note.kind == "ask", let talk = note.talk, !asks.contains(where: { $0.notice == note.id }) else { return }
+        // 退到后台后才出现的问题，提醒协议只带电脑本地化后的摘要。
+        let question = note.body == "1 条等你回答" || note.body == "1 question to answer"
+        asks.removeAll { $0.talk == talk && $0.notice == nil }
+        asks.append(Item(talk:talk, notice:note.id, question:question))
+    }
+    mutating func reconcile(_ waiting: [String]) {
+        let active = Set(waiting)
+        asks.removeAll { !active.contains($0.talk ?? "") }
+        let known = Set(asks.compactMap(\.talk))
+        for id in waiting where !known.contains(id) { asks.append(Item(talk:id)) }
+    }
+    static func summary(_ snap: Self) -> (count: Int, first: Item?) {
+        let first = snap.asks.first { $0.busy != true } ?? snap.asks.first
+        let count = first?.busy == true ? snap.asks.count : snap.asks.count { $0.busy != true }
+        return (count, first)
+    }
+}
+
+extension DeskTalk {
+    var waitingForReply: Bool { state == .ask || jobs.contains { $0.state == .ask } }
+}
+
 extension AppModel {
     var glance: (origin: String, glance: Glance)? {
         // 在后台重新接上的，对话要等有事时才问一次，没问到之前那几个数是旧的
+        // 退到后台本机会清空卡片，摘要更新之前沿用离开时的那份。
+        if client.sleeping && backgroundDesk == nil { return nil }
         guard demo == nil, live, let desk = backgroundDesk ?? (client.desk.opened ? client.desk.recent.desk : nil) else { return nil }
         let talks = desk.talks.filter { $0.gone == nil }
-        let ask = talks.filter { t in t.state == .ask || t.jobs.contains { $0.state == .ask } }
+        let ask = talks.filter(\.waitingForReply)
         let work = talks.filter { t in t.state == .work && t.wait == nil && !ask.contains { $0.id == t.id } }
         let rows = work.prefix(3).map { t in
             Glance.Row(id: t.id, face: t.face, name: desk.members.name(t.who), title: settings.lock ? nil : String(t.title.prefix(60)), since: t.since)
         }
-        return (snap.origin, Glance(mac: snap.mac, work: work.count, ask: ask.count, rows: rows, talk: ask.first?.id,
+        let requests = backgroundDesk == nil ? WidgetAsks(snap.asks) : backgroundAsks
+        let (count, first) = WidgetAsks.summary(requests)
+        return (snap.origin, Glance(mac: snap.mac, work: work.count, ask: first == nil ? ask.count : count, rows: rows, talk: first?.talk ?? ask.first?.id,
+            notice: first?.notice, question:first?.question, busy:first?.busy,
             water: settings.palette.isEmpty ? snap.water : settings.palette, night: settings.appearance.isEmpty ? nil : settings.appearance == "dark",
             lang: Language.shared.code, at: Date()))
     }

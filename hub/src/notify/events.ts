@@ -26,8 +26,8 @@ export function reminders(dir: string, pool: Pool, remote: Pick<Remote, "devices
     }),
   });
   remote.onPeer(who => { clipPeer(dir, who); notify.peer(who); });
-  function emit(kind: Notice["kind"], id: string, at: number, talk?: string) {
-    notify.emit({ kind, id, talk, title: talk ? pool.store.talks.get(talk)?.talk.title : undefined, at, expires: at + minutes[kind] * 60000 });
+  function emit(kind: Notice["kind"], id: string, at: number, talk?: string, question = false) {
+    notify.emit({ kind, id, talk, ...(question ? {question:true} : {}), title: talk ? pool.store.talks.get(talk)?.talk.title : undefined, at, expires: at + minutes[kind] * 60000 });
   }
   function battery() {
     const data = power()?.info();
@@ -48,7 +48,7 @@ export function reminders(dir: string, pool: Pool, remote: Pick<Remote, "devices
       emit("quota", (job ?? talk) + ":" + now, now, talk);
     },
     push(p: Push) {
-      if (p.t === "set" && p.asks) for (const a of p.asks) emit("ask", a.id, a.at, a.talk);
+      if (p.t === "set" && p.asks) for (const a of p.asks) emit("ask", a.id, a.at, a.talk, a.kind === "choice");
       if (p.t === "item" && pool.store.talks.has(p.thread)) {
         const i = p.item;
         if (i.t === "end" || i.t === "cut" && !i.done) emit(i.t === "end" ? "done" : "cut", i.id, i.at, p.thread);

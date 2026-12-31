@@ -1,20 +1,21 @@
 import { type Mode, codexOnly } from "../../../product/contract";
 import { t as tr } from "../../../product/i18n";
-import { target, asking, stop } from "../act";
+import { target, asking, queue, stop } from "../act";
 import { S, chief, type Pick, pickOf, keep, sub, talk, running, project, steps, EFFORT } from "../state";
 import { canUltracode, quickTier } from "../../../product/speed";
 import { workerBase as childBase } from "../pick";
 import { $, esc, ic, logo } from "../bits";
 import { chatView } from "./chat";
 import { down, whyDown, ai, load, nameOfModel, member } from "../data";
-import { boxAsk, scopeKey, routeState, startingMode, holding, draftTarget, draftId, written, drafts } from "./draft";
+import { boxAsk, scopeKey, routeState, startingMode, draftTarget, draftId } from "./draft";
 import { put } from "./chrome";
 import { callName } from "../trace";
 import { answering } from "./questions";
 import { planButton } from "../plan";
 import { colorOf } from "../water";
 import { shoalMark } from "../shoal";
-import { sending } from "./send";
+import { link } from "../live";
+import { sending, fileSizes } from "./send";
 import { draftFileHtml } from "../files";
 import { drawQueue } from "./queue";
 
@@ -57,13 +58,30 @@ export const setPick = (o: Partial<Pick>) => {
     keep();
   }
 };
+const shapes: Record<"stop" | "queue" | "send", [number, number][]> = {
+  send: [[4,0],[3,1],[5,1],[2,2],[6,2],[1,3],[7,3],[4,1],[4,2],[4,3],[4,4],[4,5],[4,6],[4,7],[4,8],[4,0]],
+  queue: [[6,1],[5,2],[7,2],[4,3],[8,3],[6,2],[6,3],[6,4],[6,5],[6,6],[6,7],[0,3],[1,3],[2,3],[0,6],[1,6]],
+  stop: Array.from({ length: 16 }, (_, i) => [1 + i % 4 * 2, 1 + Math.floor(i / 4) * 2]),
+};
+let multilineShown = false;
+let hintOwner = "";
 export const editor = { expandedDraft: false };
 export function resizeEditor(on: boolean) {
   const field = $<HTMLTextAreaElement>("#text");
+  revealPaste();
+  const box = $("#dock"), old = box.offsetHeight;
   editor.expandedDraft = on;
+  const top = field.scrollTop;
   field.focus({ preventScroll: true });
-  grow(field);
   drawBox();
+  grow(field);
+  field.scrollTop = top;
+  box.getAnimations().filter(a => a.id === "expand-draft").forEach(a => a.cancel());
+  if (on && !box.classList.contains("hot") && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    const clip = Math.max(0, box.offsetHeight - old);
+    box.animate([{ clipPath: `inset(${clip}px 0 0 round 20px)` }, { clipPath: "inset(0 round 20px)" }],
+      { id: "expand-draft", duration: 180, easing: getComputedStyle(box).getPropertyValue("--silk").trim() || "ease-out", fill: "backwards" });
+  }
   if (chatView.stick) $("#chat").scrollTop = $("#chat").scrollHeight;
 }
 /** 总控接不了活的时候，先在输入框上说清楚。 */
@@ -80,6 +98,10 @@ export function drawBox() {
     a = boxAsk(),
     card = S.talk ? asking() : undefined,
     p = project();
+  if (pasted && (pasted.owner !== draftId || pasted.value !== text.value)) {
+    pasted = undefined;
+    revealPaste();
+  }
   $("#raft").hidden = ext;
   $("#box").hidden = !!u || !p.id;
   $("#only").hidden = !u || ext;
@@ -103,7 +125,7 @@ export function drawBox() {
   }
   $("#recipient").hidden = !!a;
   $("#box").classList.toggle("replying", !!a);
-  $("#ask").setAttribute("aria-busy", String(!!card && answering.has(card.id)));
+  $("#ask").setAttribute("aria-busy", String(!!card && (!!card.saving || answering.has(card.id))));
   const dest = to.kind === "same" ? tr("继续当前对话") : tr("新对话");
   const destText =
     to.kind === "same" ? `<span class="dest-long">${dest}</span><span class="dest-brief">${tr("当前对话")}</span>` : dest;
@@ -119,12 +141,13 @@ export function drawBox() {
       : "";
   put(
     $("#to"),
-    toHtml + carry + (holding() ? `<small class="aside">${tr("这里发出的是消息，不算回答上面的请求")}</small>` : ""),
+    toHtml + carry,
   );
   $("#routeWarning").hidden = !no;
   put($("#routeWarning"), no ? esc(tr("{name} 当前不可用：{why}", { name: ai(me).name, why: no })) : "");
   routeState.lastTarget = draftTarget();
   const box = $("#box");
+  $("#dock").style.setProperty("--speaker", colorOf(me));
   box.dataset.route = solo ? "solo" : "split";
   box.classList.toggle("expanded", editor.expandedDraft);
   const expand = $("#expandDraft"),
@@ -144,7 +167,8 @@ export function drawBox() {
       }
     : planButton();
   put($("#who"), role.html);
-  $("#who").title = role.title;
+  $("#who").title = solo ? role.title : role.title + " · " + tr("按分工表派活");
+  $("#who").setAttribute("aria-label", $("#who").title);
   const pick = pickOf(me),
     can = steps(me),
     at = can.indexOf(pick.effort);
@@ -195,8 +219,11 @@ export function drawBox() {
   );
   $("#mode").classList.toggle("hot", S.mode === "bypass");
   const k = to.kind === "same" ? talk() : null;
+  const high = !!k && k.ctx >= 70;
+  $("#use").classList.toggle("critical", !!k && k.ctx >= 90);
+  $("#use").classList.toggle("near", high);
   const contextTip = k
-    ? tr("上下文用量 {n}%：当前对话上下文占用比例", { n: k.ctx })
+    ? tr("上下文已用 {n}%，快满时会压缩早先的内容", { n: k.ctx })
     : tr("这个项目用掉的 token，按成员分开看");
   $("#use").title = contextTip;
   $("#use").setAttribute("aria-label", contextTip);
@@ -206,12 +233,9 @@ export function drawBox() {
       ? `<i class="ring" style="--p:${k.ctx}%"></i><span>${tr("上下文用量 {n}%", { n: k.ctx })}</span>`
       : `${ic("bars")}<span>${tr("项目用量")}</span>`,
   );
-  text.placeholder =
-    a && a.kind !== "choice"
-      ? tr("输入说明并发送，将拒绝这次操作")
-      : a
-        ? tr("以上都不适用时，在此输入")
-        : busy
+  text.placeholder = !link.on ? tr("后台未连接，先写草稿，连上后再发")
+    : k?.raw.quotaWait ? tr("额度用完了，发送会重试")
+    : card ? (card.kind === "choice" ? tr("补充消息不会回答上面的问题") : tr("补充消息不会批准或拒绝操作")) : busy
           ? tr("补充要求，或调整方向…")
           : to.kind === "same"
             ? tr("接着说…")
@@ -231,35 +255,137 @@ export function drawBox() {
   sendBtn.classList.toggle("halt", halt);
   sendBtn.disabled =
     !halt && ((!typed && (!S.files.length || !!a)) || sending.has(draftId) || (a ? answering.has(a.id) : !member(me)));
-  const sendLabel = halt ? tr("停止") : a && a.kind !== "choice" ? tr("拒绝并回复") : tr("发送");
-  sendBtn.title = sendLabel + (halt ? "" : editor.expandedDraft ? "  ⌘ ↵" : "  ↵");
-  put(sendBtn, halt ? `<i class="sq"></i>` : ic("up"));
+  const queued = busy && !halt && !k?.raw.quotaWait;
+  sendBtn.classList.toggle("queued", queued);
+  const sendLabel = halt ? tr("停止") : !link.on ? tr("后台未连接，现在发不出")
+    : sending.has(draftId) ? tr("正在发送") : !typed && !S.files.length ? tr("先写点什么")
+    : queued ? tr("排队发送") : tr("发送");
+  sendBtn.title = sendLabel + (halt || !link.on || sendBtn.disabled ? "" : editor.expandedDraft ? "  ⌘ ↵" : "  ↵");
+  const shape = halt ? "stop" : queued ? "queue" : "send";
+  if (shape !== sendBtn.dataset.shape) {
+    sendBtn.dataset.shape = shape;
+    const pixels = shapes[shape];
+    if (!sendBtn.firstElementChild) sendBtn.innerHTML = pixels.map(() => "<i></i>").join("");
+    pixels.forEach(([x, y], i) => {
+      (sendBtn.children[i] as HTMLElement).style.transform = `translate(${x * 2}px,${y * 2}px)`;
+    });
+  }
   sendBtn.setAttribute("aria-label", sendLabel);
-  $("#draftHelp").hidden = !editor.expandedDraft && !a;
-  if (a)
-    put(
-      $("#draftHelp"),
-      [
-        written(drafts.get(a.project + "/" + a.talk)) ? tr("任务草稿已保留") : "",
-        a.kind === "choice" ? tr("回复问题") : tr("拒绝并回复"),
-      ]
-        .filter(Boolean)
-        .join(" · "),
-    );
-  else if (editor.expandedDraft) put($("#draftHelp"), tr("⌘ ↵ 发送"));
-  put($("#files"), S.files.map(draftFileHtml).join(""));
+  const help = $("#draftHelp");
+  if (!typed || hintOwner !== draftId) hintOwner = "";
+  if (!multilineShown && !pasted && text.value.includes("\n") && !editor.expandedDraft) {
+    multilineShown = true;
+    hintOwner = draftId;
+  }
+  const note = !link.on && (typed || S.files.length) ? tr("后台未连接，现在发不出")
+    : editor.expandedDraft
+    ? tr("{n} 字 · ⌘ ↵ 发送", { n: Array.from(text.value).length.toLocaleString() })
+    : queued && link.on ? tr("排在第 {n} 个", { n: queue().length + 1 })
+    : hintOwner && hintOwner === draftId ? tr("↵ 发送 · ⇧↵ 换行") : "";
+  help.hidden = !note;
+  $("#box").classList.toggle("has-help", !!note);
+  put(help, esc(note));
+  sendBtn.setAttribute("aria-busy", String(sending.has(draftId)));
+  if (put($("#files"), S.files.map(draftFileHtml).join(""))) {
+    for (const button of document.querySelectorAll<HTMLElement>("#files [data-act=unfile]")) {
+      const bytes = fileSizes.get(button.dataset.id!);
+      if (bytes === undefined) continue;
+      const size = document.createElement("small");
+      size.textContent = bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`;
+      button.before(size);
+    }
+  }
   drawQueue();
 }
-/** 输入框跟着字长高，最多占窗口两成；不在写的时候收成两行，别挡着对话。底下的对话同时让出高度。 */
+/** 输入框跟着字长高，最多占窗口四成；不在写的时候收成两行，别挡着对话。底下的对话同时让出高度。 */
 export const grow = (t: HTMLElement) => {
   const line = 24;
+  const top = t.scrollTop;
   t.style.height = "auto";
   // 不能在指针按下和松开之间缩短草稿，收件人和展开按钮会从指针下移走。
   const full = t.scrollHeight,
     h = editor.expandedDraft
-      ? Math.max(92, Math.round(innerHeight * 0.4))
-      : Math.min(full, Math.max(line * 3, Math.min(168, Math.round(innerHeight * 0.22))));
+      ? Math.max(92, Math.round(innerHeight * 0.52))
+      : Math.min(full, Math.max(line * 3, Math.round(innerHeight * 0.4)));
   t.style.height = `${h}px`;
+  if (top) t.scrollTop = top;
   t.classList.toggle("more", full > h + 2);
   document.documentElement.style.setProperty("--grow", `${Math.max(0, h - 34)}px`);
 };
+
+// 保留原生编辑历史，卡片只是同一个文本框的折叠视图。
+const field = $<HTMLTextAreaElement>("#text");
+const pasteCard = document.createElement("button");
+pasteCard.type = "button";
+pasteCard.className = "paste-card";
+pasteCard.hidden = true;
+field.before(pasteCard);
+let pasted: { owner: string; value: string } | undefined;
+function revealPaste() {
+  if (pasteCard.hidden) return;
+  pasted = undefined;
+  pasteCard.hidden = true;
+  grow(field);
+}
+pasteCard.onclick = () => {
+  revealPaste();
+  field.focus();
+};
+field.addEventListener("paste", e => {
+  const data = e.clipboardData;
+  if (!data || data.files.length || field.selectionEnd - field.selectionStart !== field.value.length) return;
+  const value = data.getData("text/plain").replace(/\r\n?/g, "\n");
+  if (value.length < 2000 && value.split("\n", 40).length < 40) return;
+  pasted = { owner: draftId, value };
+});
+field.addEventListener("input", () => {
+  if (pasted && pasted.owner === draftId && pasted.value === field.value) {
+    pasteCard.textContent = tr("粘贴的文字 · {n} 字", { n: Array.from(field.value).length.toLocaleString() });
+    pasteCard.hidden = false;
+  } else revealPaste();
+});
+field.addEventListener("keydown", e => {
+  if (!pasteCard.hidden && (e.key !== "Enter" || e.shiftKey)) revealPaste();
+});
+$("#box").addEventListener("click", e => {
+  const target = e.target as HTMLElement;
+  if (target.closest("button,textarea,a") || window.getSelection()?.toString()) return;
+  revealPaste();
+  field.focus({ preventScroll: true });
+});
+
+// 面板沿用全局的方向键和回车。这里补上鼠标打开后的当前项和连续输入定位。
+let prefix = "", lastKey = 0;
+$("#model").addEventListener("click", () => queueMicrotask(() => {
+  prefix = "";
+  const current = $("#pop.open [data-act=model].on") ?? $("#pop.open [data-act=model]");
+  current?.focus({ preventScroll: true });
+  current?.scrollIntoView({ block: "nearest" });
+}));
+$("#pop").addEventListener("keydown", e => {
+  if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) return;
+  if (!(e.target as Element).matches("[data-act=model]")) return;
+  const now = performance.now();
+  prefix = (now - lastKey < 800 ? prefix : "") + e.key.toLowerCase();
+  lastKey = now;
+  const rows = [...document.querySelectorAll<HTMLElement>("#pop [data-act=model]")];
+  const find = (s: string) => rows.find(b => b.querySelector("span")?.firstChild?.textContent?.toLowerCase().includes(s));
+  let match = find(prefix);
+  if (!match) {
+    prefix = e.key.toLowerCase();
+    match = find(prefix);
+  }
+  if (match) {
+    e.preventDefault();
+    match.focus();
+  }
+});
+
+new ResizeObserver(([entry]) => {
+  if (!entry) return;
+  $("#raft").style.setProperty("--input-height", Math.round(entry.contentRect.height) + "px");
+  // 等 main 的观察器写完 --raft-h，再跟到最新一行。上翻阅读时不动滚动位置。
+  if (chatView.stick && S.talk) requestAnimationFrame(() => {
+    if (chatView.stick && S.talk) $("#chat").scrollTop = $("#chat").scrollHeight;
+  });
+}).observe($("#box"));

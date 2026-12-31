@@ -1,3 +1,4 @@
+import { disks } from "../disk";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -78,6 +79,16 @@ function shell(args: string[], input: string[], line: string): boolean {
 
 const real = (file: string) => { try { return fs.realpathSync.native(file); } catch { return path.resolve(file); } };
 
+export async function projectFiles(cwd: string) {
+  const names = [".claude/settings.json", ".claude/settings.local.json", "CLAUDE.md", ".claude/CLAUDE.md",
+    ...HARNESSES.flatMap(h => [h.dir, ...(h.also ?? [])])];
+  const entries = await disks.inspect(names.map(d => path.join(cwd, d)));
+  return new Map(names.flatMap(d => {
+    const info = entries.get(path.join(cwd, d));
+    return info ? [[d, info.real] as const] : [];
+  }));
+}
+
 /** 只改这一轮的子进程环境。原入口用绝对路径，子命令包括脚本继承临时 PATH。 */
 export function isolate(o: RunOpts): RunOpts {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "shoal-run-"));
@@ -91,7 +102,7 @@ export function isolate(o: RunOpts): RunOpts {
     }
     // Codex 的受限模式自己给每次命令套 macOS 沙箱，重复套会导致普通命令也无法执行。
     const profile = process.platform === "darwin" && (launch.harness !== "codex" || o.mode === "bypass")
-      ? policy(bin, env, o.cwd, o.skillRoots ?? []) : undefined;
+      ? policy(bin, env, o.cwd, o.skillRoots ?? [], o.projectFiles) : undefined;
     env.PATH = dir + path.delimiter + (env.PATH ?? process.env.PATH ?? "/usr/bin:/bin");
     return { ...o, launch: { ...launch, bin, env, profile, close() {
       try { launch.close(); } finally { clear(); }
@@ -100,7 +111,7 @@ export function isolate(o: RunOpts): RunOpts {
 }
 
 /** macOS 限制由项目脚本间接启动的已知执行器。真实路径也覆盖不在 PATH 中的应用内置版本。 */
-function policy(bin: string, env: NodeJS.ProcessEnv, cwd: string, selected: string[]): string {
+function policy(bin: string, env: NodeJS.ProcessEnv, cwd: string, selected: string[], files?: Map<string, string>): string {
   const own = real(bin);
   const quote = (p: string) => JSON.stringify(p);
   const rules = ["(version 1)", "(allow default)"];
@@ -111,7 +122,10 @@ function policy(bin: string, env: NodeJS.ProcessEnv, cwd: string, selected: stri
       const f = findBin(h.who as Harness, env);
       if (f && real(f) !== own) others.add(real(f));
     }
-    for (const d of [h.dir, ...(h.also ?? [])]) for (const base of [env.HOME || os.homedir(), cwd]) roots.add(real(path.join(base, d)));
+    for (const d of [h.dir, ...(h.also ?? [])]) {
+      roots.add(real(path.join(env.HOME || os.homedir(), d)));
+      roots.add(files?.get(d) ?? path.join(cwd, d));
+    }
   }
   for (const f of others) rules.push("(deny process-exec (literal " + quote(f) + "))");
   const otherNames = names.filter(n => n !== path.basename(bin) && n !== path.basename(own));

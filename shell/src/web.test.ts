@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { clean, Out, parseAnthropicCredits, parseAnthropicOrg, parseGooglePageText, parseStitchText, parseKimi, parseMiniMax, parseBalanceText, XAI_LABELS, ALIYUN_LABELS, VOLC_LABELS, MINIMAXPAY_LABELS, parseOpenAIGrants, parseOpenAIPageText, parseQwen, parseWorkBuddy, parseZhipu, winName } from "./web-parse";
 
 const now = Date.parse("2026-12-18T00:00:00Z");
@@ -188,4 +188,48 @@ test("智谱用量页截到的 quota/limit：写代码的额度窗口照算，�
   expect(() => parseZhipu('{"code":401,"msg":"token expired","success":false}')).toThrow(Out);
   expect(parseZhipu('{"code":200,"success":true,"data":{"limits":[]}}')).toBeUndefined();
   expect(parseZhipu("<html>")).toBeUndefined();
+});
+
+test("静默窗口串行，超时清理后继续，登录窗口独立", async () => {
+  vi.useFakeTimers();
+  vi.resetModules();
+  vi.stubGlobal("process", { ...process, versions: { ...process.versions, chrome: "130" } });
+  const windows: { show: boolean; stop: ReturnType<typeof vi.fn>; emit(e: object): void }[] = [];
+  let active = 0, peak = 0;
+  vi.doMock("electron", () => ({ app: { isPackaged: true } }));
+  vi.doMock("./webkit", () => ({
+    storeId: String, countCookies: async () => 1, killAllWebKit() {},
+    openWebKit: ({ show }: { show: boolean }) => {
+      if (!show) peak = Math.max(peak, ++active);
+      let emit = (_e: object) => {};
+      const stop = vi.fn(() => { if (!show) active--; });
+      windows.push({ show, stop, emit: e => emit(e) });
+      return { stop, on(fn: typeof emit) { emit = fn; }, onExit() {} };
+    },
+  }));
+  try {
+    const web = await import("./web");
+    const send = vi.fn();
+    web.setupWeb({ send, log() {} });
+    web.askWeb(["google", "stitch"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(windows).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(60350);
+    expect(windows[0].stop).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ reason: "timeout" }));
+    expect(windows).toHaveLength(2);
+    web.openWeb("google");
+    expect(windows[2].show).toBe(true);
+    windows[1].emit({ t: "text", text: "100 credits remaining" });
+    await vi.advanceTimersByTimeAsync(60350);
+    expect(peak).toBe(1);
+    expect(active).toBe(0);
+    expect(windows[2].stop).not.toHaveBeenCalled();
+    web.closeWeb();
+  } finally {
+    vi.doUnmock("./webkit");
+    vi.doUnmock("electron");
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
 });

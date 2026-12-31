@@ -1,16 +1,18 @@
-import fs from "node:fs";
+import { disks } from "../../disk";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { total, type Effort, type Member, type Mode } from "../../../../product/contract";
 import { t } from "../../../../product/i18n";
+import { projectFiles } from "../../engine/boundary";
 import { modelArg } from "../../accounts/quota";
 import { codexComputerUse } from "../../engine/computerUse";
 import { firstLine, showPath, str } from "../../engine/text";
-import { none, plus, type Run, type RunEnd, type RunOpts } from "../../engine/types";
+import { INTERNAL, none, plus, type Run, type RunEnd, type RunOpts } from "../../engine/types";
 import { READ_SKILL } from "../prompts";
 import { Scribe } from "../scribe";
 import { mark as trace } from "../../../../product/trail";
 import { newId, type Native, type Saved } from "../store";
-import { MIN, userMcpFor, type Plan, type QuotaChoice, bad, lively, PoolState } from "./state";
+import { MIN, userMcpFor, type Plan, type QuotaChoice, bad, lively, PoolState, runFolders } from "./state";
 import { getMember, engineEffortFor } from "./models";
 import { subscription } from "./sync";
 import { holdForDisk } from "./control";
@@ -35,6 +37,8 @@ type Round = {
   prompt: string | ((computerUse?: string) => string);
   accepted?(): void;
   compact?(): void;
+  work?: RunOpts["on"]["step"];
+  reminded?(ok: boolean): void;
   nat: Native;
   tools: RunOpts["tools"];
   scribe: Scribe;
@@ -79,6 +83,8 @@ async function attempt(ctx: PoolState, s: Saved, o: Round): Promise<Result> {
     quotaStopped = false,
     dismissQuota: (() => void) | undefined,
     quotaChoice: QuotaChoice | undefined,
+    contextTimer: NodeJS.Timeout | undefined,
+    diskWatch: NodeJS.Timeout | undefined,
     watch: NodeJS.Timeout | undefined,
     dryWatch: NodeJS.Timeout | undefined;
   let shown = 0;
@@ -141,6 +147,16 @@ async function attempt(ctx: PoolState, s: Saved, o: Round): Promise<Result> {
       ? await Promise.race([codexComputerUse(launch.env, !!job || o.perm === "plan"), cancelled.then(() => null)])
       : undefined;
     const files = o.skillFiles ?? [];
+    const cancelledRun = () => ctx.closing || !!(plan ? lively(ctx, s).stop.get(plan.job.id) : lively(ctx, s).halt);
+    let folder, project;
+    try {
+      while (!cancelledRun()) {
+        folder = await disks.ready(o.cwd, cancelledRun);
+        if (!folder?.dir || cancelledRun()) break;
+        try { project = await projectFiles(o.cwd); break; }
+        catch (e) { if (!disks.problem(o.cwd)) throw e; }
+      }
+    } catch (e) { launch.close(); throw e; }
     // 账号准备完成和停止可能在同一轮事件循环里发生。
     const live = lively(ctx, s);
     const stopped = plan ? live.stop.get(plan.job.id) : live.halt;
@@ -148,7 +164,7 @@ async function attempt(ctx: PoolState, s: Saved, o: Round): Promise<Result> {
       launch.close();
       return { ok: false, stopped: true, why: stopped ?? "quit" };
     }
-    if (plan && !fs.statSync(o.cwd, { throwIfNoEntry: false })?.isDirectory()) {
+    if (!folder?.dir) {
       launch.close();
       return { ok: false, why: "error", rejected: true, error: t("原来的文件夹已不在，任务已交回总控") };
     }
@@ -162,7 +178,19 @@ async function attempt(ctx: PoolState, s: Saved, o: Round): Promise<Result> {
       s.back.sent = s.back.sent.filter(id => !ids.has(id));
       if (!ctx.store.commit(s)) holdForDisk(ctx, s);
     };
+    const dispatching = { signal: lifetime.signal, count: 0 };
+    // 只记这一轮已交付的页指纹。压缩后的摘要不一定保留原文。
+    const pages = new Map<string, string>();
+    let nextContextSave = 0;
+    const saveContext = () => {
+      clearTimeout(contextTimer);
+      contextTimer = undefined;
+      if (lifetime.signal.aborted || ctx.closing) return;
+      nextContextSave = Date.now() + 500;
+      ctx.store.saveTalk(s);
+    };
     const r = ctx.o.start({
+      projectFiles: project,
       userMcp,
       ...(computerUse ? { computerUse } : {}),
       skillRoots: files.map((f) => path.dirname(f)),
@@ -206,13 +234,16 @@ async function attempt(ctx: PoolState, s: Saved, o: Round): Promise<Result> {
           if (head) flushTitle(true);
           scribe.pause();
         },
-        step: (id, verb, what, file) => {
+        step: (id, verb, what, file, callId = id) => {
           // 它先动手、后说话的时候，标题那一行还没来：缓冲里有字才结
           progress();
           busy.add(id);
           if (head) flushTitle(true);
           scribe.step(id, verb, what, file);
-          if (!job) flush(ctx, s);
+          if (!job && !lifetime.signal.aborted) {
+            o.work?.(callId, verb, what);
+            flush(ctx, s);
+          }
           if (job) job.steps++;
           // 「只出方案」时它自己写的方案文件不算动了文件
           if (verb === "edit" && file && o.perm !== "plan") {
@@ -241,38 +272,54 @@ async function attempt(ctx: PoolState, s: Saved, o: Round): Promise<Result> {
         },
         compact: (before) => {
           beat();
+          pages.clear();
           o.compact?.();
           if (head) flushTitle(true);
           scribe.boundary();
           addNote(ctx, scribe.thread, { k: "compact", before });
         },
-        context: (n) => {
-          if (n > 0) {
-            o.used(n);
-            ctx.store.saveTalk(s);
-          }
+        context: (n, limit) => {
+          if (lifetime.signal.aborted) return;
+          const k = s.talk;
+          // Claude 会单独用 -1 报窗口。子任务的 cap 是复用阈值，不能替换。
+          const resized = !job && limit !== undefined && Number.isSafeInteger(limit) && limit > 0 && limit !== k.cap;
+          if (resized) k.cap = limit;
+          if (Number.isSafeInteger(n) && n > 0 && (job || n !== k.used)) o.used(n);
+          else if (!resized) return;
+          // 流式读数即时更新，合并保存和推送，结束时由 finally 提交最后一次。
+          const delay = nextContextSave - Date.now();
+          if (resized || delay <= 0) saveContext();
+          else contextTimer ??= setTimeout(saveContext, delay);
         },
         accepted: () => {
           o.accepted?.();
           acknowledge(initial);
         },
+        reminded: (ok) => {
+          if (!lifetime.signal.aborted) o.reminded?.(ok);
+        },
         heard: (id = live.unheard[0]) => {
+          // 兼容只回 heard() 的引擎。用户插话在途时不会发内部提醒。
+          if (!job && !lifetime.signal.aborted && (!id || id === INTERNAL)) return o.reminded?.(true);
           if (job || !id || lifetime.signal.aborted || !live.unheard.includes(id)) return;
           live.unheard = live.unheard.filter(x => x !== id);
           acknowledge(new Set([id]));
         },
         ask: (q) => {
           beat();
-          return askUser(ctx, s, o.m.id, o.perm, q, mine, job, o.skillFiles).finally(beat);
+          return askUser(ctx, s, o.m.id, o.perm, q, mine, job, o.skillFiles, o.cwd, lifetime.signal).finally(beat);
         },
         call: async (name, args) => {
           if (lifetime.signal.aborted) return bad("This turn has ended.");
           beat();
           if (name === READ_SKILL.name) {
+            if (args.name !== undefined && typeof args.name !== "string") return bad("Invalid skill name.");
+            if (args.again !== undefined && typeof args.again !== "boolean") return bad("Invalid again.");
+            const offset = args.offset === undefined ? 0 : args.offset;
+            if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) return bad("Invalid offset.");
             const skill = str(args.name);
             if (!skill) {
-              const q = String(args.query ?? "").toLowerCase(),
-                offset = Math.max(0, Number(args.offset) || 0);
+              const q = String(args.query ?? "").toLowerCase();
               const entries = ctx.skills
                 .selected()
                 .filter((x) => files.includes(x.file) && (x.name + " " + x.desc).toLowerCase().includes(q));
@@ -286,8 +333,14 @@ async function attempt(ctx: PoolState, s: Saved, o: Round): Promise<Result> {
             const id = newId("skill");
             scribe.step(id, "read", "SKILL.md · " + firstLine(skill));
             try {
-              const { text: body, file, next } = ctx.skills.readSelected(skill, files, Number(args.offset ?? 0));
+              const { text: body, file, next } = ctx.skills.readSelected(skill, files, offset);
+              const key = JSON.stringify([file, offset]);
+              const digest = createHash("sha256").update(body).digest("hex") + ":" + (next ?? "");
               scribe.stepEnd(id, true, "");
+              if (!args.again && pages.get(key) === digest)
+                return "Already read." + (next ? " Next offset " + next + "." : "") + " Reread with again:true.";
+              if (pages.size >= 128 && !pages.has(key)) pages.delete(pages.keys().next().value!);
+              pages.set(key, digest);
               return [file, body, ...(next ? ["Continued. Call read_skill with the same name and offset " + next + "."] : [])].join(
                 "\n",
               );
@@ -299,7 +352,15 @@ async function attempt(ctx: PoolState, s: Saved, o: Round): Promise<Result> {
           if (job) return bad("No such worker tool.");
           // 自带工具没有厂商的 step 事件，但调用本身已经证明收到了消息。
           scribe.any = true;
-          return tool(ctx, s, name, args, nat, files);
+          if (name !== "dispatch") return tool(ctx, s, name, args, nat, files);
+          live.dispatching = dispatching;
+          dispatching.count++;
+          try {
+            return await tool(ctx, s, name, args, nat, files);
+          } finally {
+            dispatching.count--;
+            if (!dispatching.count && live.dispatching === dispatching) delete live.dispatching;
+          }
         },
       },
     });
@@ -310,15 +371,22 @@ async function attempt(ctx: PoolState, s: Saved, o: Round): Promise<Result> {
       closeQuota();
       r.stop();
     };
-    o.hold({ ...r, stop });
+    const running = { ...r, stop };
+    runFolders.set(running,{dev:folder.dev, ino:folder.ino, mine});
+    o.hold(running);
     // 额度检查通过后还可能排队、被取消或启动失败。拿到运行实例才提醒。
     if (plan ? plan.quotaReady : ctx.autoLeads.has(s)) {
       if (plan) delete plan.quotaReady;
       ctx.o.quotaStarted(s.talk.id, job?.id);
     }
+    // CLI 自己卡在 chdir 或读盘时，后台可能没有别的文件请求。
+    if (disks.group(o.cwd)) diskWatch = setInterval(() => {
+      if (!disks.problem(o.cwd)) void disks.info(o.cwd).catch(() => {});
+    }, 5000).unref();
     const waiting = () => [...mine].some((id) => ctx.waits.has(id));
     watch = setInterval(
       () => {
+        if (disks.problem(o.cwd)) { at = Date.now(); return; }
         if (stopping || Date.now() - Math.max(at, retryUntil ?? 0) < limit || busy.size || waiting()) return;
         stuck = true;
         ctx.o.log(`stalled: ${o.m.id}`);
@@ -336,7 +404,7 @@ async function attempt(ctx: PoolState, s: Saved, o: Round): Promise<Result> {
     // 额度条见底时先问；有些命令行会闷着重试，安静太久就停下来等恢复
     let looked = 0;
     const checkQuota = () => {
-      if (stopping || ctx.closing) return;
+      if (stopping || ctx.closing || disks.problem(o.cwd)) return;
       const dry = quotaDry(ctx, o.m.id),
         quiet = Date.now() - Math.max(at, retryUntil ?? 0);
       if (dry && plan && !plan.asked && !dismissQuota) dismissQuota = askQuota(ctx, plan, true, stopForQuota);
@@ -350,6 +418,8 @@ async function attempt(ctx: PoolState, s: Saved, o: Round): Promise<Result> {
     checkQuota();
     dryWatch = setInterval(checkQuota, Math.min(1000, limit / 8));
     const end = await r.done;
+    lifetime.abort();
+    if (disks.problem(o.cwd)) await disks.ready(o.cwd, cancelledRun);
     if (retryUntil !== undefined) progress();
     flushTitle(true);
     // 诊断信息不算模型输出，否则会把未送达的输入误记为已读。
@@ -372,6 +442,8 @@ async function attempt(ctx: PoolState, s: Saved, o: Round): Promise<Result> {
   } finally {
     if (retryUntil !== undefined) progress();
     lifetime.abort();
+    clearTimeout(contextTimer);
+    clearInterval(diskWatch);
     clearInterval(watch);
     clearInterval(dryWatch);
     closeQuota();

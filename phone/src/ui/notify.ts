@@ -4,7 +4,7 @@ import { isDemoMode } from "../demo";
 import { call, client, run, toggle, whenBack } from "./api";
 import { TEXT } from "../text";
 import { button, close, el, icon, lang, panel, small, t, toast, type Word } from "./base";
-const labels: Record<Reminder, Word> = { ask: "等你点头", done: "做完了", cut: "断了", quota: "额度恢复接着做了", battery: "干着活快没电了" };
+const labels: Record<Reminder, Word> = { ask: "待确认", done: "做完了", cut: "断了", quota: "额度恢复接着做了", battery: "干着活快没电了" };
 export function notifications() {
   const d = panel(t("提醒")), demo = isDemoMode(), fixed = !!client.snapshot().home;
   whenBack(d, notifications);

@@ -48,7 +48,7 @@ export interface PhoneInside {
 export interface Port {
   snap(): Partial<ClientSnapshot>;
   call(op: string, arg: unknown): Promise<unknown>;
-  answer(id: string, ok: boolean, picks?: string[]): void;
+  answer(id: string, ok: boolean, picks?: string[], keep?: "talk" | "always"): boolean;
   input(e: LocalInput): void;
   eyes(on: boolean): void;
   /** 登记：有推送、状态变了、画面来了，往哪儿送。 */

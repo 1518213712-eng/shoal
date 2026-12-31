@@ -1,4 +1,5 @@
 import os from "node:os";
+import { refreshBatch } from "./quota";
 import { syncRules } from "../../spread";
 import { dispatchText, writeDispatch } from "../dispatch";
 import {
@@ -156,6 +157,7 @@ function tidy(ctx: PoolState, lanes: Lane[], most = MOST): Lane[] {
 
 export function setLanes(ctx: PoolState, lanes: Lane[] | WorkerLane[]) {
   ctx.store.base.lanes = tidy(ctx, lanes as Lane[]);
+  for (const a of [...ctx.asks]) if (a.batch) refreshBatch(ctx,a);
   ctx.store.saveBase();
   ctx.o.push({ t: "set", lanes: defaultLanes(ctx) });
   exportLanes(ctx);
@@ -187,7 +189,11 @@ export function lanesOf(ctx: PoolState, k: Talk): Lane[] {
 
 /** 给一段对话定它自己的分工。和分工表一模一样的不另存：以后分工表改了，它跟着走。只认分工表里有的那几类，类名和说明照分工表的。 */
 export function setTalkLanes(ctx: PoolState, k: Talk, lanes: Lane[] | null) {
-  if (lanes === null) return void delete k.lanes;
+  if (lanes === null) {
+    delete k.lanes;
+    for (const a of [...ctx.asks]) if (a.batch && a.talk===k.id) refreshBatch(ctx,a);
+    return;
+  }
   const base = defaultLanes(ctx),
     mine = tidy(ctx, lanes, TALK_MOST),
     l = base.map((b) => {
@@ -196,6 +202,7 @@ export function setTalkLanes(ctx: PoolState, k: Talk, lanes: Lane[] | null) {
     });
   if (JSON.stringify(l) === JSON.stringify(base)) delete k.lanes;
   else k.lanes = l;
+  for (const a of [...ctx.asks]) if (a.batch && a.talk===k.id) refreshBatch(ctx,a);
 }
 
 /** 换模型、强度之前，先把原来的记下：老记录里没有这一项。 */
@@ -337,6 +344,7 @@ function updatePlan(ctx: PoolState, s: Saved, c: Calls["talk.plan"][0], backup: 
       }
     }
     led(k);
+    delete s.back.next;
     Object.assign(k, { model, effort, fast, ultracode });
   }
   if (c.lanes !== undefined) setTalkLanes(ctx, k, c.lanes as unknown as Lane[]);

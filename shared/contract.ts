@@ -257,9 +257,21 @@ export interface Ask {
   why?: string;
   options?: { title: string; why?: string; best?: boolean }[];
   multi?: boolean;
+  /**
+   * 选「不再问」会记到哪个项目：活实际在哪个项目的文件夹里干就是哪个，由后台算好，各端照着显示。
+   * 没有就是记不了，各端都不给「这段对话里都允许」和「本项目始终允许」。
+   */
+  area?: { id: string; name: string; path: string };
+  /** 原文太长、这里只放得下前面一段时，没放进来的字数。各端要写明，不给「不再问」；手机上不能允许，回电脑看。 */
+  cut?: number;
+  /**
+   * 已经收下这个「不再问」，正在存。存的这一会儿别的答复一概退回，各端写「正在处理」、不给按钮。
+   * 存好了撤卡；没存上就去掉这一项，卡还在，由人重新选。
+   */
+  saving?: "talk" | "always";
 }
-/** always：这个项目里，这位动手不再问。 */
-export interface Reply { id: string; do: "yes" | "always" | "no" | "choose"; text?: string; picks?: string[] }
+/** talk：只在这一段主对话里（连同它派出去、在同一个项目里干的活），这位动手不再问；always：这个项目里，这位动手不再问。 */
+export interface Reply { id: string; do: "yes" | "talk" | "always" | "no" | "choose"; text?: string; picks?: string[] }
 
 // ---------- 整个应用 ----------
 
@@ -308,7 +320,8 @@ export interface Outside {
   /** 这会儿正在那边回复。这时接过来，两边同时往一段里写，记录会岔开，所以先不让接。 */
   busy?: boolean;
 }
-export interface Trust { id: string; project: string; who: string; at: number }
+/** talk：只管这一段主对话，删掉那段对话时一起收回；没有就管整个项目。 */
+export interface Trust { id: string; project: string; who: string; at: number; talk?: string }
 /** cloudflared 下载状态。没有下载任务时不带，取消时为 null。 */
 export interface RemoteInstall { state: "downloading" | "verifying" | "ready" | "error"; text?: string; progress?: number }
 export interface AppState {

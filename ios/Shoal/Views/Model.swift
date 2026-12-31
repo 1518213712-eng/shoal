@@ -48,7 +48,7 @@ import SwiftUI
     func select() { if on { pick.selectionChanged() } }
 }
 
-enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, shelf, notice, shortcuts; var id: String { rawValue } }
+enum Panel: String, Identifiable { case scan, paste, quota, settings, guide, computer, shelf, notice, shortcuts; var id: String { rawValue } }
 
 @MainActor @Observable final class AppModel {
     var snap = Snapshot()
@@ -99,7 +99,7 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
 
     let settings = Settings(), feel = Feel(), picture: Picture
     @ObservationIgnored let ocean = OceanView()
-    @ObservationIgnored let gate: AskGate
+    var gate: AskGate { client.gate }
     @ObservationIgnored let keys = KeyModel()
     @ObservationIgnored let engine: GestureEngine
     @ObservationIgnored let stage: StageView
@@ -114,6 +114,7 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
     @ObservationIgnored private var review: Ticket?
     @ObservationIgnored private var reviewID = 0
     @ObservationIgnored private(set) var backgroundDesk: Desktop?
+    @ObservationIgnored private(set) var backgroundAsks = WidgetAsks()
     @ObservationIgnored private var pendingApproval = false
     @ObservationIgnored private(set) lazy var feed = makeFeed(clock)
     @ObservationIgnored private let clock: Clock = RealClock()
@@ -129,7 +130,6 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
         vault = Vault(store ?? (demo == nil ? Keychain() : MemoryStore()))
         picture = Picture(clock: clock)
         engine = GestureEngine(clock: clock)
-        gate = AskGate(clock: clock)
         field = KeyField(model: keys, clock: clock)
         stage = StageView(engine: engine, picture: picture.view, keys: field, ocean: ocean)
         client = RemoteClient(vault: vault, clock: clock, dial: dial ?? { SocketWire(origin: $0) }, makePeer: { servers in
@@ -179,6 +179,7 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
             cursor: { [weak self] in self?.engine.syncCursor($0, $1) },
             note: { [weak self] note in
                 guard let self else { return }
+                if self.backgroundAt != nil { self.backgroundAsks.received(note) }
                 self.notice.arrived(note, self.snap.origin)
                 self.reviewWork()
             },
@@ -460,36 +461,54 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
             if mac.asleep == true { self.snap.slow = true } else { s.phase = .live; s.link = .direct; self.changed(s) }
         }.keep()
     }
+    var approvalTalk: String? { didSet { if oldValue != approvalTalk { gate.cancel(); cards() } } }
+    var collapsedAsk: String?
+    var requestedAsk: Ask?
     private func cards() {
-        let u = gate.update(snap.asks, live: live && active && !locked)
-        if u.fresh { feel.ask(); UIAccessibility.post(notification: .announcement, argument: L("ask.peek", snap.asks.count)) }
-        if u.gone { say(L("ask.gone")) }
+        gate.retain(snap.asks)
+        let u = gate.update(snap.asks.filter { $0.talk != nil && $0.talk == approvalTalk }, live: live && active && !locked)
+        if u.fresh { feel.ask(); UIAccessibility.post(notification: .announcement, argument: approvalCount(gate.cards.map { $0.ask })) }
+        if u.gone && !snap.asks.contains(where: { $0.id == cardFocus }) { say(L("ask.gone")) }
+        #if DEBUG && targetEnvironment(simulator)
+        if let id = gate.front, let state = demo?.demoApproval { gate.demoState(id,state) }
+        #endif
         cardFocus = gate.front
         tickCards()
     }
     func tickCards() { cardsTick += 1 }
 
     func press(_ id: String, _ b: AskGate.Button) { if approvalsVisible { gate.down(id, b) } }
-    private var approvalsVisible: Bool { live && active && !locked && !curtain && panel == nil && !progressOpen && (!screenOpen || !snap.frozen && !picture.held && picture.visible) }
-    /** 返回要不要往下翻一页。 */
-    func release(_ id: String, _ b: AskGate.Button, voice: Bool = false) -> Bool {
-        guard approvalsVisible else { gate.cancel(); return false }
+    private var approvalsVisible: Bool { live && active && !locked && !curtain && panel == nil && !progressOpen && !screenOpen }
+    func release(_ id: String, _ b: AskGate.Button, voice: Bool = false) {
+        guard approvalsVisible else { gate.cancel(); return }
         let move = gate.up(id, b, voice: voice)
         defer { tickCards() }
         switch move {
-        case .nothing: return false
-        case .scrollOn: return true
+        case .nothing: return
         case .expand: engine.interrupt(); feel.no()
         case .fold: feel.no()
         case .toggled: feel.select()
         case let .answer(ok, picks):
+            guard let card = gate.card(id) else { return }
+            if let demo {
+                card.delivery.record(ok,at:clock.now,sent:true)
+                demo.answer(self, id, ok: ok)
+            } else if !client.answer(id, ok: ok, picks: picks, keep:card.keep) {
+                card.delivery.record(ok,at:clock.now,sent:false)
+                return
+            }
             if ok { feel.yes() } else { feel.no() }
-            if let demo { demo.answer(self, id, ok: ok) } else { client.answer(id, ok: ok, picks: picks) }
+            let sentAt = card.sentAt
+            clock.after(3000) { [weak self] in
+                self?.gate.timeout(id,sentAt:sentAt)
+                self?.tickCards()
+            }.keep()
         }
-        return false
     }
     func goTo(_ ask: Ask) {
         progressOpen = false
+        collapsedAsk = nil
+        approvalTalk = ask.talk
         gate.focus(ask.id)
         gate.reveal()
         if ask.options != nil { gate.flip(ask.id, true) }
@@ -662,7 +681,7 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
         }
         switch phase {
         case .active:
-            backgroundAt = nil; backgroundDesk = nil
+            backgroundAt = nil; backgroundDesk = nil; backgroundAsks = WidgetAsks()
             review?.cancel(); review = nil; reviewID += 1
             alive.stop()
             feed.back()
@@ -690,6 +709,7 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
         if grace == .invalid { grace = UIApplication.shared.beginBackgroundTask { [weak self] in self?.endGrace() } }
         guard backgroundAt == nil else { return }
         backgroundAt = clock.now
+        backgroundAsks = WidgetAsks(snap.asks)
         pendingApproval = !snap.asks.isEmpty
         if !vigilant { alive.stop() }
         client.background(tell: vigilant && alive.playing)
@@ -707,6 +727,7 @@ enum Panel: String, Identifiable { case scan, paste, settings, guide, computer, 
             guard let self, id == self.reviewID, self.backgroundAt != nil else { return }
             if let desk = try? result.get() {
                 self.backgroundDesk = desk
+                self.backgroundAsks.reconcile(desk.talks.filter { $0.gone == nil && $0.waitingForReply }.map(\.id))
                 self.pendingApproval = false
                 self.feed.touched()
             }

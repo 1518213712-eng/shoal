@@ -1,5 +1,31 @@
 import SwiftUI
 
+struct SearchExcerpt {
+  let plain, before, match, after: String
+  init(_ raw: String, _ query: String) {
+    let text = raw
+      .replacingOccurrences(of: #"(?m)^\s*(?:```|~~~).*$"#, with: " ", options:.regularExpression)
+      .replacingOccurrences(of: #"!?\[([^\]]*)\]\([^)]*\)"#, with: "$1", options:.regularExpression)
+      .replacingOccurrences(of: #"(?m)^\s*(?:#{1,6}|>|[-+*]|\d+\.)\s+"#, with: " ", options:.regularExpression)
+      .replacingOccurrences(of: #":?-{3,}:?|[|`*~]|__"#, with:" ", options:.regularExpression)
+      .split(whereSeparator: { $0.isWhitespace }).joined(separator:" ")
+    plain = text
+    guard !query.isEmpty, let range = text.range(of:query, options:.caseInsensitive) else {
+      before = ""; match = ""; after = text
+      return
+    }
+    let lead = text[..<range.lowerBound]
+    before = (lead.count > 5 ? "…" : "") + String(lead.suffix(5))
+    match = String(text[range])
+    after = String(text[range.upperBound...])
+  }
+  func highlighted(_ color: Color, large: Bool) -> Text {
+    let prefix = large && !match.isEmpty ? "" : before
+    let hit = Text(match).foregroundColor(color).bold().underline()
+    return Text("\(prefix)\(hit)\(after)")
+  }
+}
+
 /** 搜说过的话：停一下再问电脑，等的时候旧结果还在，电脑答了才说没有。 */
 @MainActor @Observable final class Finder {
   typealias Hits = [SearchResults.Hit]
@@ -87,6 +113,7 @@ struct Sidebar: View {
               }.accessibilityLabel(T("搜索")).accessibilityIdentifier("search")
             }
           }.padding(.leading, 8)
+          if let a = p.m.snap.asks.first { ApprovalLink(m:p.m,ask:a) { p.approve(a) } }
           if search {
             HStack(spacing: 0) {
               TextField(T("搜索说过的话"), text: $finder.query).focused($typing).submitLabel(.search)
@@ -175,11 +202,15 @@ struct Sidebar: View {
             if searching {
               ForEach(finder.hits.indices, id: \.self) { i in
                 let hit = finder.hits[i]
-                Button { p.select(hit.talk, result: hit) } label: {
-                  VStack(alignment: .leading, spacing: 3) {
-                    Text(desk.members.name(hit.who) + " · " + moment(hit.at)).font(.caption).foregroundStyle(l.soft)
-                    Text(hit.text).font(.footnote)
-                  }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                let excerpt = SearchExcerpt(hit.text, finder.key)
+                let title = talks.first { $0.id == hit.talk }?.title ?? ""
+                if excerpt.plain != SearchExcerpt(title, finder.key).plain {
+                  Button { p.select(hit.talk, result: hit) } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                      Text(desk.members.name(hit.who) + " · " + moment(hit.at)).font(.caption).foregroundStyle(l.soft)
+                      excerpt.highlighted(l.accent, large:size.isAccessibilitySize).font(.footnote).lineLimit(2)
+                    }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                  }
                 }
               }
             }
@@ -201,17 +232,6 @@ struct Sidebar: View {
               }.accessibilityIdentifier("talk")
             }
           }
-          if !p.m.snap.asks.isEmpty {
-            Button {
-              p.page = 0
-              if let a = p.m.snap.asks.first { p.m.goTo(a) }
-            } label: {
-              HStack {
-                Fin().fill(l.paint("amber")).frame(width: 16, height: 13)
-                Text(T("等你的") + " · \(p.m.snap.asks.count)")
-              }.frame(minHeight: 44)
-            }
-          }
         }.padding(.horizontal, 10)
         if size.isAccessibilitySize { footer }
       }.scrollIndicators(.hidden).scrollDismissesKeyboard(.immediately)
@@ -219,6 +239,11 @@ struct Sidebar: View {
       if !size.isAccessibilitySize { footer }
     }.padding(.vertical, 8).pane()
       .padding(.top, insets.top).padding(.bottom, max(0, insets.bottom - 8))
+  }
+  private func badges(_ rows: [Desktop.Member], _ count: Int) -> some View {
+    HStack(spacing: 8) {
+      ForEach(rows.prefix(count), id: \.id) { Fuel(member: $0) }
+    }.fixedSize()
   }
   private var searching: Bool { search && !finder.key.isEmpty }
   private func ask(_ q: String, _ answer: @escaping (Finder.Hits?) -> Void) {
@@ -239,7 +264,11 @@ struct Sidebar: View {
         HStack(alignment: .top, spacing: 8) {
           FaceIcon(face: t.face, size: 17, busy: t.state == .work)
           VStack(alignment: .leading, spacing: 4) {
-            Text(t.title).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+            if searching {
+              SearchExcerpt(t.title, finder.key).highlighted(l.accent, large:size.isAccessibilitySize).font(.subheadline).lineLimit(2)
+            } else {
+              Text(t.title).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+            }
             if t.state == .cut || t.waiting {
               Text(t.waiting ? (t.wait?.label ?? T("等待额度恢复")) : (t.why?.label ?? t.now ?? T("断了")))
                 .font(.footnote).foregroundStyle(l.paint("amber"))
@@ -255,7 +284,7 @@ struct Sidebar: View {
           }
           Spacer(minLength: 1)
           if t.state == .work { Activity() }
-          if t.state == .ask { Fin().fill(l.paint("amber")).frame(width: 12, height: 10) }
+          if t.state == .ask || p.m.snap.asks.contains(where: { $0.talk == t.id }) { Fin().fill(l.paint("amber")).frame(width: 12, height: 10) }
         }.padding(9).frame(minHeight: 44).chosen(t.id == p.talk?.id, ns)
       }.accessibilityIdentifier("talk")
         .simultaneousGesture(
@@ -267,7 +296,7 @@ struct Sidebar: View {
         )
         .simultaneousGesture(LongPressGesture().onEnded { _ in show(t) })
         .accessibilityAction(named: T("更多操作")) { show(t) }
-      if t.id == p.talk?.id && !t.jobs.isEmpty {
+      if !searching && t.id == p.talk?.id && !t.jobs.isEmpty {
         let rows = p.jobs
         let total = max(rows.count, t.jobs.count + (t.more ?? 0))
         VStack(alignment: .leading, spacing: 7) {
@@ -313,19 +342,23 @@ struct Sidebar: View {
   private var footer: some View {
     VStack(spacing: 5) {
       l.paint("line").frame(height: 1)
-      if !size.isAccessibilitySize,
-        let members = p.desk?.members.filter({ $0.wins?.isEmpty == false }),
-        !members.isEmpty
-      {
-        HStack {
-          Text(T("额度")).font(.footnote).fixedSize()
-          LazyVGrid(
-            columns: Array(repeating: GridItem(.flexible(minimum: 54), spacing: 4), count: 3),
-            spacing: 7
-          ) {
-            ForEach(members, id: \.id) { m in Fuel(member: m) }
-          }
-        }.padding(.horizontal, 12).padding(.top, 5)
+      if let desk = p.desk {
+        Button { p.m.panel = .quota } label: {
+          HStack(spacing: 6) {
+            Text(T("额度")).font(.footnote).fixedSize()
+            if !size.isAccessibilitySize {
+              let rows = QuotaBoard(desk.members).subs.filter { $0.remaining != nil }
+              ViewThatFits(in: .horizontal) {
+                badges(rows, 3)
+                badges(rows, 2)
+                badges(rows, 1)
+                Color.clear.frame(width: 0, height: 0)
+              }
+              Spacer(minLength: 0)
+            } else { Spacer(minLength: 0) }
+            DeskIcon("right")
+          }.padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+        }.accessibilityIdentifier("quota")
         Rule()
       }
       Group {

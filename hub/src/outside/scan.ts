@@ -118,7 +118,8 @@ async function firstPrompt(file: string, size: number) {
   } finally { await fd.close(); }
 }
 
-async function* transcripts(host: string, owned: Set<string>, cwd?: string, since = 0) {
+async function* transcripts(host: string, owned: Set<string>, cwd?: string, since = 0, check = disks.directories()) {
+  const resolveReal = resolver(check);
   const target = cwd && await resolveReal(cwd);
   const projects = path.join(host, "projects");
   for (const project of await entries(projects)) {
@@ -150,7 +151,7 @@ async function* transcripts(host: string, owned: Set<string>, cwd?: string, sinc
   }
 }
 
-async function grok({ root, host }: ReturnType<typeof grokRoots>, cwd: string, add: (s: Session) => void, owned: Set<string>) {
+async function grok({ root, host }: ReturnType<typeof grokRoots>, cwd: string, add: (s: Session) => void, owned: Set<string>, check?: DirectoryCheck) {
   const sessions = new Map<string, { row: Session; written: number }>();
   function keep(row: Session, written: number) {
     if (!row.title && !owned.has(row.id)) return;
@@ -173,7 +174,7 @@ async function grok({ root, host }: ReturnType<typeof grokRoots>, cwd: string, a
         at: Math.max(updated?.mtimeMs ?? 0, ms(r.last_active_at) || ms(r.updated_at)) || ms(r.created_at) || (await fs.stat(file)).mtimeMs }, updated?.mtimeMs ?? 0);
     } catch { /* 跳过坏记录 */ }
   }
-  for await (const { row } of transcripts(host, owned, cwd)) keep(row, row.at);
+  for await (const { row } of transcripts(host, owned, cwd, 0, check)) keep(row, row.at);
   for (const { row } of sessions.values()) add(row);
 }
 
@@ -270,9 +271,11 @@ function opencodeFolders(file: string, since: number, add: (cwd: string, at: num
 }
 
 const inside = (child: string, parent: string) => child === parent || child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
-const resolveReal = (dir: string) => fs.realpath(dir).catch(() => path.resolve(dir));
+import { disks, type DirectoryCheck } from "../disk";
+const resolver = (check: DirectoryCheck) => async (dir: string) => await check(dir) ?? path.resolve(dir);
 
 interface Filter {
+  check?: DirectoryCheck;
   owned?: Set<string>;
   accept?: (id: string, at: number) => boolean;
   deferTitles?: boolean;
@@ -282,7 +285,7 @@ export class Scanner {
   private cache = new Map<string, { until: number; rows: Session[] }>();
   constructor(private env: NodeJS.ProcessEnv, private run: RunCommand, readonly acp?: Protocol, private dataDir?: string) {}
   /** 列出这一家最近有交互式对话的文件夹（只做能分清「用户自己开的」那四家）。 */
-  async folders(who: string, since: number): Promise<{ cwd: string; at: number }[]> {
+  async folders(who: string, since: number, check = disks.directories()): Promise<{ cwd: string; at: number }[]> {
     const e = this.env, home = e.HOME || os.homedir();
     const raw = new Map<string, number>();
     const add = (cwd: string, at: number) => {
@@ -298,6 +301,7 @@ export class Scanner {
       if (await fs.stat(file).catch(() => undefined)) opencodeFolders(file, since, add);
     } else return [];
     if (!raw.size) return [];
+    const resolveReal = resolver(check);
     const realHome = await resolveReal(home);
     const library = await resolveReal(path.join(realHome, "Library"));
     const sharkDirs = [...new Set(await Promise.all([this.dataDir, e.SHARK_HOME, path.join(home, ".sharkpool")].filter((d): d is string => !!d).map(resolveReal)))];
@@ -306,11 +310,8 @@ export class Scanner {
     const out = new Map<string, number>();
     for (const [cwd, at] of raw) {
       if (!path.isAbsolute(cwd)) continue;
-      let real: string;
-      try {
-        real = await fs.realpath(cwd);
-        if (!(await fs.stat(real)).isDirectory()) continue;
-      } catch { continue; }
+      const real = await check(cwd);
+      if (!real) continue;
       if (real === realHome || inside(real, library) || sharkDirs.some(d => inside(real, d))) continue;
       const underHome = real.startsWith(realHome + path.sep);
       if (underHome && path.relative(realHome, real).split(path.sep).some(part => part.startsWith("."))) continue;
@@ -349,7 +350,7 @@ export class Scanner {
     const scans: Record<string, () => Promise<void>> = {
       claude: () => claude(e.SHARK_CLAUDE_ROOT || path.join(home, ".claude/projects"), cwd, add, owned),
       codex: () => codex(e.SHARK_CODEX_HOME || path.join(home, ".codex"), cwd, add, owned),
-      grok: () => grok(grokRoots(e, home), cwd, add, owned),
+      grok: () => grok(grokRoots(e, home), cwd, add, owned, filter.check),
       workbuddy: () => workbuddy(e.SHARK_CODEBUDDY_ROOT || path.join(home, ".codebuddy/projects"), cwd, add),
       zcode: () => zcode(e.SHARK_ZCODE_DB || path.join(home, ".zcode/cli/db/db.sqlite"), e.SHARK_ZCODE_SESSIONS || path.join(home, ".zcode/agent/sessions"), cwd, add),
       opencode: async () => {

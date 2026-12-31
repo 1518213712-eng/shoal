@@ -21,7 +21,7 @@ Shoal takes that part over. You give the lead a goal. It picks agents from the r
 
 - **The right agent for each job.** Every type of task has its own first choices and backups, so one provider can write code while another reviews it. Backups step in when the first choice is unavailable.
 - **Work you can watch.** Jobs run side by side with separate progress. Stop one and the rest carry on.
-- **Asks before acting.** See the command, file change or tool call an agent is requesting, then allow it once, always allow it in the project, or decline.
+- **You choose what to approve.** Review a request on your Mac, in the iPhone app or in a phone browser. Choose “Allow once” or “Deny”. When Shoal can remember your choice, you can also approve the agent for this conversation or the entire project.
 - **Quotas in one place.** Remaining subscription limits, reset times and API balances are listed together wherever they can be read.
 - **Out of quota? It waits, then carries on.** Work that stopped halfway resumes by itself once the quota resets. If you would rather not wait, hand it to another provider.
 - **Earlier chats, continued.** Sync local conversations from supported CLIs and desktop apps and pick them up inside a project.
@@ -29,11 +29,13 @@ Shoal takes that part over. You give the lead a goal. It picks agents from the r
 - **Pair with a QR code or six digits.** The phone shows a 6-digit code. Type it into Connect on the Mac and you're in.
 - **Dark or locked, still within reach.** Turn the display on and unlock the Mac from your phone. The Mac stays awake with its screen locked or off: always on power, and on battery while it has 20% or more.
 - **Pick your picture quality.** By default it stays smooth in motion and fills in the Mac's own pixels when it stops, so small text reads clearly when you zoom in. Or save data all the time, or keep it sharp all the time.
+- **Chat without capturing the screen.** Your Mac closes the capture window when you only use chat on your phone.
 - **Lose the picture, keep the connection.** If the screen feed drops, chats, approvals and file transfers carry on while it recovers. Leave Shoal on your phone and come back to the page you were on.
 - **Shelf.** Drop in files, photos or text, and any device connected to that Mac can pick them up. Items are cleared after 7 days.
 - **Clipboards that match.** Copy on one device, paste on the other. Two connected Macs stay in step all the time, and the iPhone app does while it is open. In a phone browser, use the paste box in Shelf.
-- **It comes to you.** The iPhone app notifies you when something needs your approval, finishes or stops. The web version can too, once you have set up a fixed address and added it to your Home Screen.
-- **Home Screen widget.** See how many jobs are running and how many are waiting for you, and start a new chat in one tap.
+- **It comes to you.** The iPhone app distinguishes “1 pending approval” from “1 question to answer”. It can also notify you when work finishes or stops. The web version can too, once you have set up a fixed address and added it to your Home Screen.
+- **Mac desktop widget.** Turn it on in View → Desktop Widget. It’s off by default. Check how many jobs are running or waiting for you, open Shoal or start a new chat.
+- **iPhone Home Screen widget.** Check active jobs, pending approvals and questions. The medium widget also lets you start a chat or open your Mac’s screen.
 - **Mac to Mac.** Follow another Mac's work and operate its screen, with Shelf and the clipboard included.
 
 One request, several agents at work. You set the roster, and agents ask before acting.
@@ -95,7 +97,7 @@ You need an account that can lead: a Claude Code, Codex, Antigravity or Grok sub
 
 [Releases](https://github.com/1518213712-eng/shoal/releases/latest) has one installer for the Mac and one for the iPhone.
 
-**Mac: `Shoal-0.3.5-arm64.dmg`**
+**Mac: `Shoal-0.3.7-arm64.dmg`**
 
 1. You need an Apple silicon Mac with macOS 13 or later.
 2. Open it and drag 群游 (Shoal) into Applications.
@@ -103,11 +105,11 @@ You need an account that can lead: a Claude Code, Codex, Antigravity or Grok sub
 
 If you would rather not run an app that isn't notarized, build it yourself.
 
-**iPhone: `Shoal-0.3.5-unsigned.ipa`**
+**iPhone: `Shoal-0.3.7-unsigned.ipa`**
 
 1. You need iOS 26 or later. If the browser is enough for you, there is nothing to install.
 2. The package is unsigned and won't install as it is. Sign it with your own signing tool first.
-3. If signing fails, use `Shoal-0.3.5-no-widget-unsigned.ipa`. The only thing it leaves out is the Home Screen widget.
+3. If signing fails, use `Shoal-0.3.7-no-widget-unsigned.ipa`. It leaves out the iPhone Home Screen widget. The Mac desktop widget still works.
 
 You can also build the app with Xcode from [ios](ios/README.md). It is not on the App Store.
 
@@ -185,6 +187,8 @@ Two actions change files that belong to other tools, and only when you trigger t
 
 **Quota checks through a website.** Some providers have no quota API. After you choose to sign in, Shoal opens the provider's console in its own browser window, keeps that session on your Mac and refreshes the numbers from then on. Google does not allow sign-in from embedded windows, so Shoal opens Google's sign-in page with a Safari or Firefox browser identity. That goes against Google's sign-in policy. Skip this option if it concerns you.
 
+**Two ways to skip future prompts.** Check the agent and project folder on the approval card first. “Allow for this conversation” covers that agent’s actions in that project for this chat, including delegated work. “Always allow in this project” covers the same agent across all chats in that project. Both are limited to the project folder shown on the card. Access to files outside it requires approval each time. Both apply to pending and future requests. Other agents and projects still need their own approvals, and questions still need an answer. To restore prompts, open Settings → Auto-approved permissions on your Mac and revoke the entry.
+
 **Approvals have limits.** Shoal can only hold back requests that a CLI raises. Some edits and commands may run without a prompt. Commit or back up a folder before handing it to an AI.
 
 **Remote control hands this Mac to the other device.** That goes for a phone and for another Mac. It needs the Screen Recording and Accessibility permissions. On the same Wi-Fi the page loads over HTTP while screen and input are encrypted separately, so pair only on networks you trust. Away from home, traffic goes through Cloudflare Tunnel and needs `cloudflared`, which you can install from Connect. Setting up a direct connection contacts STUN servers run by Cloudflare and Xiaomi. A device you chose to remember can reconnect at any time, so remove the ones you no longer use. On the same Wi-Fi they find this Mac again through Bonjour, which advertises a random identifier instead of its name.
@@ -195,7 +199,7 @@ Two actions change files that belong to other tools, and only when you trigger t
 
 **Shelf and the clipboard.** Shelf items are stored in this Mac's data folder, readable only by your user account. Shoal reads the contents of the clipboard only while a device is connected, and skips anything a password manager marks as confidential. You can turn syncing off on the Tray page on the Mac.
 
-**Notifications leave out the conversation itself.** They carry the chat's title and a short status, such as “One item needs your approval”. In the app they arrive over its own connection to the Mac. For the web version they are encrypted on the Mac, then delivered by the browser vendor's push service.
+**Notifications leave out the conversation itself.** They carry the chat's title and a short status, such as “1 pending approval” or “1 question to answer”. In the app they arrive over its own connection to the Mac. For the web version they are encrypted on the Mac, then delivered by the browser vendor's push service.
 
 Follow each provider's terms when you use a subscription. If you find a security problem, please [report it privately](https://github.com/1518213712-eng/shoal/security/advisories/new) instead of opening a public issue.
 

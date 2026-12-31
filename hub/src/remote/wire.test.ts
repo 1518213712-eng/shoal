@@ -385,7 +385,25 @@ it("真实后台和加密网关，假外壳、引擎、电源、剪贴板与两�
     const made = paired.messages.find(m => m.t === "ok")!;
     expect(await names).toEqual({ name: "Safari" });
     expect(paired.messages.some(m => m.t === "wait")).toBe(false);
-    expect((await paired.call("desk.open", { lang: "zh" })).talks.some(k => k.id === talk)).toBe(true);
+    const sidebar = await paired.call("desk.open", { lang: "zh" });
+    expect(sidebar.talks.some(k => k.id === talk)).toBe(true);
+    expect(sidebar.quota).toBe(true);
+    expect(sidebar.members[0].kind).toBe("sub");
+    expect(sidebar.members[0].days).toHaveLength(7);
+    expect(await paired.call("member.check", { id: member.id })).toEqual({});
+    // 桌面读到一半时经手机网关搜同一条，两个入口不能共享取消标记。
+    const store = hub.pool.store, peek = store.peek.bind(store);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const read = vi.spyOn(store, "peek").mockImplementationOnce(async id => { await gate; return peek(id); });
+    const desktop = local("talk.find", { q: args.text });
+    try {
+      await until(() => read.mock.calls.length > 0);
+      const phone = await paired.call("talk.find", { q: args.text });
+      release();
+      expect(phone.hits.some(h => h.talk === talk)).toBe(true);
+      expect(await desktop).toEqual(phone);
+    } finally { release(); read.mockRestore(); }
     expect((await paired.call("desk.thread", { id: talk })).items.length).toBeGreaterThan(0);
     paired.ws.close();
     const later = await connect(base, made.keep!, sockets);
@@ -1066,6 +1084,6 @@ it("手机说要多细的画面：不重开采集；每块屏、每台设备各�
     await until(() => p.messages.some(m => m.t === "look"));
     await until(() => told.at(-1)!.t === "start" && helper()[0] === "display");
     expect(told.filter(m => m.t === "start").at(-1)).not.toHaveProperty("still");
-    expect(helper()[2]).toBe(1920);
+    await vi.waitFor(() => expect(helper()[2]).toBe(1920));
   } finally { await s.close(); }
 }, 30000);

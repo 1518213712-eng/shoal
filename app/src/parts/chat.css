@@ -3,3 +3,145 @@
   content-visibility: auto;
   contain-intrinsic-block-size: auto 88px;
 }
+
+/* 成员栏只占一排，长名字优先让出空间，完整标题在按钮上。 */
+#work #crew { gap: 4px; overflow: visible; }
+#work #crew button {
+  display: grid; grid-template-columns: auto minmax(0,1fr); grid-template-rows: 16px 16px;
+  flex: 1 1 auto; min-width: 0; height: 40px; padding: 4px 8px; gap: 0 8px;
+  align-items: center; text-align: left; transition: background 120ms var(--out);
+}
+#work #crew button .logo { grid-row: span 2; }
+#work #crew button :is(b,small) { display: block; overflow: hidden; text-overflow: ellipsis; line-height: 16px; }
+#work #crew button small { font-size: 11px; color: var(--soft); }
+#work #crew .crew-more { display: block; min-width: 32px; text-align: center; flex: none; }
+#work #crew.crowded button { padding-inline: 4px; column-gap: 4px; }
+body:is([data-view=talk],[data-view=sub]) #work:has(#raft:not([hidden])) #chat {
+  mask: linear-gradient(transparent, black 20px calc(100% - var(--raft-h,120px) - 44px), transparent calc(100% - var(--raft-h,120px) - 12px));
+}
+#work #talk[data-at] { max-width: 680px; margin-inline: auto; font-size: 16px; }
+#talk[data-at] > * + * { margin-top: 16px; }
+#talk .say { line-break: strict; word-break: normal; overflow-wrap: anywhere; }
+#talk .say > * + * { margin-top: 12px; }
+#talk .say > :is(h3,h4,h5):not(:first-child) { margin-top: 20px; }
+#talk .say h3 { font-size: 20px; }
+#talk .say h5 { font-size: 14px; }
+#talk .say :is(ul,blockquote) { padding-inline-start: 16px; }
+/* 编号要整个落在框里：屏外省绘制会把伸到框外的部分裁掉。 */
+#talk .say ol { padding-inline-start: 24px; }
+#talk .say ol:has(> li:nth-child(10)), #talk .say ol:not([start="1"]) { padding-inline-start: 32px; }
+#talk .say li > .tick { left: -16px; width: 12px; height: 12px; border-radius: 2px; }
+#talk .say :not(pre) > code { font-size: 13px; padding: 0 4px; box-decoration-break: clone; }
+#talk .say hr { margin-block: 16px; }
+#talk .say [data-copy-link] { min-width: 28px; min-height: 28px; }
+#talk :is(.dim,.answer-line,.end,.steps > button,.rule-note,.from) { font-size: 13px; line-height: 20px; color: var(--soft); gap: 8px; }
+#talk .answer-line { display: flex; align-items: center; }
+#talk .answer-line span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#talk .answer-line :is(b,time) { flex: none; }
+#talk :is(.steps button,.unfold,.dim button) { min-height: 28px; border-radius: 6px; }
+#talk .steps li > :is(button,p):not(.think-more) { width: 100%; gap: 8px; min-height: 28px; text-align: left; }
+#talk .steps li .step-result { display: inline-flex; align-items: center; margin: 0; gap: 4px; flex: none; font-style: normal; }
+#talk .step-result .ic { width: 12px; height: 12px; }
+#talk .steps li .step-fail { min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; display: block; }
+#talk .steps li pre { margin-left: 16px; }
+#talk time { font-variant-numeric: tabular-nums; }
+#talk :is(.steps button,.dim button,.unfold):is(:hover,:focus-visible) { background: var(--hover); color: var(--ink); }
+#talk .run-crew { gap: 4px; }
+#talk .run-crew .logo { width: 16px; height: 16px; margin-left: 0; }
+#talk ::highlight(just-in) { color: color-mix(in srgb, var(--speaker) 44%, var(--ink)); }
+#talk .streaming :is(p,h3,h4,h5,li,code,td)::after { animation: none; }
+#talk .streaming > :last-child:not(ul,ol,pre,.tbl,hr,.code-wrap)::after,
+#talk .streaming > :is(ol,ul):last-child > li:last-child::after,
+#talk .streaming > .code-wrap:last-child code::after,
+#talk .streaming > .tbl:last-child tbody tr:last-child > :last-child::after {
+  content: ""; position: absolute; border: none; width: 8px; height: 8px; background: var(--speaker);
+  margin: 8px 0 0 4px; animation: var(--blink,none);
+}
+#talk .streaming > .code-wrap::after { content: none; }
+@media (prefers-reduced-motion:no-preference) {
+  #talk .streaming.paused { --blink: breathing 1s steps(2) infinite; }
+}
+
+#talk .code-wrap { border-radius: 14px; background: var(--sunk); box-shadow: inset 0 0 0 1px var(--line); }
+#talk .code-head { display: flex; position: sticky; top: 16px; align-items: center; padding: 4px 8px 0 16px; gap: 4px; color: var(--soft); font: 12px var(--sans); z-index: 1; border-radius: 14px 14px 0 0; background: var(--thick); }
+#talk .code-head span { margin-right: auto; overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); }
+#talk .code-head button { min-width: 48px; min-height: 28px; border-radius: 6px; padding-inline: 8px; }
+#talk .code-head button:hover { background: var(--hover); }
+#talk .code-head button:active { background: var(--on); }
+@media (hover:hover) {
+  #talk .code-wrap:not(:hover,:focus-within) [data-act=copyCode] { opacity: 0; }
+}
+#talk .code-wrap pre { margin: 0; padding: 8px 16px 12px; border-radius: 0 0 14px 14px; font: 13px/20px var(--mono); white-space: pre; box-shadow: none; background: none; }
+#talk .code-wrap:has([aria-expanded=false]) pre { max-height: 500px; overflow-y: clip; }
+#talk .code-wrap code { display: block; width: max-content; min-width: 100%; }
+#talk .code-wrap :is(.added,.removed) { display: inline-block; width: 100%; background: color-mix(in srgb,var(--lagoon) 16%, transparent); }
+#talk .code-wrap .removed { background: color-mix(in srgb,var(--amber) 14%, transparent); }
+@keyframes chat-edges { 0% { --left-fade: 0px; } 1%,100% { --left-fade: 20px; } 0%,99% { --right-fade: 20px; } 100% { --right-fade: 0px; } }
+@supports (animation-timeline: scroll(self x)) {
+  #talk :is(.code-wrap pre,.tbl) { mask: linear-gradient(to right,transparent,black var(--left-fade,0px) calc(100% - var(--right-fade,0px)),transparent); animation: chat-edges linear; animation-timeline: scroll(self x); }
+}
+
+#talk .tbl { overflow: auto; max-height: 52vh; scrollbar-width: thin; }
+#talk .tbl table { width: max-content; min-width: 60%; font-size: 14px; border-collapse: separate; border-spacing: 0; }
+#talk .tbl :is(td,th) { padding: 8px 16px 8px 8px; max-width: 36ch; }
+#talk .tbl th { position: sticky; top: 0; z-index: 1; color: var(--soft); }
+#talk .tbl:has(tbody tr:nth-child(5)) th { background: var(--w-panel); }
+#talk .tbl .num { text-align: right; font-variant-numeric: tabular-nums; }
+#talk .tbl tbody tr:hover { background: var(--hover); }
+
+#talk .receipt .actions { opacity: .52; transition: opacity 120ms var(--out); }
+#talk .receipt:is(:last-of-type,:hover,:focus-within,:nth-last-child(1 of .receipt)) .actions,
+#talk .say:is(:hover,:focus-within) + .receipt .actions { opacity: 1; }
+#talk .receipt .actions button { width: 28px; height: 28px; border-radius: 6px; }
+#talk .reply-files summary { cursor: pointer; line-height: 28px; }
+#talk .reply-files button { width: auto; text-decoration: underline; }
+#talk .me :is(.att,.att-imgs) { margin-top: 8px; }
+#talk .me .att button { padding: 4px 8px; border-radius: 10px; min-height: 28px; background: var(--hover); }
+
+#talk .team .team-summary { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 4px 8px; color: var(--soft); font-size: 13px; }
+#talk .team .team-summary .ic { margin-left: auto; }
+#talk .team :is(.team-summary:hover,.jrow.is-linked,.fl-person.is-linked,.jrow:focus-visible) { background: var(--hover); color: var(--ink); border-radius: 10px; }
+#talk .team .jrow { font-variant-numeric: tabular-nums; }
+#talk .room > span { min-width: 0; }
+#talk .room small { line-height: 16px; font-variant-numeric: tabular-nums; color: var(--soft); }
+#talk .room-result { font-size: 14px; overflow-wrap: anywhere; }
+#work #only { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 12px 16px; }
+#work #only button { margin: 0; min-height: 32px; padding: 4px 12px; border-radius: 10px; background: var(--hover); color: var(--ink); }
+#work #only button:hover { background: var(--on); }
+#work #only button.armed { color: var(--amber); box-shadow: inset 0 0 0 1px currentColor; }
+
+#work #talk .unread-line { position: relative; height: 0; margin: 0; top: 8px; display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--soft); transition: opacity 160ms var(--out); }
+#talk .unread-line::before,#talk .unread-line::after { content:""; flex: 1; height: 2px; background: repeating-linear-gradient(90deg,var(--rail) 0 4px, transparent 4px 8px); }
+#talk .unread-line.read { opacity: 0; }
+#work #talk .unread-line + * { margin-top: 24px; }
+
+#talk .quiet-turn { flex-wrap: wrap; }
+#talk .quiet-turn button { padding-inline: 12px; background: var(--hover); }
+
+.chat-find { position: absolute; top: 52px; right: 20px; z-index: 8; display: flex; align-items: center; gap: 4px; padding: 8px; border-radius: 14px; background: var(--w-panel); color: var(--ink); box-shadow: var(--drop); }
+.chat-find input { font: 14px var(--sans); width: min(32vw,200px); height: 32px; padding: 4px 8px; background: var(--hover); border-radius: 6px; }
+.chat-find output { font: 12px var(--mono); padding-inline: 4px; }
+.chat-find button { width: 28px; height: 28px; border-radius: 6px; }
+.chat-find button:hover { background: var(--hover); }
+.chat-find button:disabled { opacity: .4; }
+:is(#talk,#crew,.chat-find,#only) :is(button,a,summary,input,[tabindex]):focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+:is(#talk,#crew,.chat-find,#only) button:active { background: var(--on); }
+
+#quoteDraft[hidden] + #copySelection { display: none; }
+#copySelection { position: fixed; z-index: 26; min-width: 60px; padding: 8px 12px; font-size: 13px; line-height: 1.4; background: var(--desk-ink); color: var(--sheet); border-radius: 20px; }
+#copySelection:hover { color: var(--w-lit); }
+#copySelection .ic { width: 14px; height: 14px; }
+
+#talk :is(.picture,.att-img,.picture img,.att-img img) { border-radius: 10px; }
+body:has(dialog.gallery[open]) #chat { overflow: hidden; }
+dialog.gallery[open] { animation: none; }
+
+#work .chat-find { top: 8px; right: 20px; padding: 4px; }
+#work #talk ::highlight(found) { background-color: var(--amber); color: var(--w-bg); }
+@media (max-width: 1160px) {
+  #work #crew.compact button { display: flex; justify-content: center; height: 32px; min-height: 32px; padding: 4px; gap: 4px; font-size: 11px; }
+  #work #crew.compact button small { display: none; }
+}
+
+#talk .me .short-message { max-height: 12lh; overflow: hidden; }
+#talk .team:has(.team-summary) button.jrow { animation: none; }

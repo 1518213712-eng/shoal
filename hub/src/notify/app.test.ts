@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { DeskPush } from "../../../product/desk";
 import type { Pool } from "../pool/pool";
 import { reminders } from "./events";
+import { message } from "./message";
 import { Notify, type Notice } from "./index";
 
 type Note = Extract<DeskPush, { t: "note" }>;
@@ -182,4 +183,10 @@ it("接到远程核心上：谁在前台看 peer，来去听 onPeer", async () =
   await vi.advanceTimersByTimeAsync(0);
   expect(note).toHaveBeenLastCalledWith("a", expect.objectContaining({ t: "note", title: "标题", talk: "t" }));
   wired.notify.close();
+});
+
+it("每条提醒区分等你回答和等你确认", () => {
+  const note = done("a", {kind:"ask"});
+  expect(message(note).body).toBe("1 条等你确认");
+  expect(message({...note,question:true}).body).toBe("1 条等你回答");
 });

@@ -1,3 +1,4 @@
+import { disks } from "../disk";
 import fs from "node:fs";
 import { join } from "node:path";
 import type { Job, Member, Project } from "../../../product/contract";
@@ -153,21 +154,14 @@ async function download(raw: string, key: string, parent: AbortSignal) {
   } finally { void reader.cancel().catch(() => {}); }
 }
 
-function folder(root: string, title: string) {
-  // 项目里预先放的软链接不能把下载引到项目外。
-  for (const part of ["design", "design/stitch"]) {
-    const path = join(root, part);
-    if (!fs.existsSync(path)) fs.mkdirSync(path);
-    if (!fs.lstatSync(path).isDirectory()) throw new Failure(t("请检查项目中的 design/stitch 目录，不能使用软链接"));
-  }
+async function folder(root: string, title: string) {
   const d = new Date(), two = (n: number) => String(n).padStart(2, "0");
   const name = title.replace(/[<>:"/\\|?*\x00-\x1f]/g, "").trim().replace(/[. ]+$/, "") || "screen";
   const base = "design/stitch/" + d.getFullYear() + two(d.getMonth() + 1) + two(d.getDate()) + "-" + two(d.getHours()) + two(d.getMinutes()) + "-" + name;
-  for (let n = 1; ; n++) {
-    const path = n === 1 ? base : base + "-" + n;
-    try { fs.mkdirSync(join(root, path)); return path; }
-    catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e; }
-  }
+  const dest = await disks.create(root, base);
+  if (!dest) throw new Failure(t("请检查项目中的 design/stitch 目录，不能使用软链接"));
+  return { path: "design/stitch/" + dest.split("/").pop(), dest };
+
 }
 
 const device = (s: string) => /手机|移动端|mobile|iphone|android/i.test(s) ? "MOBILE" : /平板|ipad|tablet/i.test(s) ? "TABLET" : "DESKTOP";
@@ -215,7 +209,7 @@ export class Stitch {
       const { screens, text } = await client.call("generate_screen_from_text", { projectId, prompt: job.task, deviceType: device(job.task) });
       if (!screens.length) throw new Failure(t("Stitch 没有返回可识别的截图或网页下载地址"));
       reason = t("无法下载或保存 Stitch 文件");
-      const path = folder(p.path, job.title), dest = join(fs.realpathSync(p.path), path);
+      const { path, dest } = await folder(p.path, job.title);
       for (const [i, screen] of screens.entries()) {
         for (const ext of ["png", "html"] as const) {
           const url = screen[ext];
@@ -224,8 +218,7 @@ export class Stitch {
           const bytes = await download(url, c.apiKey, signal);
           signal.throwIfAborted();
           // 下载期间目录可能被替换，写入前再核对一次。
-          if (fs.realpathSync(join(p.path, path)) !== dest) throw new Failure(t("请检查项目中的 design/stitch 目录，不能使用软链接"));
-          fs.writeFileSync(join(p.path, file), bytes, { flag: "wx" });
+          if (!await disks.create(p.path, file, bytes, dest)) throw new Failure(t("请检查项目中的 design/stitch 目录，不能使用软链接"));
           job.files.push(file);
         }
       }

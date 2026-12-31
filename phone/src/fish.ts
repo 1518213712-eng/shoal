@@ -112,3 +112,23 @@ export function follow(f: Fish): void {
     p[i * 2 + 1] = y + (dy / d) * gap;
   }
 }
+
+/** 额度用同一套鱼身截面，静态画一次。 */
+export function quotaFish(key: string, left: number) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 320;
+  canvas.height = 184;
+  canvas.setAttribute("aria-hidden", "true");
+  const ctx = canvas.getContext("2d")!, shape = SHAPES[kindOf(key)];
+  ctx.fillStyle = left < 20 ? getComputedStyle(document.documentElement).getPropertyValue("--amber").trim() : colorOf(key);
+  for (let x = 0; x < 80; x++) {
+    const s = (x + 0.5) / 80;
+    for (let y = -22; y <= 22; y++) {
+      const value = shade(shape, s, Math.abs(y) / 80, true);
+      if (!value) continue;
+      ctx.globalAlpha = s < left / 100 ? value : 0.22;
+      ctx.fillRect(x * 4, 92 + y * 4, 3.45, 3.45);
+    }
+  }
+  return canvas;
+}

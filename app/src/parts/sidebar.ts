@@ -1,3 +1,4 @@
+import { missingResult } from "../flow/metrics";
 import { switchMac } from "../connect";
 import { trayEntry } from "../tray";
 import { lang, t as tr } from "../../../product/i18n";
@@ -21,14 +22,16 @@ import {
   PROJECTS,
   here,
   left,
-  percent,
+  percent, resetOf,
   provOf,
   useKey,
 } from "../data";
 import { type Effort, unread } from "../../../product/contract";
-import { subWait, tally } from "../thread";
+import { subWait, subWaitText, tally } from "../thread";
 import { colorOf } from "../water";
-import { still } from "../pop";
+import { drafts } from "./draft";
+import { patchSide } from "./patch-side";
+import { composingNew } from "./new-view";
 import { person } from "../person";
 import { A } from "../live";
 import { see } from "./pages";
@@ -36,10 +39,11 @@ import { syncChrome } from "./chrome";
 
 // 左边上半列项目，下半按主对话分组，没点开时追问也算在同一行。
 // 只展开正在看的那一段，按派活列出，复用同一个子对话的几件活也能分别定位。
-const archiveButton = (id: string, project: boolean) => {
-  const label = project ? tr("归档项目") : tr("归档");
+const rowButton = (id: string, project: boolean) => {
+  if (!project) return `<button class="ib quickarc row-menu" type="button" data-pop="row" data-id="${esc(id)}" aria-haspopup="menu" aria-label="${tr("对话操作")}">${ic("more")}</button>`;
+  const label = tr("归档项目");
   return (
-    `<button class="ib quickarc" type="button" data-act="${project ? "archiveProject" : "archiveTalk"}"` +
+    `<button class="ib quickarc" type="button" data-act="archiveProject"` +
     ` data-id="${esc(id)}" title="${label}" aria-label="${label}">${ic("archive")}` +
     `</button>`
   );
@@ -48,6 +52,12 @@ export function drawSide() {
   if ($("#side .rename")) return;
   const p = project(),
     hidden = (x: Project) => x.talks.filter((t) => t.gone === "archived").length;
+  const questions = new Set(A.asks.filter(a => a.kind === "choice").map(a => a.talk));
+  const approvals = new Set(A.asks.filter(a => a.kind !== "choice").map(a => a.talk));
+  const written = new Set<string>();
+  for (const [key, d] of drafts) {
+    if (d.text.trim() || d.files.length) written.add(key.split("/").slice(0, 2).join("/"));
+  }
   const fresh = `<em class="unread" title="${tr("未读")}"></em>`;
   const config = (name: string, who: string, model: string, effort: Effort) => {
     const text = esc(
@@ -66,11 +76,11 @@ export function drawSide() {
       : `<li class="fleet"><div class="cells">${jobs
           .slice(-80)
           .map((u) => {
-            const st = subWait(u) ? "wait" : u.cut ? "cut" : u.job.hold ? "held" : u.state;
+            const st = missingResult(u.job) ? "missing" : subWait(u) ? "wait" : u.cut ? "cut" : u.job.hold ? "held" : u.state;
             return (
               `<button type="button" class="cell ${st}${S.sub === u.id ? " on" : ""}" data-act="sub"` +
-              ` data-id="${u.id}" data-t="${t.id}" style="--who:${colorOf(u.who)}" aria-label="` +
-              `${esc(`${u.title} · ${whoName(u.who)}`)}"></button>`
+              ` data-id="${u.id}" data-job="${esc(u.job.id)}" data-t="${t.id}" style="--who:${colorOf(u.who)}" aria-label="` +
+              `${st === "missing" ? tr("未收到结果") + " · " : ""}${esc(`${u.title} · ${whoName(u.who)}`)}"></button>`
             );
           })
           .join("")}` +
@@ -81,7 +91,7 @@ export function drawSide() {
     const rows = (!many || all ? jobs : jobs.filter((u) => u.state !== "done" || u.id === S.sub).slice(-6))
       .map((u) => {
         const status = subWait(u)
-          ? `<em class="wait" title="${tr("待确认")}">${finMark}</em>`
+          ? `<em class="wait" title="${subWaitText(u)}">${finMark}</em>`
           : u.job.hold
             ? `<em class="held" title="${esc(holdText(u.job.hold.until))}">${tr("等额度")}</em>`
             : u.state === "work"
@@ -91,7 +101,7 @@ export function drawSide() {
                 : "";
         return (
           `<li><button type="button" class="kid${S.sub === u.id ? " on" : ""}" data-act="sub"` +
-          ` data-id="${u.id}" data-t="${t.id}" title="${esc(u.title)}">${logo(u.who, 14)}` +
+          ` data-id="${u.id}" data-job="${esc(u.job.id)}" data-t="${t.id}" title="${esc(u.title)}${missingResult(u.job) ? " · " + tr("未收到结果") : ""}">${logo(u.who, 14)}` +
           `<span>${esc(u.title)}</span>${status}${config(whoName(u.who), u.job.who, u.model, u.effort)}` +
           `</button></li>`
         );
@@ -102,35 +112,41 @@ export function drawSide() {
   const trow = (t: Talk, follow: boolean, group: Talk[] = [t]) => {
     const open = S.talk === t.id,
       st = group.some((x) => stateOf(x) === "wait") ? "wait" : group.some((x) => stateOf(x) === "work") ? "work" : "done";
-    const icons = open ? [] : [...new Set(group.flatMap((x) => x.subs.map((u) => baseOf(u.who))))];
-    const badgeNames = icons.map((id) => ai(id).name).join("、");
+    const icons = [...new Set(group.flatMap((x) => x.subs.map((u) => baseOf(u.who))))];
+    const missing = group.reduce((n, x) => n + x.subs.filter(u => missingResult(u.job)).length, 0);
+    const badgeNames = [icons.map((id) => ai(id).name).join("、"), missing && tr("{n} 未收到结果", { n: missing })].filter(Boolean).join(" · ");
     const badges = icons.length
       ? `<u class="talk-badges" title="${esc(badgeNames)}">${icons
           .slice(0, 6)
           .map((id) => `<i style="--who:${colorOf(id)}"></i>`)
           .join("")}</u>`
       : "";
-    const status = st === "work" && t.raw.quotaWait
+    const pencil = written.has(p.id + "/" + t.id) ? `<span class="draft" role="img" aria-label="${tr("未发送的草稿")}">${ic("edit")}</span>` : "";
+    const waiting = !questions.has(t.id) ? tr("等你确认") : approvals.has(t.id) ? tr("等你处理") : tr("等你回答");
+    const status = st === "wait" ? `<span class="waiting" role="img" aria-label="${waiting}"></span>` : st === "work" && t.raw.quotaWait
       ? `<em class="held" title="${esc(holdText(t.raw.quotaWait.until))}">${tr("等额度")}</em>`
       : st === "done" && cutOf(t) ? brk() : mark(st),
       unseen = group.some((x) => unread(x.raw) && !cutOf(x));
-    const info = open
-      ? `<small title="${esc(nameOfModel(t.boss, t.model) + " · " + EFFORT(t.effort))}">` +
-        `${esc(ai(t.boss).name)} · ${t.mode === "solo" ? tr("单独") : tr("总控")} · ` +
-        `${moment(t.raw.touched)}</small>`
+    const expanded = S.open.has("branch:" + t.id);
+    const detail = [ai(t.boss).name, nameOfModel(t.boss, t.model), EFFORT(t.effort), moment(t.raw.touched)].join(" · ");
+    const info = open && !S.sub
+      ? `<small>${esc(ai(t.boss).name)} · ${t.mode === "solo" ? tr("单独") : tr("总控")} · ${moment(t.raw.touched)}</small>`
+      : "";
+    const branch = t.subs.length
+      ? `<button class="branch" type="button" data-act="branch" data-id="${t.id}" aria-expanded="${expanded}" title="${esc(badgeNames)}" aria-label="${tr("子任务")}">${badges}${ic(expanded ? "down" : "right")}</button>`
       : "";
     // 追问这一行要说清它是什么：不标的话，看着就是主对话底下凭空多出来的一行
     const up = follow ? p.talks.find((x) => x.id === t.from?.id) : undefined,
       tag = follow
         ? `<em class="tag" title="${esc(up ? tr("从「{title}」延伸的追问，承接其结论", { title: up.title }) : tr("追问"))}">${tr("追问")}</em>`
         : "";
-    const rowTitle = [t.title, badgeNames].filter(Boolean).join(" · ");
+    const rowTitle = [t.title, pencil && tr("未发送的草稿"), st === "wait" && waiting, detail, badgeNames].filter(Boolean).join(" · ");
     return (
-      `<li${follow ? ' class="bend"' : ""}><button type="button" class="talk${open && !S.sub ? " on" : ""}"` +
-      ` data-act="talk" data-id="${t.id}" title="${esc(rowTitle)}">${logo(t.boss, 14)}` +
-      `${tag}<span class="talk-title" title="${esc(t.title)}">${esc(t.title)}` +
-      `</span>${badges}${status || unseen ? `<span class="talk-status">${status}${unseen ? fresh : ""}</span>` : ""}` +
-      `${info}</button>${archiveButton(t.id, false)}${open ? kids(t) : ""}` +
+      `<li data-row="${t.id}"${follow ? ' class="bend"' : ""}><button type="button" class="talk${open && !S.sub ? " on" : ""}"` +
+      ` data-act="talk" data-id="${t.id}" data-tip="${esc(rowTitle)}" aria-current="${open && !S.sub}">${logo(t.boss, 14)}` +
+      `${tag}<span class="talk-title">${esc(t.title)}` +
+      `</span>${pencil || status || unseen ? `<span class="talk-status">${pencil}${st === "wait" ? status : ""}${unseen ? fresh : ""}${st !== "wait" ? status : ""}</span>` : ""}` +
+      `${info}</button>${branch}${rowButton(t.id, false)}${expanded ? kids(t) : ""}` +
       `</li>`
     );
   };
@@ -162,7 +178,7 @@ export function drawSide() {
             older += g.rows.length;
             if (!all) return "";
           }
-          if (!g.rows.some((t) => t.id === S.talk)) return trow(g.rows[0]!, false, g.rows);
+          if (g.rows.length === 1) return trow(g.rows[0]!, false, g.rows);
           return g.rows.map((t, j) => trow(t, j > 0)).join("");
         })
         .join("");
@@ -174,14 +190,14 @@ export function drawSide() {
     // 英文「Shared memory」长，后面只放得下件数，几条几个文件放上去看
     const short = lang() === "en" && a.notes + a.files ? a.notes + a.files : held;
     return (
-      `<h2>${tr("对话")}<small>${n ? tr("{n} 段", { n }) : ""}</small>` +
+      `<h2>${fold("talks", tr("对话"))}<small>${n ? tr("{n} 段", { n }) : ""}</small>` +
       `<button class="ib" type="button" data-act="new" aria-label="${tr("新建主对话")}" title="` +
       `${tr("新建主对话")}">${ic("plus")}</button></h2>
       <div class="scroll"><button type="button" class="chief mem-in${S.page === "memo" ? " on" : ""}` +
       `" data-act="page" data-id="memo">${ic("book")}<span>${tr("共同记忆")}` +
       `</span><small title="${esc(held)}" aria-label="${esc(held)}">${short}` +
       `</small></button>
-      <ul class="ts">${main.html || `<li class="none">${tr("暂无对话")}</li>`}` +
+      <ul class="ts">${composingNew() ? `<li data-row="new"><button type="button" class="talk on" data-act="new">${ic("plus")}${tr("新对话")}</button></li>` : ""}${main.html || `<li class="none">${tr("暂无对话")}</li>`}` +
       `</ul>
       ${
         older
@@ -212,7 +228,7 @@ export function drawSide() {
       ` data-act="project" data-id="${x.id}" aria-current="${on}" title="${esc(`${x.path}\n${tr("总控 {name}", { name: ai(x.boss).name })}`)}` +
       `">${logo(x.boss, 16)}<span class="proj-title" title="${esc(x.name)}">${esc(x.name)}` +
       `</span>${projectStatus ? `<span class="talk-status">${projectStatus}</span>` : ""}` +
-      `</button>${x.quiet ? "" : archiveButton(x.id, true)}</li>`
+      `</button>${x.quiet ? "" : rowButton(x.id, true)}</li>`
     );
   };
   const activity = (x: Project) =>
@@ -229,7 +245,6 @@ export function drawSide() {
   const known = here()
     .filter((id) => left(id) !== null)
     .slice(0, 6);
-  const held = document.activeElement?.closest("#side") ? still(document.activeElement as HTMLElement) : ""; // 整棵树重画，键盘停在哪一条要还回去
   const html =
     `<header><h1 aria-label="${tr("群游")}">${person(26)}</h1><button class="ib" type="button"` +
     ` data-act="theme" aria-label="${S.night ? tr("切换为浅色") : tr("切换为深色")}" title="` +
@@ -239,11 +254,11 @@ export function drawSide() {
     ${
       A.asks.length
         ? `<button type="button" class="pending" data-act="pending"><em class="wait">` +
-          `${finMark}</em><span>${tr("{n} 项待确认", { n: A.asks.length })}</span>` +
+          `${finMark}</em><span>${questions.size ? tr("{n} 项等你处理", { n: A.asks.length }) : tr("{n} 项等你确认", { n: A.asks.length })}</span>` +
           `</button>`
         : ""
     }
-    <section class="zone projs"><h2>${tr("项目")}${
+    <section class="zone projs"><h2>${fold("projs", tr("项目"))}${
       quiet.length
         ? `<button class="archive-toggle" type="button" data-act="quiet" aria-expanded="` +
           `${showQuiet}">${showQuiet ? tr("收起已归档项目") : tr("已归档项目（{n}）", { n: quiet.length })}` +
@@ -265,9 +280,8 @@ export function drawSide() {
     ` data-act="page" data-id="quota"><b>${tr("额度")}</b>${known
       .map(
         (id) =>
-          `<i title="${esc(tr("{name} 剩 {n}%", { name: ai(id).name, n: percent(left(id)!) }))}">` +
-          `${logo(id, 13)}<s style="--who:${colorOf(id)};--p:${left(id)}%">` +
-          `</s></i>`,
+          `<i data-quota="${esc(id)}" data-label="${esc(tr("{name} 剩 {n}%", { name: ai(id).name, n: percent(left(id)!) }))}" data-reset="${esc(resetOf(id))}">` +
+          `${logo(id, 13)}${left(id)! < 20 ? `<strong>${percent(left(id)!)}%</strong>` : `<s style="--who:${colorOf(id)};--p:${left(id)}%"></s>`}</i>`,
       )
       .join("")}` +
     `</button>
@@ -289,15 +303,14 @@ export function drawSide() {
     `</div></footer>`;
   const box = $("#side .in");
   if (box.dataset.h !== html) {
-    box.innerHTML = html;
+    patchSide(box, html);
     box.dataset.h = html;
     for (const [i, q] of ["#side .pscroll", "#side .scroll"].entries()) {
       const e = document.querySelector(q);
       if (e) e.scrollTop = keepTop[i]!;
     }
-    if (held) $(`#side ${held}`)?.focus({ preventScroll: true });
+    slide();
   }
-  slide();
 }
 /**
  * 点池子里的鲨鱼或一行：在跑的去看它手上这件；没在跑的（做完了、收起来停在标题里的）去看它在这段里最近做的那一件，
@@ -348,14 +361,18 @@ function slide() {
             document.querySelector<HTMLElement>("#side .ps .on > .pname")),
     o = $("#side").getBoundingClientRect(),
     v = (on?.closest(".scroll, .pscroll") ?? $("#side")).getBoundingClientRect();
-  if (!on) {
-    g.style.opacity = "0";
+  if (!on || !on.getClientRects().length) {
+    if (g.style.opacity !== "0") g.style.opacity = "0";
     return;
   }
   const b = on.getBoundingClientRect();
-  g.style.cssText =
-    `opacity:${b.top < v.top - 4 || b.bottom > v.bottom + 4 ? 0 : 1};top:${b.top - o.top}px;left:` +
-    `${b.left - o.left}px;width:${b.width}px;height:${b.height}px`;
+  const geometry =
+    `opacity:${b.top < v.top - 4 || b.bottom > v.bottom + 4 ? 0 : 1};top:${Math.round(b.top - o.top - $("#side").clientTop)}px;left:` +
+    `${Math.round(b.left - o.left - $("#side").clientLeft)}px;width:${Math.round(b.width)}px;height:${Math.round(b.height)}px`;
+  if (geometry !== g.dataset.bounds || (g.style.opacity === "0" && geometry.startsWith("opacity:1"))) {
+    g.dataset.bounds = geometry;
+    g.style.cssText = geometry;
+  }
 }
 let sideDrawerOpener: HTMLElement | null = null;
 export const sideFocusables = () =>
@@ -379,3 +396,26 @@ export function openSideDrawer(opener: HTMLElement) {
   requestAnimationFrame(() => sideFocusables()[0]?.focus({ preventScroll: true }));
 }
 $("#side .in").addEventListener("scroll", () => slide(), { passive: true, capture: true });
+
+// 展开偏好属于这台电脑。列表本身留在原处，折叠时不丢滚动位置。
+const nav = $("#side");
+const pref = "shoal-side-";
+for (const name of ["talks", "projs"]) {
+  try { nav.classList.toggle("fold-" + name, localStorage.getItem(pref + name) === "1"); } catch { /* 本次窗口内有效 */ }
+}
+function fold(name: string, title: string) {
+  const open = !nav.classList.contains("fold-" + name);
+  return `<button type="button" class="fold-zone" data-zone="${name}" aria-expanded="${open}">${title}${ic("down")}</button>`;
+}
+nav.addEventListener("click", e => {
+  const button = (e.target as Element).closest<HTMLElement>(".fold-zone");
+  const name = button?.dataset.zone;
+  if (!name) return;
+  const closed = nav.classList.toggle("fold-" + name);
+  try { localStorage.setItem(pref + name, closed ? "1" : "0"); } catch { /* 本次窗口内有效 */ }
+  drawSide();
+});
+new ResizeObserver(() => {
+  $("#side-handle").setAttribute("aria-valuenow", String(nav.offsetWidth));
+  slide();
+}).observe(nav);

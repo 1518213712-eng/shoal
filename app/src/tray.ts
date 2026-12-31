@@ -11,6 +11,8 @@ import { A, call, link, shell } from "./live";
 import { S } from "./state";
 import "./tray.css";
 
+const selected = new Set<string>();
+let selecting = false;
 const SEEN = "sharkpool.tray.seen";
 let host: HTMLElement | null = null, rows: TrayRow[] | undefined, clip: ClipState | undefined, lost = false, putting = 0;
 type Update = { t: "tray"; item: TrayRow } | { t: "tray-gone"; id: string };
@@ -73,7 +75,7 @@ function apply(p: Update) {
 async function readClip() {
   const n = ++clipRequest;
   const result = demoConnect ? clip ?? { on: true, access: demoHas("ask") ? "ask" : demoHas("denied") ? "denied" : "ok" } : await call("clip.state", {}).catch(() => undefined);
-  if (n !== clipRequest) return;
+  if (n !== clipRequest || (result?.on === clip?.on && result?.access === clip?.access)) return;
   clip = result;
   redrawTray();
 }
@@ -83,20 +85,20 @@ const sized = (n: number) => (n < 1024 ? `${n} B` : n < 1 << 20 ? `${Math.round(
 const device = (f: TrayFrom) => ic(f.kind === "mac" ? "display" : f.kind === "web" ? "web" : "phone");
 const button = (what: string, id: string, label: string) => `<button type="button" data-tray="${what}" data-id="${esc(id)}">${label}</button>`;
 const long = (r: TrayRow) => r.kind === "text" && (!!r.cut || (r.text ?? r.name).trim() !== r.name.trim());
-function one(r: TrayRow) {
+function one(r: TrayRow, today: number) {
   const on = open.has(r.id), id = esc(r.id), drag = !!shell?.drag && !!r.path;
   const pic = r.kind === "image" ? `<span class="tr-pic" data-pic="${id}">${ic("file")}</span>` : r.kind === "text" ? `<span class="tr-pic text">${t("文字")}</span>` : `<span class="tr-pic">${esc(ext(r.name).toUpperCase().slice(0, 4)) || ic("file")}</span>`;
   const who = mine(r) ? t("这台电脑") : r.from.name;
   return `<li class="tr-row${on ? " on" : ""}" data-row="${id}"${drag ? ' draggable="true"' : ""}>${pic}
-    <div class="tr-main"><b title="${esc(r.name)}">${esc(r.name)}</b><small><span>${sized(r.size)}</span><span class="tr-from">${device(r.from)}<em>${esc(who)}</em></span><time>${startOf(0) <= r.at ? ago(r.at) : moment(r.at)}</time></small></div>
-    <div class="tr-acts">${r.kind === "text" ? (long(r) ? button("text", r.id, on ? t("收起") : t("看全文")) : "") : button("open", r.id, t("打开"))}${button("copy", r.id, t("拷贝"))}<button type="button" class="ib" data-pop="tray" data-id="${id}" aria-haspopup="menu" aria-label="${esc(t("「{name}」的更多操作", { name: r.name }))}">${ic("more")}</button></div>
+    <div class="tr-main"><b title="${esc(r.name)}">${esc(r.name)}</b><small><span>${sized(r.size)}</span><span class="tr-from">${device(r.from)}<em>${esc(who)}</em></span><time>${today <= r.at ? ago(r.at) : moment(r.at)}</time></small></div>
+    <div class="tr-acts">${selecting ? `<button type="button" data-tray="choose" data-id="${id}" aria-pressed="${selected.has(r.id)}" aria-label="${esc(r.name)}">${selected.has(r.id) ? "✓ " + t("已选择") : t("选择")}</button>` : r.kind === "text" ? (long(r) ? button("text", r.id, on ? t("收起") : t("看全文")) : "") : button("open", r.id, t("打开"))}${button("copy", r.id, t("拷贝"))}<button type="button" class="ib" data-pop="tray" data-id="${id}" aria-haspopup="menu" aria-label="${esc(t("「{name}」的更多操作", { name: r.name }))}">${ic("more")}</button></div>
     ${on ? `<pre class="tr-text" tabindex="0">${esc(full.get(r.id) ?? r.text ?? r.name)}</pre>` : ""}</li>`;
 }
 const startOf = (back: number) => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - back); return d.getTime(); };
 function list(all: TrayRow[]) {
   const today = startOf(0), before = startOf(1);
   return ([[t("今天"), (r) => r.at >= today], [t("昨天"), (r) => r.at < today && r.at >= before], [t("更早"), (r) => r.at < before]] as [string, (r: TrayRow) => boolean][])
-    .map(([name, fits]) => { const l = all.filter(fits); return l.length ? `<section><h3>${name}</h3><ul>${l.map(one).join("")}</ul></section>` : ""; }).join("");
+    .map(([name, fits]) => { const l = all.filter(fits); return l.length ? `<section><h3>${name}</h3><ul>${l.map(row => one(row, today)).join("")}</ul></section>` : ""; }).join("");
 }
 const empty = () => `<div class="tr-empty"><h3>${t("还没有东西")}</h3><ul>
   <li>${ic("tray")}${t("把文件拖进这一页，或者拖到左边栏的「中转站」上")}</li>
@@ -112,12 +114,16 @@ function clipRow() {
 export function redrawTray() {
   if (!host) return;
   look();
+  for (const id of selected) if (!find(id)) selected.delete(id);
+  if (!rows?.length) selecting = false;
+  const actions = rows?.length ? `<button class="btn" type="button" data-tray="select">${selecting ? t("取消选择") : t("多选")}</button>` : "";
+  const drop = `<button class="btn" type="button" data-tray="remove"${selected.size ? "" : " disabled"}>${t("删掉所选 {n} 件", { n: selected.size })}</button>`;
   const phone = demoConnect ? (demoHas("alone") ? undefined : "iPhone") : A.remote.stage === "live" ? A.remote.phone?.name : undefined;
   const sub = `${t("放进来的东西，连着这台电脑的设备都能取")}${t("。")}${phone ? t("眼下连着 {name}", { name: phone }) : t("眼下没有设备连着")}`;
-  const body = rows?.length ? list(rows) : rows ? empty() : lost && link.on ? `<div class="tr-empty"><h3>${t("读不到中转站里的东西")}</h3><button type="button" class="btn" data-tray="again">${t("再读一次")}</button></div>` : `<p class="tr-wait">${link.on ? t("正在读取…") : t("未连接后台服务，请稍后重试")}</p>`;
-  if (rewrite(host, `<div class="sheet">${pageHead(S.side, t("中转站"), sub, `<button type="button" class="btn ink tr-pick" data-tray="pick">${ic("plus")}${t("选文件")}</button>`)}
-    ${clipRow()}${putting ? `<p class="tr-wait" role="status">${t("正在放进来…")}</p>` : ""}${body}
-    <footer class="tr-foot"><small>${t("7 天后自动清掉")}</small>${rows?.length ? `<button type="button" data-tray="clear">${t("全部清掉")}</button>` : ""}</footer></div>
+  const body = rows?.length ? list(rows) : rows ? empty() : lost && link.on ? `<div class="tr-empty"><h3>${t("读不到中转站里的东西")}</h3><button type="button" class="btn" data-tray="again">${t("再读一次")}</button></div>` : `<p class="tr-wait" aria-busy="${link.on}">${link.on ? t("正在读取…") : t("未连接后台服务，请稍后重试")}</p>`;
+  if (rewrite(host, `<div class="sheet">${pageHead(S.side, t("中转站"), sub, actions + (selecting ? drop : `<button type="button" class="btn ink tr-pick" data-tray="pick">${ic("plus")}${t("选文件")}</button>`))}
+    ${clipRow()}${putting ? `<p class="tr-wait" aria-busy="${link.on}" role="status">${t("正在放进来…")}</p>` : ""}${body}
+    <footer class="tr-foot"><small>${t("7 天后自动清掉")}</small>${rows?.length && !selecting ? `<button type="button" data-tray="clear">${t("全部清掉")}</button>` : ""}</footer></div>
     <div class="tr-veil" aria-hidden="true"><b>${ic("tray")}${t("松手，放进中转站")}</b></div>`)) for (const e of host.querySelectorAll<HTMLElement>("[data-pic]")) thumbs.has(e.dataset.pic!) ? paintThumb(e) : near.observe(e);
 }
 /** 左边栏那一项。拖着文件到它上面时换一句话，松手就放进来。 */
@@ -266,9 +272,16 @@ async function setClip() {
   clip = result;
   redrawTray();
 }
-async function clear(b: HTMLElement) {
-  const ids = rows?.map(r => r.id) ?? [];
-  if (!await confirmDanger({ title: t("全部清掉？"), body: t("中转站里的 {n} 件都会删掉，连着的设备也取不到了。原来的文件不受影响。", { n: ids.length }), action: t("全部清掉"), trigger: b })) return;
+const shortName = (name: string) => name.length > 44 ? name.slice(0, 32) + "…" + name.slice(-10) : name;
+async function clear(b: HTMLElement, partial = false) {
+  const items = rows?.filter(r => !partial || selected.has(r.id)) ?? [];
+  const ids = items.map(r => r.id);
+  if (!ids.length) return;
+  if (!await confirmDanger(partial ? {
+    title: t("删掉所选 {n} 件？", { n: ids.length }),
+    body: items.slice(0, 3).map(r => shortName(r.name)).join(t("、")) + (items.length > 3 ? "…" : "") + "\n" + t("连着的设备也取不到了。原来的文件不受影响。"),
+    action: t("删掉所选 {n} 件", { n: ids.length }), trigger: b,
+  } : { title: t("清空中转站里的 {n} 件物品？", { n: ids.length }), body: t("中转站里的 {n} 件都会删掉，连着的设备也取不到了。原来的文件不受影响。", { n: ids.length }), action: t("清空中转站"), trigger: b })) return;
   if (demoConnect) for (const id of ids) apply({ t: "tray-gone", id });
   else await call("tray.clear", { ids });
   await loadTray();
@@ -276,25 +289,32 @@ async function clear(b: HTMLElement) {
 function click(e: Event) {
   const b = (e.target as HTMLElement).closest<HTMLElement>("[data-tray]");
   if (!b) return;
-  const what = b.dataset.tray!, page: Record<string, () => Promise<unknown>> = { pick, clip: setClip, again: loadTray, clear: () => clear(b) };
+  if (b.dataset.tray === "select" || b.dataset.tray === "choose") {
+    const id = b.dataset.id;
+    if (id) { if (!selected.delete(id)) selected.add(id); }
+    else { selecting = !selecting; selected.clear(); }
+    redrawTray();
+    return;
+  }
+  const what = b.dataset.tray!, page: Record<string, () => Promise<unknown>> = { pick, clip: setClip, again: loadTray, remove: () => clear(b, true), clear: () => clear(b) };
   if (page[what]) void page[what]().catch(say); else run(what, b.dataset.id ?? "", b);
 }
 function twice(e: Event) {
   const el = e.target as HTMLElement, r = find(el.closest<HTMLElement>(".tr-row")?.dataset.row ?? "");
-  if (r && !el.closest("button, pre")) run(r.kind === "text" ? "text" : "open", r.id, el);
+  if (!selecting && r && !el.closest("button, pre")) run(r.kind === "text" ? "text" : "open", r.id, el);
 }
 export function openTray(h: HTMLElement) {
   if (host) closeTray();
   host = h; delete h.dataset.h;
   h.addEventListener("click", click); h.addEventListener("dblclick", twice);
-  redrawTray();
   void loadTray(); void readClip();
+  if (!h.dataset.h) redrawTray();
 }
 export function closeTray() {
   if (!host) return;
   host.removeEventListener("click", click); host.removeEventListener("dblclick", twice);
   near.disconnect();
-  delete host.dataset.h; host.innerHTML = ""; host = null; open.clear(); asked.clear();
+  delete host.dataset.h; host.innerHTML = ""; host = null; selected.clear(); selecting = false; open.clear(); asked.clear();
 }
 export function initTray(drawSide: () => void, toast: (text: string) => void) {
   side = drawSide; tell = toast;

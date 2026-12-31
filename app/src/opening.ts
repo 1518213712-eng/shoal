@@ -16,14 +16,17 @@ if (shell && isWater(water)) {
   history.replaceState(null, "", location.pathname);
 }
 
-function shouldPlay() {
-  if (params.has("demo")) return preview;
-  if (shell && !params.has("boot")) return false;
+export function openingMode(now = new Date()) {
+  if (calmly.matches || (params.has("demo") && !preview) || (shell && !params.has("boot") && !preview)) return;
   try {
-    if (sessionStorage.getItem("shark-opened")) return false;
-    sessionStorage.setItem("shark-opened", "1");
-    return localStorage.getItem("shark-opening") !== "off";
-  } catch { return true; }
+    if (localStorage.getItem("shark-opening") === "off") return;
+    if (preview) return params.get("opening") === "short" ? "short" : "full";
+    const day = [now.getFullYear(), now.getMonth() + 1, now.getDate()].join("-");
+    const key = "shark-opening-day";
+    if (localStorage.getItem(key) === day) return "short";
+    localStorage.setItem(key, day);
+    return localStorage.getItem(key) === day ? "full" : "short";
+  } catch { return "short"; }
 }
 
 let readyAt = Infinity, started = false, pending = "";
@@ -32,9 +35,11 @@ export const opening = {
   start() {
     if (started) return;
     started = true;
-    if (!shouldPlay() || document.hidden) return;
+    if (document.hidden) return;
+    const mode = openingMode();
+    if (!mode) return;
     opening.on = true;
-    play();
+    play(mode === "short");
   },
   ready() {
     if (!started || readyAt !== Infinity) return;
@@ -52,8 +57,8 @@ export const opening = {
   },
 };
 
-function play() {
-  const start = performance.now(), reduced = calmly.matches;
+function play(short: boolean) {
+  const start = performance.now();
   const canvas = document.createElement("canvas");
   canvas.id = "opening";
   canvas.setAttribute("aria-hidden", "true");
@@ -63,7 +68,7 @@ function play() {
   const debug = window as Window & { openingFrame?: (ms: number) => void };
   let frame = 0, idle = 0, fading = false, font = false;
   const moves: Animation[] = [];
-  const limit = setTimeout(finish, 4000);
+  const limit = setTimeout(finish, short ? 550 : 4000);
   function finish() {
     if (!opening.on) return;
     opening.on = false;
@@ -83,6 +88,7 @@ function play() {
       document.querySelector<HTMLElement>("#text")?.focus({ preventScroll: true });
       if (document.activeElement === document.body && readyAt === Infinity && event.key.length === 1) pending += event.key;
     }
+    if (readyAt !== Infinity) return finish();
     if (fading) return;
     fading = true;
     cancelAnimationFrame(frame);
@@ -94,7 +100,7 @@ function play() {
   window.addEventListener("pagehide", finish, { signal: listeners.signal });
   calmly.addEventListener("change", finish, { signal: listeners.signal });
   document.addEventListener("visibilitychange", finish, { signal: listeners.signal });
-  if (reduced) prepare(false);
+  if (short) prepare(false);
   else {
     // 首次栅格化可能要向系统查询字体，不和首批格子的绘制挤在同一帧。
     const warm = () => { if (!fading) prepare(font); };
@@ -106,35 +112,34 @@ function play() {
     }, () => {});
   }
   function render(ms: number, exit: number) {
-    if (reduced) {
-      canvas.style.opacity = String(Math.max(0, 1 - Math.abs(ms - 100) / 100));
-    } else if (exit >= 0) {
+    if (exit >= 0) {
       if (!moves.length) {
         for (const id of ["side", "head", "dock"]) {
           const move = document.getElementById(id)!.animate([{ translate: "0 -8px" }, { translate: "0 0" }],
-            { duration: 460, delay: 65 + moves.length * 40, easing: "cubic-bezier(.3,0,.25,1)", fill: "backwards" });
+            { duration: short ? 410 : 460, delay: (short ? 0 : 65) + moves.length * 40, easing: "cubic-bezier(.3,0,.25,1)", fill: "backwards" });
           move.pause();
           moves.push(move);
         }
       }
       for (const move of moves) move.currentTime = exit;
     }
-    draw(ms, exit, font, reduced);
+    draw(ms, exit, font, short);
   }
   function step() {
     const ms = performance.now() - start;
-    const exit = ms - Math.max(1350, readyAt - start);
-    if (reduced ? ms >= 200 : exit >= 650) return finish();
+    // 短版只放散场的 500 毫秒。给第一屏最多留 40 毫秒采样鱼群，后台连接照常进行。
+    const exit = short ? ms - Math.min(40, readyAt - start) : ms - Math.max(1350, readyAt - start);
+    if (exit >= (short ? 500 : 650)) return finish();
     if (ms >= 3820 && exit < 470) return skip();
-    render(ms, exit);
+    render(short ? 1350 + Math.max(0, exit) : ms, exit);
     frame = requestAnimationFrame(step);
   }
   if (preview) debug.openingFrame = ms => {
     clearTimeout(limit);
     cancelAnimationFrame(frame);
-    if (ms >= (reduced ? 200 : 2000)) return finish();
+    if (ms >= (short ? 500 : 2000)) return finish();
     if (ms >= 150) prepare(font);
-    render(ms, ms - 1350);
+    render(short ? 1350 + ms : ms, short ? ms : ms - 1350);
   };
   step();
 }

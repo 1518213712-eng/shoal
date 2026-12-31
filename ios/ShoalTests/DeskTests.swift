@@ -3,6 +3,75 @@ import CryptoKit
 @testable import Shoal
 
 @MainActor final class DeskTests: XCTestCase {
+    func testQuotaRefresh() async throws {
+        let a = Desktop.Member(id:"a", name:"A", face:"a", ready:true, models:[])
+        var api = Desktop.Member(id:"b", name:"B", face:"b", ready:true, models:[])
+        api.kind = "api"
+        var busy = Desktop.Member(id:"busy", name:"C", face:"c", ready:true, models:[])
+        busy.refreshing = true
+        let hidden = Desktop.Member(id:"hidden", name:"D", face:"d", ready:false, state:"missing", models:[])
+        let rows = QuotaBoard([a,api,busy,hidden,a]).rows
+        let batch = QuotaRefresh()
+        var sent = [[String:String]]()
+        await batch.run(rows) { arg in
+            XCTAssertTrue(batch.busy(rows))
+            await batch.run(rows) { _ in XCTFail("重复刷新") }
+            sent.append(try JSONDecoder().decode([String:String].self, from: JSONEncoder().encode(arg)))
+            if arg.id == a.id { throw CancellationError() }
+        }
+        XCTAssertEqual(sent,[["id":"a"],["id":"b"]])
+        XCTAssertFalse(batch.failed)
+        XCTAssertFalse(batch.busy(rows))
+        api.refreshing = true
+        XCTAssertTrue(batch.busy([a,api]))
+        batch.sync(rows)
+        XCTAssertFalse(batch.busy([a,api]))
+        await batch.run(rows) { _ in throw CancellationError() }
+        XCTAssertTrue(batch.failed)
+        let skipped = QuotaRefresh()
+        await skipped.run([busy]) { _ in XCTFail("应跳过正在刷新的成员") }
+        XCTAssertFalse(skipped.failed)
+    }
+    func testQuotaFormats() throws {
+        let cal = Calendar.current
+        let now = try XCTUnwrap(cal.date(from:.init(year:2026,month:12,day:30,hour:9)))
+        let times = try [0,1,2,7,9].map { day in
+            quotaTime(try XCTUnwrap(cal.date(byAdding:.day,value:day,to:now)).timeIntervalSince1970*1000,now:now)
+        }
+        XCTAssertEqual(times, Language.shared.code == "en" ? ["09:00","tomorrow at 09:00","Fri 09:00","Jan 6","Jan 8"] : ["09:00","明天 09:00","周五 09:00","1月6日","1月8日"])
+        XCTAssertFalse(staleReading(1, latest:1800000))
+        XCTAssertTrue(staleReading(1, latest:1800001))
+        XCTAssertEqual(tokenCount(13000,en:true),"13K")
+        XCTAssertEqual(tokenCount(240000000,en:true),"240M")
+        if Language.shared.code != "en" {
+            XCTAssertEqual(tokenCount(13000),"1.3 万")
+            XCTAssertEqual(tokenCount(240000000),"2.4 亿")
+        }
+    }
+    func testSearchExcerpt() {
+        let hit = SearchExcerpt("## 标题\n| --- |\n```js\n" + String(repeating:"正文", count:80) + "**Codex**\n```","codex")
+        XCTAssertEqual(hit.match,"Codex")
+        XCTAssertLessThan(hit.before.count,8)
+        XCTAssertFalse(hit.plain.contains("|"))
+        XCTAssertFalse(hit.plain.contains("js"))
+        XCTAssertEqual(SearchExcerpt("**标题**","标题").plain,"标题")
+    }
+    func testQuotaReadings() throws {
+        let old = try JSONDecoder().decode(Desktop.self, from: Data(#"{"mac":{"name":"","os":"","app":""},"lang":"zh","night":true,"projects":[],"talks":[],"members":[{"id":"a","face":"openai","ready":true,"name":"Codex","models":[]}]}"#.utf8))
+        XCTAssertNil(old.quota)
+        var m = try XCTUnwrap(old.members.first)
+        XCTAssertEqual(m.quotaValue, "—")
+        XCTAssertFalse(m.quotaSpeech.contains("0%"))
+        m.wins = [.init(name:.five,left:88), .init(name:.week,left:12,reset:123456789,guess:true)]
+        XCTAssertTrue(m.quotaSpeech.contains("12%"))
+        XCTAssertTrue(m.quotaSpeech.contains(Language.shared.code == "en" ? "Expected" : "预计"))
+        let zero = Desktop.Member(id:"b", name:"Claude", face:"claude", ready:true, wins:[.init(name:.day,left:0)], models:[])
+        let off = Desktop.Member(id:"c",name:"Grok",face:"xai",ready:false,models:[])
+        let board = QuotaBoard([off,m,zero])
+        XCTAssertEqual(board.subs.map { $0.id }, ["b","a","c"])
+        XCTAssertTrue(board.summary.contains(Language.shared.code == "en" ? "used up" : "用完了"))
+        XCTAssertFalse(quotaPercent(0.01) == "0%")
+    }
     func testSendIDNegotiation() throws {
         let link = DeskLink(clock: FakeClock())
         link.send = { _ in true }

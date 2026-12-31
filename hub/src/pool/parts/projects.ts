@@ -1,27 +1,78 @@
-import fs from "node:fs";
+import { disks, type Info } from "../../disk";
 import path from "node:path";
-import { LEADS, type Calls, type Project, type Settings } from "../../../../product/contract";
+import { LEADS, type Calls, type Job, type Project, type Settings } from "../../../../product/contract";
 import { setLang, t } from "../../../../product/i18n";
 import { isWater } from "../../../../shared/waters";
 import { harnesses } from "../../accounts/subscriptions";
 import { clip, str } from "../../engine/text";
-import { newId } from "../store";
-import { bad, PoolState } from "./state";
+import { newId, type Saved } from "../store";
+import { bad, isDone, lively, PoolState, runFolders } from "./state";
 import { getMember } from "./models";
 import { defaultLanes, exportLanes } from "./lanes";
-import { halt } from "./control";
-import { pushAsks } from "./approval";
+import { cutItem, halt, holdForDisk, stopOne } from "./control";
+import { close, invalidateProject } from "./approval";
+
+// 改绑后不能靠新项目表反查旧目录。未登记的目录仍由原任务自己管理。
+function affected(ctx: PoolState, target: { project: Project } | { who: string }) {
+  const jobs = new Map<Saved, Job[]>();
+  for (const s of ctx.store.talks.values()) {
+    const list = s.talk.jobs.filter(j => !j.ext &&
+      (ctx.plans.has(j.id) || s.back.held?.[j.id] || s.back.interrupted?.includes(j.id)) &&
+      ("who" in target ? j.who === target.who : j.dir === target.project.path));
+    if (list.length) jobs.set(s,list);
+  }
+  return jobs;
+}
+
+function updateJobs(ctx: PoolState, jobs: Map<Saved,Job[]>, folder?: string) {
+  // 结束一件活就可能调度下一件，先封住整批。
+  if (!folder) for (const list of jobs.values()) for (const j of list) j.cut = "you";
+  for (const [s,list] of jobs) {
+    for (const j of list) {
+      if (folder) {
+        j.dir = folder;
+        const ses = s.talk.ses.find(x=>x.id===j.ses);
+        if (ses) ses.dir = folder;
+        continue;
+      }
+      delete s.back.held?.[j.id];
+      s.back.interrupted = (s.back.interrupted ?? []).filter(id=>id!==j.id);
+      const plan = ctx.plans.get(j.id);
+      if (plan?.quotaAsk) {
+        if (!plan.quotaAsk.running && !lively(ctx,s).jobs.has(j.id)) plan.started = false;
+        delete plan.quotaAsk;
+      }
+      if (!isDone(j)) stopOne(ctx,s,j,"you");
+      delete j.hold;
+      delete j.blocked;
+    }
+    if (!ctx.store.commit(s)) holdForDisk(ctx,s);
+    else ctx.o.push({t:"talk",talk:s.talk});
+  }
+}
 
 /** 渠道或自建 agent 删掉了：分工表里也去掉。 */
 export function forget(ctx: PoolState, who: string) {
-  ctx.store.base.trusts = ctx.store.base.trusts.filter((x) => x.who !== who);
+  updateJobs(ctx,affected(ctx,{who}));
+  for (const a of [...ctx.asks]) {
+    if (a.who !== who && !a.jobs?.some(id => ctx.plans.get(id)?.job.who === who)) continue;
+    const s = ctx.store.talks.get(a.talk);
+    if (s?.back.open === a.id) {
+      delete s.back.open;
+      delete s.back.asked;
+      ctx.store.saveTalk(s);
+    }
+    close(ctx,a.id);
+  }
+  const revoked=ctx.store.revoke(x=>x.who===who);
   if (ctx.store.base.lanes)
     for (const l of ctx.store.base.lanes) {
       l.team = l.team.filter((x) => x.who !== who);
       l.spare = l.spare.filter((x) => x.who !== who);
     }
   ctx.store.saveBase();
-  ctx.o.push({ t: "set", lanes: defaultLanes(ctx), trusts: ctx.store.base.trusts });
+  ctx.o.push({ t: "set", lanes: defaultLanes(ctx) });
+  return revoked;
 }
 
 export function setSettings(ctx: PoolState, v: Partial<Settings>) {
@@ -69,14 +120,8 @@ export function makeProject(
   ctx: PoolState,
   c: Calls["project.add"][0] & { found?: boolean },
 ): { project: Project; created: boolean } {
-  const real = folder(ctx, c.path),
-    had = ctx.store.base.projects.find((p) => {
-      try {
-        return fs.realpathSync(p.path) === real;
-      } catch {
-        return p.path === real;
-      }
-    });
+  const real = checkScope(ctx, path.resolve(c.path)),
+    had = ctx.store.base.projects.find(p => p.path === real);
   if (had) return { project: had, created: false };
   const dropped = ctx.store.base.dropped;
   if (!c.found && ctx.store.base.dropped?.length) {
@@ -111,24 +156,23 @@ export function checkLead(ctx: PoolState, id: string): string {
 }
 
 /** 能当项目的文件夹：打得开，范围不能大到整个主目录。 */
-export function folder(ctx: PoolState, raw: unknown): string {
+export async function folder(ctx: PoolState, raw: unknown) {
+  return (await checkedFolder(ctx,raw)).real;
+}
+
+async function checkedFolder(ctx: PoolState, raw: unknown) {
   const dir = path.resolve(String(raw ?? ""));
-  let real: string;
-  try {
-    real = fs.realpathSync(dir);
-    if (!fs.statSync(real).isDirectory()) throw 0;
-  } catch {
-    return bad(t("无法打开该文件夹"));
-  }
-  const homes = [process.env.HOME, ctx.o.env.HOME]
-    .filter((h): h is string => !!h)
-    .map((h) => {
-      try {
-        return fs.realpathSync(h);
-      } catch {
-        return path.resolve(h);
-      }
-    });
+  const homes = [process.env.HOME, ctx.o.env.HOME].filter((h): h is string => !!h);
+  const info = await disks.info(dir);
+  if (!info?.dir) return bad(t("无法打开该文件夹"));
+  const roots = await disks.inspect(homes);
+  if (homes.some(h => roots.get(h)?.real === info.real)) return bad(t("目录范围过大，请选择具体的项目文件夹"));
+  checkScope(ctx, info.real);
+  return info;
+}
+
+function checkScope(ctx: PoolState, real: string) {
+  const homes = [process.env.HOME, ctx.o.env.HOME].filter((h): h is string => !!h).map(h => path.resolve(h));
   // 整个主目录或磁盘当项目，等于什么都让它碰
   if (real === "/" || homes.includes(real) || /^\/(Users|System|Library|Applications|Volumes)\/?$/.test(real))
     return bad(t("目录范围过大，请选择具体的项目文件夹"));
@@ -136,27 +180,68 @@ export function folder(ctx: PoolState, raw: unknown): string {
 }
 
 /** 项目的文件夹还在不在。挪走的标出来，回来了就摘掉。 */
-export function folders(ctx: PoolState) {
-  for (const p of ctx.store.base.projects) {
-    const lost = !fs.existsSync(p.path);
+export async function folders(ctx: PoolState, check = disks.directories(ctx.store.base.projects.map(p => p.path))) {
+  await Promise.all(ctx.store.base.projects.map(async p => {
+    const dir = p.path;
+    const info = await check(dir);
+    if (info === undefined || ctx.closing || p.path !== dir || ctx.store.project(p.id) !== p) return;
+    const lost = !info;
     if (lost !== !!p.lost) {
       if (lost) p.lost = true;
       else delete p.lost;
       ctx.store.saveProject(p);
     }
+  }));
+}
+
+export async function checkFiles(base: string, files: string[]) {
+  const paths = files.map(f => path.resolve(base, f.trim().replace(/^~(?=\/)/, process.env.HOME ?? "~")));
+  const checked = await disks.inspect(paths);
+  for (const file of paths) if (!checked.get(file)) bad(t("未找到文件：{file}", { file }));
+}
+
+// 改写任务记录不会改变进程的工作目录，必须在转交旧卡的等待回调前核对。
+function stopMovedRuns(ctx: PoolState, before: Project, next: Info) {
+  const same = (start: {dev:number; ino:number}) =>
+    Number.isSafeInteger(start.dev) && Number.isSafeInteger(start.ino) && start.ino > 0 &&
+    start.dev === next.dev && start.ino === next.ino;
+  const message = t("项目换了文件夹，这件任务已停下。重新开始会使用新文件夹");
+  for (const s of ctx.store.talks.values()) {
+    const live = ctx.live.get(s);
+    if (!live) continue;
+    const local = s.talk.project === before.id;
+    const lead = live.run && runFolders.get(live.run);
+    if (local && lead && !same(lead)) {
+      live.halt = "you";
+      s.back.manual = true;
+      live.run!.stop();
+      for (const id of lead.mine) if (ctx.waits.has(id)) close(ctx,id);
+      cutItem(ctx,s,"you",message);
+      ctx.store.saveTalk(s,false,true);
+    }
+    for (const [id,run] of live.jobs) {
+      const start = runFolders.get(run), plan = ctx.plans.get(id);
+      if (!start || !plan || same(start) || live.stop.has(id)) continue;
+      if (plan.job.dir ? plan.job.dir !== before.path : !local) continue;
+      plan.stopMessage = message;
+      stopOne(ctx,s,plan.job,"you");
+      ctx.store.saveTalk(s,false,true);
+    }
   }
 }
 
-export function setProject(ctx: PoolState, c: Calls["project.set"][0]) {
-  const p = getProject(ctx, c.id);
-  const before = structuredClone(p), dropped = ctx.store.base.dropped;
-  if (c.path !== undefined) {
+export async function setProject(ctx: PoolState, c: Calls["project.set"][0]) {
+  const destination = c.path === undefined ? undefined : await checkedFolder(ctx,c.path);
+  const real = destination?.real;
+  const original = getProject(ctx, c.id);
+  const before = structuredClone(original);
+  const p = real === undefined ? original : structuredClone(original);
+  if (real !== undefined) {
     // 文件夹挪了地方：重新指过去。共同记忆里记的文件跟着换
-    const real = folder(ctx, c.path),
-      was = p.path;
+    const was = p.path;
     if (ctx.store.base.projects.some((x) => x.id !== p.id && x.path === real)) bad(t("该文件夹已关联其他项目"));
-    if (ctx.store.base.dropped?.length) ctx.store.base.dropped = ctx.store.base.dropped.filter((x) => x !== real);
     p.path = real;
+    delete p.diskProblem;
     delete p.lost;
     for (const m of p.memo)
       if (m.file && (m.text === was || m.text.startsWith(was + path.sep))) {
@@ -172,22 +257,25 @@ export function setProject(ctx: PoolState, c: Calls["project.set"][0]) {
   }
   if (c.boss !== undefined) p.boss = checkLead(ctx, c.boss);
   for (const k of ["pinned", "quiet", "keep"] as const) if (typeof c[k] === "boolean") p[k] = c[k]!;
-  if (!ctx.store.saveProject(p, c.name !== undefined || c.path !== undefined)) {
+  if (destination) {
+    if (!await ctx.store.rebind(original, p, () => {
+      stopMovedRuns(ctx,before,destination);
+      updateJobs(ctx,affected(ctx,{project:before}),p.path);
+      invalidateProject(ctx, p.id, true);
+    })) bad(t("项目还没保存，请重试"));
+    ctx.o.push({ t:"project", project:original });
+    ctx.o.push({ t:"set", trusts:ctx.store.base.trusts });
+  } else if (!ctx.store.saveProject(p, c.name !== undefined)) {
     for (const key of Object.keys(p)) Reflect.deleteProperty(p, key);
     Object.assign(p, before);
-    ctx.store.base.dropped = dropped;
     bad(t("项目还没保存，请重试"));
   }
 }
 
 export function dropProject(ctx: PoolState, id: string) {
   const p = getProject(ctx, id);
-  let real: string;
-  try {
-    real = fs.realpathSync(p.path);
-  } catch {
-    real = path.resolve(p.path);
-  }
+  const jobs = affected(ctx,{project:p});
+  const real = p.path;
   const dropped = (ctx.store.base.dropped ??= []);
   if (!dropped.includes(real)) dropped.push(real);
   const seen = (ctx.store.base.seen ??= []);
@@ -200,22 +288,22 @@ export function dropProject(ctx: PoolState, id: string) {
   };
   for (const s of ctx.store.talks.values()) {
     if (s.talk.project !== id) continue;
+    jobs.delete(s);
     record(s.talk.native);
     for (const n of [s.back.boss, ...Object.values(s.back.ses)]) record(n?.id);
     for (const sid of s.back.previous ?? []) record(sid);
     halt(ctx, s, "you", false);
   }
   if (seen.length > 5000) seen.splice(0, seen.length - 5000);
-  ctx.asks = ctx.asks.filter((a) => a.project !== id);
-  ctx.store.dropProject(id);
-  pushAsks(ctx);
+  updateJobs(ctx,jobs);
+  invalidateProject(ctx,id);
+  return ctx.store.dropProject(id);
 }
 
 function makeMemo(text: string, p: Project, file = false, from?: string) {
   let v = text.trim();
   if (file) {
     v = path.resolve(p.path, v.replace(/^~(?=\/)/, process.env.HOME ?? "~"));
-    if (!fs.existsSync(v)) bad(t("未找到文件：{file}", { file: v }));
   }
   return { id: newId("m"), text: clip(v, 600), at: Date.now(), ...(file ? { file } : {}), ...(from ? { from } : {}) };
 }

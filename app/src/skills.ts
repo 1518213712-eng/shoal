@@ -1,5 +1,6 @@
 // 技能页：按来源挑选群游清单，另在管理模式下操作本机目录。
 import "./skills.css";
+import { confirmDanger } from "./confirm";
 import type { SkillConflict } from "../../product/contract";
 import type { Skill } from "../../shared/contract";
 import type { SkillScope, SkillSelection } from "../../hub/src/skills/skills";
@@ -67,6 +68,18 @@ let book: (LocalBook & { skipped?: number }) | null = null;
 let loading = false;
 let loadError = "";
 let query = "";
+function highlight(text: string) {
+  const word = query.trim();
+  if (!word) return esc(text);
+  const terms = managing ? [word] : word.split(/\s+/);
+  const pattern = new RegExp(terms.map(s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "igu");
+  let at = 0, html = "";
+  for (const found of text.matchAll(pattern)) {
+    html += esc(text.slice(at, found.index)) + "<mark>" + esc(found[0]) + "</mark>";
+    at = found.index + found[0].length;
+  }
+  return html + esc(text.slice(at));
+}
 let filter: SkillFilter = "all";
 let expanded: string | null = null;
 let hoverCol = "";
@@ -255,16 +268,31 @@ function sourceName(who: string) {
   return agentName(who) + (suffix < 0 ? "" : " · ~/" + who.slice(suffix + 1));
 }
 
+const foldedSources = new Set<string>();
 function localRows(local: ReturnType<typeof localSkills> | null) {
   if (!local) return renderMatrix();
-  if (!book?.skills.length) return `<div class="sk-state"><h3>${esc(t("本机尚未发现技能"))}</h3></div>`;
-  if (!local.total) return `<div class="sk-state">${esc(t("本机没有可用的技能来源"))}</div>`;
+  if (!book?.skills.length || !local.total) return `<div class="sk-state">
+    <h3>${book?.skills.length ? t("本机没有可用的技能来源") : t("本机尚未发现技能")}</h3>
+    <button type="button" class="btn" data-sk="reload">${t("重新扫描")}</button>
+  </div>`;
   if (!local.rows.length) return `<div class="sk-state">
     <h3>${esc(t("没有匹配的技能"))}</h3>
     <button type="button" class="btn" data-sk="reset">${esc(t("清除筛选"))}</button>
   </div>`;
 
-  return local.rows.map(({ name, who, root, added, stale, pick, differ, desc, version }) => {
+  const groups = new Map<string, { count: number; first: number; active: number }>();
+  if (!query.trim()) local.rows.forEach(({ name, added }, i) => {
+    const group = groups.get(name) ?? { count: 0, first: i, active: i };
+    group.count++;
+    if (added) group.active = i;
+    groups.set(name, group);
+  });
+  return local.rows.map(({ name, who, root, added, stale, pick, differ, desc, version }, i) => {
+    const group = groups.get(name);
+    const folded = group && group.count > 1 && foldedSources.has(name);
+    if (folded && i !== group.active) return "";
+    const fold = group && group.count > 1 && i === (folded ? group.active : group.first)
+      ? `<button type="button" class="sk-group" data-sk="sources" data-name="${esc(name)}" aria-expanded="${!folded}">${ic("down")}${t("{n} 个来源", { n: group.count })}</button>` : "";
     const peek = inspecting?.who === who && inspecting.name === name;
     const action = stale ? t("刷新副本") : added ? t("已加入") : pick ? t("换用此来源") : t("加入");
     const source = sourceName(who);
@@ -276,13 +304,14 @@ function localRows(local: ReturnType<typeof localSkills> | null) {
       <div class="sk-info">
         <div class="sk-title">
           <button class="sk-view" type="button" aria-expanded="${peek}" data-sk="inspect" ${identity}
-            aria-label="${esc(name + " · " + source)}" title="${esc(name + " · " + path)}">${esc(name)}</button>
-          ${version ? `<span class="sk-version" title="${esc(version)}">${esc(version)}</span>` : ""}
+            aria-label="${esc(name + " · " + source)}" title="${esc(name + " · " + path)}">${highlight(name)}</button>
+          ${version ? `<span class="sk-version" title="${esc(version)}">${highlight(version)}</span>` : ""}
+          ${fold}
           ${differ ? `<span class="sk-different">${esc(t("同名多版本"))}</span>` : ""}
         </div>
-        <div class="sk-description" title="${esc(info)}">${esc(info)}</div>
+        <div class="sk-description" title="${esc(info)}">${highlight(info)}</div>
       </div>
-      <span class="sk-origin" title="${esc(source + " · " + path)}">${agentIcon(who, 17)}<span>${esc(source)}</span></span>
+      <span class="sk-origin" title="${esc(source + " · " + path)}">${agentIcon(who, 17)}<span>${highlight(source)}</span></span>
       <button type="button" class="btn${added ? " sk-added" : stale ? " sk-stale" : ""}" data-sk="choose" ${identity}
         aria-label="${esc(action + " " + name + " " + source)}"${added || selecting ? " disabled" : ""}>${added ? ic("check") : ""}${esc(action)}</button>
     </div>${peek ? `<div class="sk-document"><small>${esc(path)}</small><pre tabindex="0">${esc(inspecting?.text ?? t("正在读取…"))}</pre></div>` : ""}`;
@@ -467,9 +496,9 @@ function renderMatrix(): string {
         <td class="sk-col-name">
           <button type="button" class="sk-name-btn" data-sk="toggle" data-name="${esc(skill.name)}" data-grid-r="${ri}" data-grid-c="0" aria-expanded="${isOpen}" title="${esc(nameTip)}">
             <span class="sk-chev" aria-hidden="true">${ic("right")}</span>
-            <span class="sk-name-txt">${esc(skill.name)}</span>
+            <span class="sk-name-txt">${highlight(skill.name)}</span>
             ${skill.differ ? `<i class="sk-diff-flag" title="${esc(t("内容不一致"))}" aria-hidden="true"></i>` : ""}
-            ${skill.version ? `<span class="sk-ver">${esc(skill.version)}</span>` : ""}
+            ${skill.version ? `<span class="sk-ver">${highlight(skill.version)}</span>` : ""}
           </button>
         </td>
         ${cells}
@@ -748,7 +777,7 @@ async function ensureRead(skill: Skill, force = false) {
   }
 }
 
-async function toggleCell(name: string, who: string) {
+async function toggleCell(name: string, who: string, trigger: HTMLElement) {
   if (!book) return;
   const skill = book.skills.find((s) => s.name === name);
   const col = book.agents.find((a) => a.who === who);
@@ -771,7 +800,16 @@ async function toggleCell(name: string, who: string) {
   if (pending.has(key)) return;
   const nextOn = st.kind === "empty";
   const snapshot = book;
-
+  if (!nextOn) {
+    const linked = st.at?.link;
+    const ok = await confirmDanger({
+      title: t("在 {agent} 中关闭「{name}」？", { agent: agentName(who), name }),
+      body: linked ? t("将移除该目录的技能链接，原文件保留。通过该链接读取的工具也将无法使用它。")
+        : t("整个技能文件夹将移到 skills-off 备份目录。依赖这份副本的工具将无法再读取它。"),
+      action: linked ? t("移除技能链接") : t("移到备份目录"), trigger,
+    });
+    if (!ok || !host || !managing || book !== snapshot || pending.has(key)) return;
+  }
   pending.add(key);
   notice = null;
   book = applyOptimisticSet(book, name, who, nextOn);
@@ -1016,6 +1054,13 @@ function onClick(e: Event) {
       updateFilters();
       return;
     }
+    case "sources": {
+      const name = b.dataset.name!;
+      if (!foldedSources.delete(name)) foldedSources.add(name);
+      redrawSkills();
+      host?.querySelector<HTMLElement>(`[data-sk=sources][data-name="${CSS.escape(name)}"]`)?.focus({ preventScroll:true });
+      return;
+    }
     case "choose": {
       const pick = { name: b.dataset.name!, who: b.dataset.who! };
       if (b.classList.contains("sk-stale")) void refreshPick(pick);
@@ -1103,7 +1148,7 @@ function onClick(e: Event) {
       return;
     }
     case "cell":
-      if (b.dataset.name && b.dataset.who) void toggleCell(b.dataset.name, b.dataset.who);
+      if (b.dataset.name && b.dataset.who) void toggleCell(b.dataset.name, b.dataset.who, b);
       return;
     case "sync1":
       if (b.dataset.name) void syncOneSkill(b.dataset.name);

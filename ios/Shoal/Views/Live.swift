@@ -60,7 +60,7 @@ struct Live: View {
             if !m.unlocking.open { veil }
             // 特大字号时菜单会顶到最上面，玻璃又透，两处字会叠在一起
             if !(board.active && size.isAccessibilitySize) { top }
-            if m.screenOpen, !m.snap.asks.isEmpty, !held { asks }
+
             if m.typing { strip }
             if !m.typing && !board.active { if f.side { column } else { bar } }
             if board.active {
@@ -93,7 +93,8 @@ struct Live: View {
     @ViewBuilder private var top: some View {
         let f = frame, note = m.snap.frozen ? L("live.frozen") : m.flash ?? (m.dragging ? L("live.dragging") : nil)
         // 横屏时画面要紧，没话说就不摆。没接上时那一行由外面说
-        if m.hush == nil, !f.side || note != nil {
+        if m.hush == nil, !f.side || note != nil || !m.snap.asks.isEmpty {
+            HStack(spacing:6) {
             HStack(spacing: 9) {
                 if let note {
                     Text(note)
@@ -106,12 +107,13 @@ struct Live: View {
             .font(.footnote.weight(.medium)).foregroundStyle(look.ink).multilineTextAlignment(.center)
             .padding(.horizontal, 16).padding(.vertical, 5).frame(minHeight: 40)
             .pane(17, small: true)
-            .frame(maxWidth: f.side ? f.stage.width - 24 : f.full.width - 32)
+            .accessibilityElement(children:.combine).accessibilityIdentifier("status").allowsHitTesting(false)
+            if let a = m.snap.asks.first {
+                ApprovalLink(m:m,ask:a) { m.closeKeys(); m.requestedAsk = a }
+            }
+            }.frame(maxWidth: f.side ? f.stage.width - 24 : f.full.width - 24)
             .frame(width: f.side ? f.stage.width : f.full.width)
             .offset(x: f.side ? f.stage.minX : 0, y: f.side ? 12 : f.insets.top + 2)
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("status")
-            .allowsHitTesting(false)
         }
     }
     private var link: String {
@@ -258,12 +260,6 @@ struct Live: View {
                         .padding(.horizontal, 14).frame(minHeight: 36).pane(17, small: true).accessibilityHidden(true)
                 }
                 Spacer(minLength: 0)
-                if !m.snap.asks.isEmpty {
-                    Button { m.closeKeys() } label: {
-                        HStack(spacing: 7) { Circle().fill(Color.waiting).frame(width: 8, height: 8); Text(L("ask.peek", m.snap.asks.count)) }
-                            .font(.footnote.weight(.semibold)).foregroundStyle(look.ink).padding(.horizontal, 14).frame(minHeight: 44).contentShape(.capsule)
-                    }.buttonStyle(.plain).pane(12,small:true).accessibilityIdentifier("peek")
-                }
             }.padding(.horizontal, 12)
             KeyStrip(m: m)
         }
@@ -273,21 +269,6 @@ struct Live: View {
         .transition(.opacity)
     }
 
-    // MARK: 待确认和横屏的进度
-
-    @ViewBuilder private var asks: some View {
-        let f = frame
-        if !m.typing, !(f.side && m.progressOpen) {
-            if f.side {
-                let w = min(400, f.stage.width * 0.62)
-                AskDeck(m: m, room: f.full.height - 24).frame(width: w)
-                    .frame(height: f.full.height - 12, alignment: .bottom).offset(x: f.stage.maxX - w)
-            } else {
-                AskDeck(m: m, room: f.barTop - f.insets.top - (size.isAccessibilitySize ? 96 : 62)).frame(width: f.full.width - 24)
-                    .frame(height: f.barTop - 10, alignment: .bottom).offset(x: 12)
-            }
-        }
-    }
 
 }
 
@@ -343,7 +324,7 @@ struct KeyStrip: View {
                     }.padding(.horizontal, 5)
                 }
                 .scrollIndicators(.hidden).frame(height:max(LiveFrame.strip,capHeight+12)).clipShape(.rect(cornerRadius:20)).pane(20, small: true)
-                Button { m.closeKeys() } label: { DeskIcon("down").font(.system(size: 18, weight: .semibold)).foregroundStyle(look.ink).frame(width: LiveFrame.strip, height: LiveFrame.strip).contentShape(.rect) }
+                Button { m.closeKeys(); m.requestedAsk = m.snap.asks.first } label: { DeskIcon("down").font(.system(size: 18, weight: .semibold)).foregroundStyle(look.ink).frame(width: LiveFrame.strip, height: LiveFrame.strip).contentShape(.rect) }
                     .buttonStyle(.plain).pane(15,small:true).accessibilityLabel(L("keys.hide")).accessibilityIdentifier("hidekeys")
             }
         }

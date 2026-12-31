@@ -1,3 +1,4 @@
+import { disks } from "../disk";
 import type { CarryCalls, Parcel } from "../../../product/extras";
 import { invalid, Refusal, Transfers } from "./files";
 import { t } from "../../../product/i18n";
@@ -13,7 +14,7 @@ function shape(arg: object, fields: string[]) {
 
 /** 把文件交给设备。每次认证连接新建；ref 只在这一次连接里有效。 */
 export class Carry {
-  private transfers = new Transfers();
+  private transfers = new Transfers(disks.read.bind(disks));
   private closed = false;
   constructor(private readonly options: CarryOptions) {}
 
@@ -24,8 +25,9 @@ export class Carry {
       if (typeof arg.path !== "string" || !arg.path || arg.path.length > 4096 || /\0|\p{Cs}/u.test(arg.path)) throw invalid();
       if (typeof arg.talk !== "string" || !arg.talk || arg.talk.length > 256) throw invalid();
       try {
-        const { file } = permitted(this.options.conversation(arg.talk), arg.talk, arg.path);
-        return this.transfers.add(file, { canonical: true });
+        const { file, st } = await permitted(this.options.conversation(arg.talk), arg.talk, arg.path);
+        this.active();
+        return this.transfers.add(file, { canonical: true, project: st });
       } catch (e) {
         throw e instanceof Refusal ? e : invalid();
       }

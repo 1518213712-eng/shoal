@@ -1,3 +1,4 @@
+import { disks } from "../disk";
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -299,7 +300,7 @@ it("索引坏了从目录找回来；改成指向别处的、被换成链接的�
 it("放到一半失败不留半件；索引写不了也不谎报", async () => {
   tray.close();
   tray = make("/usr/bin/false"); // 克隆不了，落到真抄
-  vi.spyOn(fs.promises, "copyFile").mockImplementation(async (_s, dest) => { fs.writeFileSync(dest, "半"); throw new Error("io"); });
+  vi.spyOn(disks, "copy").mockImplementation(async (_s, dest) => { fs.writeFileSync(dest, "半"); throw new Error("io"); });
   await expect(async () => tray.local["tray.put"]({ paths: [file("a.txt")] })).rejects.toThrow();
   expect(await list()).toEqual([]);
   expect(fs.readdirSync(path.join(home, "tray"))).toEqual(["index.json"]);
@@ -437,7 +438,7 @@ it("1 满件复制失败保留原件", async () => {
   for (let i = 0; i < COUNT; i++) { now++; await tray.text(String(i), phone); }
   const before = await list();
   events.length = 0;
-  vi.spyOn(fs.promises, "copyFile").mockRejectedValueOnce(new Error("EIO"));
+  vi.spyOn(disks, "copy").mockRejectedValueOnce(new Error("EIO"));
   await expect(tray.copy(file("incoming"), phone)).rejects.toThrow("EIO");
   expect((await list()).length).toBe(COUNT);
   expect(events).toEqual([]);
@@ -453,7 +454,7 @@ it("1 满容量校验失败保留原件", async () => {
     fs.truncateSync(big, MAX);
     await tray.remote.add({ path: big }, { from: phone, uploaded: () => ({ name: "big" }), give: vi.fn() });
   }
-  vi.spyOn(fs.promises, "copyFile").mockImplementationOnce(async (_, dest) => { fs.writeFileSync(dest, ""); });
+  vi.spyOn(disks, "copy").mockImplementationOnce(async (_, dest) => { fs.writeFileSync(dest, ""); return true; });
   await expect(tray.copy(source, phone)).rejects.toThrow("文件已变动");
   expect(await list()).toHaveLength(10);
   expect(fs.readdirSync(path.join(home, "tray"))).toHaveLength(11);

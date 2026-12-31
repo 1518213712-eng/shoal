@@ -1,14 +1,14 @@
-import fs from "node:fs";
+import { disks } from "../../disk";
 import path from "node:path";
 import { kindOf } from "../../../../shared/files";
 import { validSendId, type Calls, type ItemOf, type Lane, type Mode } from "../../../../product/contract";
 import { t } from "../../../../product/i18n";
 import { clip, firstLine } from "../../engine/text";
 import { newId, type Saved } from "../store";
-import { sameDelivery, bad, getSaved, lively, PoolState } from "./state";
+import { delivery, fitsTurn, sameDelivery, bad, getSaved, lively, PoolState } from "./state";
 import { getMember, leadEffort, leadFast, leadUltra, modelOf, modelCap } from "./models";
 import { setTalkLanes, led, changeMode, restrictTurn } from "./lanes";
-import { getProject, checkLead, folders } from "./projects";
+import { getProject, checkLead } from "./projects";
 import { begin, resumed, recordMark, holdForDisk } from "./control";
 import { refresh, settle } from "./settle";
 import { close } from "./approval";
@@ -22,11 +22,11 @@ export function send(ctx: PoolState, c: Calls["talk.send"][0]): { talk: string }
   const text = String(c.text ?? "").trim(),
     files = (c.files ?? []).filter((f) => typeof f === "string" && path.isAbsolute(f));
   if (!text && !files.length) bad(t("尚未输入内容"));
-  for (const f of files) if (!fs.existsSync(f)) bad(t("未找到文件：{file}", { file: f }));
   const p = getProject(ctx, c.project),
     m = getMember(ctx, c.boss) ?? bad(t("未找到该 agent"));
-  if (!fs.existsSync(p.path)) {
-    folders(ctx);
+  const problem = disks.problem(p.path);
+  if (problem) bad(problem);
+  if (p.lost) {
     bad(t("项目文件夹不存在：{dir}", { dir: p.path }));
   }
   if (m.tool) bad(t("{name} 是出图工具，不能直接接活", { name: m.name }));
@@ -101,12 +101,14 @@ export function send(ctx: PoolState, c: Calls["talk.send"][0]): { talk: string }
   s.back.queue = [...s.back.queue, item.id];
   begin(ctx, s, now);
   const open = c.aside !== true && s.back.open;
-  if (open) delete s.back.open;
+  if (open) { delete s.back.open; delete s.back.asked; }
   if (l.run || l.starting || l.waits.has("")) {
     // 不马上送：它下一步动手时才送过去（那时它本来就要停下来看结果），送过去之前用户能撤回、能改
     item.wait = true;
-    if (s.back.lastMode === undefined && hears(ctx, s) && l.active && s.back.queue.every((id) => sameDelivery(l.active!, s.back.deliveries?.[id] ?? s.talk)))
+    if (s.back.lastMode === undefined && hears(ctx, s) && l.active && s.back.queue.every((id) => fitsTurn(l.active!, s.back.deliveries?.[id] ?? s.talk))) {
       item.soon = true;
+      if (!sameDelivery(l.active, choice)) item.later = true;
+    }
   }
   if (!ctx.stage(() => {
     ctx.store.item(s.talk.id, item);
@@ -162,14 +164,17 @@ function inject(ctx: PoolState, s: Saved, id: string) {
   // say 可能在返回前就确认，必须先登记。
   s.back.queue.shift();
   (s.back.sent ??= []).push(id);
+  const before = s.back.next, wanted = s.back.deliveries?.[id];
+  if (wanted) s.back.next = delivery(wanted);
   if (!ctx.store.commit(s) || !l.run.say([unanswered(ctx, s), words([it])].filter(Boolean).join("\n\n"), id)) {
+    if (before) s.back.next = before; else delete s.back.next;
     s.back.queue.unshift(id);
     s.back.sent = s.back.sent.filter(x => x !== id);
     l.unheard = l.unheard.filter((x) => x !== id);
     if (!ctx.store.commit(s)) holdForDisk(ctx, s);
     return;
   }
-  const { wait: _, soon: __, ...rest } = it;
+  const { wait: _, soon: __, later: ___, ...rest } = it;
   ctx.store.item(s.talk.id, { ...rest, at: Date.now(), mid: true });
   ctx.store.saveTalk(s, true);
 }
@@ -213,9 +218,24 @@ export function unsay(ctx: PoolState, talk: string, item: string): Calls["talk.u
   const s = getSaved(ctx, talk),
     it = me(ctx, s, item);
   if (!it?.wait || !s.back.queue.includes(item)) return bad(t("消息已发送，无法撤回"));
-  delete s.back.deliveries?.[item];
-  s.back.queue = s.back.queue.filter((x) => x !== item);
-  ctx.store.unitem(talk, item);
-  ctx.store.saveTalk(s);
+  const { queue, deliveries } = s.back;
+  const position = ctx.store.thread(talk).lastIndexOf(it);
+  if (!ctx.stage(() => {
+    s.back.queue = queue.filter(x => x !== item);
+    if (deliveries) {
+      s.back.deliveries = { ...deliveries };
+      delete s.back.deliveries[item];
+    }
+    ctx.store.unitem(talk, item);
+    if (ctx.store.commit(s)) return true;
+    // 正文可能已写入，队列还没写入。还原两份，延迟重试也只能写回原状态。
+    s.back.queue = queue;
+    s.back.deliveries = deliveries;
+    const restored = ctx.store.thread(talk).slice();
+    restored.splice(position, 0, it);
+    ctx.store.replace(talk, restored);
+    ctx.store.commit(s);
+    return false;
+  })) bad(t("撤回未保存，请检查磁盘空间后重试"));
   return { text: it.text, ...(it.files?.length ? { files: it.files } : {}) };
 }

@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { get, Server } from "node:http";
-import { networkInterfaces, tmpdir } from "node:os";
+import { getPriority, networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { duplexPair } from "node:stream";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -92,6 +92,7 @@ exec sleep 60
     // 问鼠标在哪：头三次答同一个位置，之后换一个（看手机是不是只在挪了的时候才收到）
     `#!/bin/sh
 echo '{"k":"status","screen":true,"input":true}'
+echo $$ > "${dir}/input-pid"
 : > "${dir}/events"
 n=0
 while IFS= read -r line; do
@@ -190,6 +191,14 @@ async function live() {
   await p.wait("perms");
   return p;
 }
+it.runIf(process.platform === "darwin")("手机接通后隧道和输入助手保持后台原来的 nice", async () => {
+  await live();
+  for (const name of ["pid", "input-pid"]) {
+    const pid = Number(readFileSync(join(dir, name), "utf8"));
+    expect(getPriority(pid)).toBe(getPriority());
+  }
+});
+
 it("旧助手不报 keys，也不转发 raw", async () => {
   const p = await live();
   const ok: ToPhone = await p.wait("ok");
@@ -1177,4 +1186,45 @@ it("选路和一分钟汇总只收种类和数字，带地址的不认", () => {
   expect(host({ t: "cut" })).toBe(true);
   for (const good of [{ t: "able", parts: true }, { t: "got", n: 1, at: 5 }, { t: "retry" }]) expect(phoneMsg(good)).toBe(true);
   for (const bad of [{ t: "able" }, { t: "able", parts: true, x: 1 }, { t: "got", n: 1 }, { t: "got", n: -1, at: 5 }, { t: "got", n: 1, at: "5" }]) expect(phoneMsg(bad)).toBe(false);
+});
+
+it("同一段两条同名批准，提醒只用于定位，授权只认当前卡，保存失败可重试",async()=>{
+  const {message}=await import("../notify/message");
+  const answer=vi.fn().mockImplementationOnce(()=>{throw new Error("没存下")});
+  remote.onAnswer(answer);
+  const a={who:"Codex",title:"x".repeat(60),talk:"t"};
+  remote.setAsks([{...a,id:"first"},{...a,id:"second",area:"天气"}]);
+  const p=await live(),list=(await p.wait("asks")).list;
+  const route=message({id:"second",talk:"t",kind:"ask",at:0,expires:1000}).route;
+  if(!("id" in route))throw new Error("缺少提醒编号");
+  expect(list[1]).toMatchObject({notice:route.id});
+  const id=list[1]!.id;
+  expect(id).not.toEqual(route.id);
+  p.send({t:"answer",id:list[0]!.id,ok:true,keep:"talk"});
+  p.send({t:"answer",id:route.id!,ok:true,keep:"talk"});
+  p.send({t:"answer",id,ok:true,keep:"talk"});
+  await vi.waitFor(()=>expect(p.messages.filter(m=>m.t==="asks").length).toBeGreaterThanOrEqual(4));
+  expect(p.messages.filter(m=>m.t==="asks").at(-1)!.list).toHaveLength(2);
+  p.send({t:"answer",id,ok:true,keep:"talk"});
+  p.send({t:"answer",id,ok:true,keep:"always"});
+  p.send({t:"ping",at:124});
+  await vi.waitFor(()=>expect(p.messages).toContainEqual({t:"pong",at:124}));
+  expect(answer.mock.calls).toEqual([["second",true,undefined,"talk"],["second",true,undefined,"talk"]]);
+});
+
+it("保存时只回忙碌名单，失败可用原手机编号重选",async()=>{
+  const answer=vi.fn();
+  remote.onAnswer(answer);
+  const ask={id:"a",who:"test",title:"request"};
+  remote.setAsks([ask]);
+  const p=await live();
+  const {id}=(await p.wait("asks")).list[0]!;
+  remote.setAsks([{...ask,busy:true}]);
+  p.send({t:"answer",id,ok:false});
+  await vi.waitFor(()=>expect(p.messages.filter(m=>m.t==="asks").length).toBeGreaterThan(2));
+  expect(p.messages.filter(m=>m.t==="asks").at(-1)!.list[0]).toMatchObject({id,busy:true});
+  expect(answer).not.toHaveBeenCalled();
+  remote.setAsks([ask]);
+  p.send({t:"answer",id,ok:false});
+  await vi.waitFor(()=>expect(answer.mock.calls).toEqual([["a",false]]));
 });

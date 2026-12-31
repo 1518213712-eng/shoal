@@ -89,9 +89,9 @@ let pendingAsk="";
 function navigate(){
  if(!route||!pages)return;
  if(route.kind==="ask")pendingAsk=route.id;
- if("talk"in route&&route.talk)pages.route(route.talk,route.id);
+ if("talk"in route&&route.talk)pages.route(route.talk,route.kind==="ask"?undefined:route.id);
  else if(route.kind==="battery")computer();
- if(pendingAsk&&asks.go(pendingAsk))pendingAsk="";
+ syncReviews();
  route=undefined
 }
 if(!far)onPushOpen(p=>{route=p;navigate()});
@@ -570,7 +570,7 @@ function render(snap: ClientSnapshot): void {
  if(page!==next){hardwareInput.release();stage.interrupt();if(kb.isOpen())kb.close();}
  page=next;armHold();
  if(client instanceof RemoteClient)client.eyes(page===-1);
- asks.reveal();renderStatus(latestSnap);renderVeil(latestSnap);syncWater()
+ asks.reveal();queueMicrotask(syncReviews);renderStatus(latestSnap);renderVeil(latestSnap);syncWater()
  },last);
  last=undefined;
  navigate()
@@ -613,10 +613,10 @@ function render(snap: ClientSnapshot): void {
   if (shown) stage.setDetail(Math.max(shown.w, shown.h) * 2);
   renderLayers(snap);
   permNotice.hidden = !(live && snap.perms.screen && !snap.perms.input && !snap.asks.length);
-  asks.update(snap.asks, live, t);
+
   byId("app").dataset.phase=snap.phase;
-  if(pendingAsk&&asks.go(pendingAsk))pendingAsk="";
-  say(askPeek, t.askPeek.replace("{n}", String(snap.asks.length)));
+  syncReviews();
+
   progress.update(snap.talks, snap.detail, lost);
   progress.refresh();
   // 旧版电脑只有进度摘要，继续用原来的列表和详情，不生成对话内容。
@@ -711,7 +711,35 @@ const progress = new ProgressController(t, {
   onOpenChange: covered,
   sideways: () => side,
 });
-document.addEventListener("desk-loaded",()=>asks.update(latestSnap.asks,latestSnap.phase==="live",t));
+const hint=button("",()=>{
+  const target=latestSnap.asks.find(a=>a.id===hint.dataset.ask);
+  if(!target?.talk)return;
+  pendingAsk=target.id;
+  close();reveal();pages?.route(target.talk);
+  queueMicrotask(syncReviews);
+},"approval-hint");
+function syncReviews(){
+  if(!latestSnap)return;
+  const live=latestSnap.phase==="live", all=live?latestSnap.asks:[];
+  const chat=byId("chat"), panel=layer().hidden?null:layer().querySelector(".panel-head");
+  const talk=appRoot.dataset.page==="0" && !panel?chat.dataset.talk:"";
+  const own=all.filter(a=>!!talk && a.talk===talk);
+  if(live)asks.reconcile(new Set(all.map(a=>a.id)));
+  asks.update(own,live,t);
+  const target=own.find(a=>a.id===pendingAsk || ("notice" in a && a.notice===pendingAsk));
+  if(target && asks.go(target.id)){pendingAsk="";delete byId("ask-bar").dataset.fold}
+  say(askPeek,asks.count(own));
+  const other=all.filter(a=>a.talk && a.talk!==talk);
+  const host=panel ?? (appRoot.dataset.page==="1"?document.querySelector("#sidebar .side-top"):appRoot.dataset.page==="-1"?byId("topbar"):chat.querySelector(".crumb") ?? chat.querySelector(".chat-head"));
+  if(other.length && host){
+    hint.dataset.ask=other[0].id;
+    say(hint,asks.count(other));
+    if(hint.parentElement!==host)host.append(hint);
+  }else hint.remove();
+  for(const row of document.querySelectorAll<HTMLElement>("[data-approval-talk]"))
+    row.toggleAttribute("data-waiting",all.some(a=>a.talk===row.dataset.approvalTalk));
+}
+for(const key of ["desk-loaded","approval-page","cover"])document.addEventListener(key,()=>queueMicrotask(syncReviews));
 document.addEventListener("show-ask",()=>{
   const id=byId("ask-track").querySelector<HTMLElement>('[data-front=true]')?.dataset.id;
   const ask=latestSnap.asks.find(a=>a.id===id);
@@ -722,7 +750,8 @@ document.addEventListener("show-ask",()=>{
 // 合并卡按失败原因分行，折叠换行会把下一组任务名接到上一条原因后面。
 byId("ask-track").style.whiteSpace = "pre-line";
 const asks = new AskDeck(byId("ask-bar"), byId("ask-track"), t, {
-  answer: (id, ok, picks) => client.answerAsk(id, ok, picks),
+  answerState: id => client.answerState(id),
+  answer: (id, ok, picks, keep) => client.answerAsk(id, ok, picks,keep),
   onExpand: () => stage.interrupt(),
   onGone: () => flash(t.askGone),
 });
@@ -831,7 +860,7 @@ btnDisconnect.addEventListener("click", () => {
 });
 /** 收键盘露出卡片。苹果的浏览器点按钮不会让输入框失焦，要自己来；写到一半的字在草稿里。 */
 const reveal = (): void => { kb.close(); const at = document.activeElement; if (at instanceof HTMLTextAreaElement) at.blur(); };
-askPeek.addEventListener("click", reveal);
+askPeek.addEventListener("click", ()=>{delete byId("ask-bar").dataset.fold; reveal()});
 btnZoom.addEventListener("click", () => stage.resetZoom());
 btnKb.addEventListener("click", () => kb.toggleFromClick());
 
@@ -872,7 +901,7 @@ videoEl.addEventListener("resize", onVideoReady);
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) { stage.interrupt(); jpeg.reset(); kb.close(); keepAll(); }
-  asks.update(latestSnap.asks, latestSnap.phase === "live", t);
+  syncReviews();
   armHold();
   void syncWakeLock();
 });

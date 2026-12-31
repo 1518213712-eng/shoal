@@ -30,13 +30,20 @@ struct Desktop: Codable {
         struct Model: Codable, Equatable { let id, name: String; var efforts: [Effort]? }
         struct Win: Codable, Equatable {
             enum Period: String, Codable { case two = "2h", five = "5h", day, week, month }
-            let name: Period, left: Double
+            let name: Period
+            var left: Double
             var reset: Double?, guess: Bool?
         }
         let id, name, face: String, ready: Bool
         var state: String?, lead: Bool?, wins: [Win]?
         let models: [Model]
+        struct Balance: Codable, Equatable { var left: Double?, unit: String?, at: Double?, note: String? }
+        struct Reading: Codable, Equatable { var at: Double?, need: Bool?, none: Bool? }
+        struct Failure: Codable, Equatable { var at: Double?, why: String? }
+        var kind: String?, plan: String?, money: Balance?, spent: Double?, quota: Reading?
+        var refreshing: Bool?, refreshError: Failure?, days: [Double]?
     }
+    var quota: Bool?
     var sendId: Bool?
     var font: String?
     var mac: Computer, lang: DeskLanguage, water: String?, night: Bool
@@ -343,6 +350,7 @@ enum Methods {
     struct Jobs: Decodable { let jobs: [DeskTalk.Work]; var more: Bool? }
     struct JobPage: Encodable { let talk: String; var before: String? }
     static let jobs = Method<JobPage,Jobs>("desk.jobs")
+    static let checkQuota = Method<ItemID,Empty>("member.check")
     static let open = Method<Language,Desktop>("desk.open")
     static let close = Method<Empty,Empty>("desk.close")
     static let thread = Method<Thread,Page>("desk.thread")

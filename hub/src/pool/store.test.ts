@@ -209,12 +209,12 @@ describe("同步提交", () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "pool-commit-"));
     return new Store(dir, () => {});
   };
-  it("新建、改名和换目录马上可见，缺项目的记录保留并报告", () => {
+  it("新建、改名和换目录马上可见，缺项目的记录保留并报告", async () => {
     const store = setup(), open = () => new Store(dir, () => {});
-    const ctx = { store, o: { env: {}, accounts: { members: () => [{ id: "claude", harness: "claude" }] } } } as never;
+    const ctx = { store, asks:[], o: { push:vi.fn(), env: {}, accounts: { members: () => [{ id: "claude", harness: "claude" }] } } } as never;
     const { project } = makeProject(ctx, { path: dir, boss: "claude" });
     expect(open().project(project.id)?.id).toBe(project.id);
-    setProject(ctx, { id: project.id, name: "next", path: path.join(dir, "threads") });
+    await setProject(ctx, { id: project.id, name: "next", path: path.join(dir, "threads") });
     expect(open().project(project.id)).toMatchObject({ name: "next", path: fs.realpathSync(path.join(dir, "threads")) });
     store.saveTalk(saved("missing"), true, true);
     const log = vi.fn();

@@ -375,8 +375,8 @@ import XCTest
         client.answer("q", ok: true); client.answer("q", ok: true, picks: []); client.answer("own", ok: true); client.answer("long", ok: true); client.answer("没有", ok: true)
         XCTAssertNil(mac.wire.last("answer"))
         client.answer("q", ok: true, picks: ["下面"]); XCTAssertEqual(mac.wire.last("answer")?["picks"] as? [String], ["下面"])
-        // 旧列表还在路上：刚答的不能再冒出来
-        mac.wire.say(["t": "asks", "list": mac.asks]); XCTAssertFalse(client.snap.asks.contains { $0.id == "q" })
+        // 旧列表仍在路上，卡还在，但不能再发一次
+        mac.wire.say(["t": "asks", "list": mac.asks]); XCTAssertTrue(client.snap.asks.contains { $0.id == "q" })
         client.answer("q", ok: true, picks: ["上面"]); client.answer("run", ok: true)
         let sent = mac.wire.got.filter { $0["t"] as? String == "answer" }
         XCTAssertEqual(sent.map { $0["id"] as? String }, ["q", "run"]); XCTAssertNil(sent[1]["picks"])
@@ -384,13 +384,13 @@ import XCTest
     /** 电脑没收这次回答，把还等着的换个编号重新给：要能再冒出来。 */
     func testRefusedAnswerComesBack() {
         mac.asks = [["id": "a", "who": "c", "title": "npm test"]]; live()
-        client.answer("a", ok: true); XCTAssertTrue(client.snap.asks.isEmpty)
+        client.answer("a", ok: true); XCTAssertEqual(client.snap.asks.first?.id,"a")
         mac.wire.say(["t": "asks", "list": [["id": "a2", "who": "c", "title": "npm test", "desktopOnly": true]]])
         XCTAssertEqual(client.snap.asks.map(\.id), ["a2"])
     }
     func testAnswersNeedALiveLink() {
         mac.asks = [["id": "a", "who": "c", "title": "x"]]; live(); let w = mac.wire
-        client.background(); client.answer("a", ok: true); XCTAssertNil(w.last("answer"))
+        client.background(); XCTAssertFalse(client.answer("a", ok: true)); XCTAssertNil(w.last("answer"))
     }
     func testWatchSurvivesReconnect() {
         live(); client.watch("t1"); mac.wire.drop(); clock.pass(500)
@@ -540,5 +540,155 @@ extension ClientTests {
         mac.wire.say(["t": "look", "display": "2", "w": 1440, "h": 900, "link": "relay"])
         mac.wire.jpeg()
         XCTAssertEqual(acks.count, 1)
+    }
+}
+
+extension ClientTests {
+    func testApprovalRetryAndOldServer() {
+        mac.asks = [["id":"old","who":"Codex","title":"build"],["id":"new","who":"Codex","title":"build","area":"Weather"]]
+        live()
+        client.answer("old",ok:true,keep:"always")
+        client.answer("new",ok:false,keep:"talk")
+        XCTAssertNil(mac.wire.last("answer"))
+        client.answer("new",ok:true,keep:"talk")
+        XCTAssertEqual(mac.wire.last("answer")?["keep"] as? String,"talk")
+        clock.pass(2999)
+        client.answer("new",ok:true)
+        XCTAssertEqual(mac.wire.got.filter { $0["t"] as? String == "answer" }.count,1)
+        clock.pass(1)
+        client.answer("new",ok:true)
+        client.answer("old",ok:false)
+        let sent=mac.wire.got.filter { $0["t"] as? String == "answer" }
+        XCTAssertEqual(sent.count,3)
+        XCTAssertNil(sent.last?["keep"])
+        XCTAssertEqual(sent.last?["ok"] as? Bool,false)
+    }
+}
+
+extension ClientTests {
+    func testTwentyApprovalsWithoutRetry() {
+        live()
+        let gate = client.gate
+        let other = ["id":"z","talk":"two","who":"Codex","title":"other"]
+        var received = [String]()
+        for i in 0..<20 {
+            let id = "a\(i)"
+            let row = ["id":id,"talk":"one","who":"Codex","title":String(repeating:"x",count:60)+id,"detail":String(repeating:"echo local sample\n",count:100)]
+            func refresh(_ rows:[[String:String]]) {
+                mac.wire.say(["t":"asks","list":rows])
+                gate.update(client.snap.asks.filter { $0.talk == "one" },live:true)
+            }
+            refresh([row,other])
+            gate.measured(id,clipped:true)
+            clock.pass(400)
+            refresh([other,row])
+            gate.down(id,.allow)
+            XCTAssertEqual(gate.up(id,.allow),.answer(ok:true,picks:nil))
+            client.answer(id,ok:true)
+            XCTAssertTrue(client.snap.asks.contains { $0.id == id })
+            // 第十条回执晚到，仍只发一次。
+            if i == 9 { clock.pass(1500) }
+            let packets = mac.wire.got.filter { $0["t"] as? String == "answer" && $0["id"] as? String == id }
+            XCTAssertEqual(packets.count,1)
+            clock.pass(300)
+            received.append(mac.wire.last("answer")?["id"] as? String ?? "")
+            clock.pass(300)
+            refresh([other])
+            XCTAssertTrue(gate.cards.isEmpty)
+            clock.pass(i == 9 ? 2500 : 4000)
+        }
+        XCTAssertEqual(received,(0..<20).map { "a\($0)" })
+        XCTAssertEqual(mac.wire.got.filter { $0["t"] as? String == "answer" }.count,20)
+    }
+}
+
+extension ClientTests {
+    func testChangeApprovalAfterResume() {
+        mac.asks = [["id":"a","who":"Codex","title":"build","talk":"one"]]
+        live()
+        let wire = mac.wire
+        XCTAssertTrue(client.answer("a", ok:true))
+        client.background()
+        clock.pass(300)
+        client.foreground()
+        wire.say(["t":"asks","list":mac.asks])
+        clock.pass(400)
+        client.answer("a", ok:false)
+        clock.pass(1000)
+        XCTAssertTrue(client.answer("a", ok:true))
+        clock.pass(1700)
+        XCTAssertEqual(wire.got.filter { $0["t"] as? String == "answer" }.compactMap { $0["ok"] as? Bool }, [true,false,true])
+    }
+}
+
+extension ClientTests {
+    func testPendingApprovalAcrossPages() throws {
+        mac.asks = [["id":"a","who":"Codex","title":"build","talk":"one","area":"Weather"]]
+        live()
+        let gate = client.gate
+        let rows = client.snap.asks
+        gate.update(rows,live:true)
+        clock.pass(400)
+        XCTAssertEqual(gate.up("a",.keep("talk"),voice:true),.answer(ok:true,picks:nil))
+        XCTAssertTrue(client.answer("a",ok:true,keep:gate.card("a")?.keep))
+        let delivery = try XCTUnwrap(gate.card("a")?.delivery)
+        let start = delivery.sentAt
+        gate.update([],live:true)
+        gate.update(rows,live:true)
+        XCTAssertTrue(gate.card("a")?.delivery === delivery)
+        XCTAssertTrue(delivery.answered)
+        client.background()
+        gate.update([],live:false)
+        XCTAssertTrue(delivery.answered)
+        client.foreground()
+        mac.wire.say(["t":"asks","list":mac.asks])
+        gate.update(client.snap.asks,live:true)
+        XCTAssertTrue(gate.card("a")?.delivery === delivery)
+        XCTAssertTrue(delivery.failed)
+        clock.pass(400)
+        XCTAssertEqual(gate.up("a",.deny,voice:true),.answer(ok:false,picks:nil))
+        XCTAssertTrue(client.answer("a",ok:false,keep:gate.card("a")?.keep))
+        gate.timeout("a",sentAt:start)
+        XCTAssertTrue(delivery.answered)
+        XCTAssertFalse(delivery.allowed)
+        XCTAssertNil(mac.wire.last("answer")?["keep"])
+    }
+}
+
+extension ClientTests {
+    func testSavingApprovalBlocksChanges() throws {
+        mac.asks = [["id":"a","who":"Codex","title":"build","talk":"one","area":"Weather"]]
+        live()
+        let gate = client.gate
+        gate.update(client.snap.asks,live:true)
+        gate.flip("a",true)
+        let card = try XCTUnwrap(gate.card("a"))
+        XCTAssertTrue(client.answer("a",ok:true,keep:"always"))
+        let sentAt = card.sentAt
+        func refresh(_ busy:Bool) {
+            var list = mac.asks
+            if busy { list[0]["busy"] = true }
+            mac.wire.say(["t":"asks","list":list])
+            gate.update(client.snap.asks,live:true)
+            clock.pass(400)
+        }
+        refresh(true)
+        clock.pass(3001)
+        gate.timeout("a",sentAt:sentAt)
+        XCTAssertFalse(card.delivery.failed)
+        XCTAssertEqual(gate.up("a",.deny,voice:true),.nothing)
+        XCTAssertFalse(client.answer("a",ok:false))
+        client.background()
+        client.foreground()
+        refresh(true)
+        XCTAssertFalse(client.answer("a",ok:false))
+        XCTAssertEqual(mac.wire.got.filter { $0["t"] as? String == "answer" }.count,1)
+        refresh(false)
+        let retry = try XCTUnwrap(gate.card("a"))
+        XCTAssertTrue(retry.open)
+        XCTAssertEqual(retry.number,card.number)
+        XCTAssertEqual(retry.preview,card.preview)
+        XCTAssertTrue(retry.failed)
+        XCTAssertTrue(client.answer("a",ok:true,keep:"always"))
     }
 }

@@ -86,9 +86,17 @@ function onPhone(ws: WebSocket): void {
     else if (m.t === "rest") { s.rests++; toHost({ t: "stop" }); }
     else if (m.t === "bye") { s.byes++; toHost({ t: "stop" }); }
     else if (m.t === "watch") { s.watches.push(m.talk); const t = s.talks.find((x) => x.id === m.talk); if (t) toPhone({ t: "detail", talk: { ...t, steps: [{ verb: "read", what: "src/home.tsx", ok: true }], all: t.jobs, last: "排好了" } }); }
-    else if (m.t === "look") { s.looks.push(m); s.offset = s.serial; if (m.display) s.display = m.display; if (m.quality) s.quality = m.quality; start(); }
+    else if (m.t === "look") {
+      if (s.asks.length) toPhone({t:"asks",list:s.asks});
+      s.looks.push(m); s.offset = s.serial; if (m.display) s.display = m.display; if (m.quality) s.quality = m.quality; start();
+    }
     else if (m.t === "answer") {
-      s.answers.push({ id: m.id, ok: m.ok, picks: m.picks });
+      s.answers.push({ id: m.id, ok: m.ok, picks: m.picks, keep: m.keep });
+      if (m.id === "lost") return;
+      if (m.id.startsWith("saving-")) {
+        s.asks = s.asks.map(a => a.id === m.id ? {...a,busy:true} : a);
+        return toPhone({t:"asks",list:s.asks});
+      }
       s.asks = s.asks.filter((a) => a.id !== m.id); toPhone({ t: "asks", list: s.asks });
     }
   });

@@ -160,3 +160,65 @@ it("手机传上去的文件只写原名，自己带短横线的名字不动", (
   expect(F.fileName("/x/pasted/ba3f89ad-a5b6-43be-b71d-785d3f772105-断线前挂上的.bin")).toBe("断线前挂上的.bin");
   expect(F.fileName("/x/2026-12-25-会议.md")).toBe("2026-12-25-会议.md");
 });
+
+it("额度按可用和最紧窗口排序，估算、用完和没有数据分开", async () => {
+  const { quotaBoard, speech, percent, quotaValue, canRefresh } = await import("./quota");
+  const d = desk(), m = d.members[0];
+  expect(canRefresh(d)).toBe(false);
+  expect(percent(F.quotaOf(m))).toBe("—");
+  expect(speech(m)).not.toContain("0%");
+  expect(percent(.01)).toBe("<0.1%");
+  m.wins = [{ name:"5h",left:67,reset:NOW },{ name:"week",left:12,reset:NOW,guess:true }];
+  expect(speech(m)).toContain("12%");
+  expect(speech(m)).toContain("预计");
+  const board = quotaBoard([{...m,ready:false,id:"off"},m,{...d.members[1],wins:[{name:"day",left:0,reset:NOW}]}]);
+  expect(board.subs.map(x => x.id)).toEqual(["claude","codex","off"]);
+  expect(board.summary).toContain("用完了");
+  base.language("en");
+  expect(quotaValue(0)).toBe("Used up");
+  expect(speech(m)).toContain("12% left");
+  expect(quotaBoard([{...m,kind:"api",money:{unit:"USD",left:0}}]).apis[0].money?.left).toBe(0);
+});
+
+it("额度按本地日期、半小时和语言缩写", async () => {
+  const {quotaTime,stale,tokenCount} = await import("./quota");
+  base.language("zh");
+  const now = new Date(2026,11,30,23,59);
+  expect([30,31,32,37,39].map(day => quotaTime(+new Date(2026,11,day,9),now))).toEqual(["09:00","明天 09:00","周五 09:00","1月6日","1月8日"]);
+  expect(stale(1,1800000)).toBe(false);
+  expect(stale(1,1800001)).toBe(true);
+  expect([tokenCount(13000),tokenCount(240000000)]).toEqual(["1.3 万","2.4 亿"]);
+  expect([tokenCount(13000,true),tokenCount(240000000,true)]).toEqual(["13K","240M"]);
+});
+it("搜索去掉围栏、表格和标题记号，长文保留命中", async () => {
+  const {snippet} = await import("./search");
+  const hit = snippet("## 标题\n| --- |\n```js\n" + "正文".repeat(80) + "**Codex**\n```","codex");
+  expect(hit.plain).not.toMatch(/[|#*`-]|js/);
+  expect(hit.match).toBe("Codex");
+  expect(hit.before.length).toBeLessThan(8);
+  expect(snippet("**标题**","标题").plain).toBe(snippet("标题","标题").plain);
+});
+
+it("额度按展示成员各发一次 id，跳过刷新中，单家失败不阻断，禁止连点", async () => {
+  const {quotaBoard,QuotaRefresh} = await import("./quota");
+  const [a,b] = desk().members;
+  const {rows} = quotaBoard([a,{...b,kind:"api"},{...a,id:"busy",refreshing:true},{...b,id:"hidden",state:"missing"},a]);
+  const refresh = new QuotaRefresh();
+  const send = vi.fn(async ({id}: {id:string}) => { if (id === a.id) throw Error(); });
+  const first = refresh.run(rows,send);
+  expect(refresh.busy(rows)).toBe(true);
+  await refresh.run(rows,send);
+  await first;
+  expect(send.mock.calls).toEqual([[{id:a.id}],[{id:b.id}]]);
+  expect(refresh.failed).toBe(false);
+  expect(refresh.busy(rows)).toBe(false);
+  expect(refresh.busy([{...a,refreshing:true},b])).toBe(true);
+  refresh.sync(rows);
+  expect(refresh.busy([{...a,refreshing:true},b])).toBe(false);
+  await refresh.run(rows,async () => { throw Error(); });
+  expect(refresh.failed).toBe(true);
+  const empty = new QuotaRefresh();
+  await empty.run([{...a,refreshing:true}],send);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(empty.failed).toBe(false);
+});

@@ -4,7 +4,7 @@ import SwiftUI
 import UIKit
 
 @MainActor final class Demo {
-    enum Shot: String { case overview, empty, lanes, more, moreDark, clarity, dark, macLocked, unlock, wrong, cut, catching, pair, pairoff, queued, source, nofiles, nojobs, nochats, menu, compose, sidebar, computer, idle, arrival, locked, curtain, frozen, home, first, scan, paste, connecting, wait, live, touch, keyboard, asks, open, choice, multi, progress, detail, lost, away, settings, guide, denied, viewonly }
+    enum Shot: String { case quota, oldQuota, overview, empty, lanes, more, moreDark, clarity, dark, macLocked, unlock, wrong, cut, catching, pair, pairoff, queued, source, nofiles, nojobs, nochats, menu, compose, sidebar, computer, idle, arrival, locked, curtain, frozen, home, first, scan, paste, connecting, wait, live, touch, keyboard, asks, open, choice, multi, progress, detail, lost, away, settings, guide, denied, viewonly }
     let shot: Shot, water: String, macs: [Mac]
     private var talks: [Talk] = [], en: Bool
 
@@ -16,6 +16,13 @@ import UIKit
         return Demo(shot, water: water)
     }
     /** 截横屏用：模拟器没有转屏的命令，应用自己转。 */
+    #if DEBUG && targetEnvironment(simulator)
+    var demoApproval: String? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of:"-approval"), args.indices.contains(i+1) else { return nil }
+        return args[i+1]
+    }
+    #endif
     static var sideways: Bool { ProcessInfo.processInfo.arguments.contains("-side") }
 
     init(_ shot: Shot, water: String) {
@@ -61,9 +68,20 @@ import UIKit
         if shot == .viewonly { s.inputAllowed = false }
         if [.asks, .open, .choice, .multi, .progress, .detail].contains(shot) { s.asks = asks() }
         if shot == .keyboard { s.asks = asks() }
+        #if DEBUG && targetEnvironment(simulator)
+        if demoApproval == "long" || demoApproval == "expanded" {
+            s.asks[0].detail = (1...80).map { "node preview.js --day \($0) --local" }.joined(separator:"\n")
+        }
+        if demoApproval == "three" {
+            s.asks[0].detail = "node preview.js --day 1\nnode preview.js --day 2\nnode preview.js --day 3"
+        }
+        if demoApproval == "settings" { s.asks = asks() }
+        if demoApproval == "other" { s.asks = Array(s.asks.prefix(1)) }
+        #endif
         m.changed(s)
         MoreDemo.show(m)
         switch shot {
+        case .quota, .oldQuota: m.panel = .quota
         case .arrival:
             #if DEBUG && targetEnvironment(simulator)
             if ProcessInfo.processInfo.arguments.contains("-tour") {
@@ -123,7 +141,7 @@ import UIKit
     }
 
     private func asks() -> [Ask] {
-        let install = Ask(id: "a1", who: "Codex", title: en ? "Request to run a command" : "请求运行此命令", detail: "npm install date-fns --save", talk: "t1", project: en ? "Build the weekly card" : "写七天天气卡片", why: en ? "Calculate weekdays. The project has no date library yet." : "计算星期几要用，项目里还没有日期库", face: "codex", by: .init(name: "Claude", face: "claude"), task: en ? "Build the weekly card" : "写七天天气卡片")
+        let install = Ask(id: "a1", who: "Codex", title: en ? "Request to run a command" : "请求运行此命令", detail: "npm install date-fns --save", talk: "t1", project: en ? "Build the weekly card" : "写七天天气卡片", why: en ? "Calculate weekdays. The project has no date library yet." : "计算星期几要用，项目里还没有日期库", face: "codex", by: .init(name: "Claude", face: "claude"), task: en ? "Build the weekly card" : "写七天天气卡片", area:en ? "Weather":"天气小站")
         let deploy = Ask(id: "a2", who: "Claude", title: en ? "Build the preview and put it on the test server" : "把预览版构建好，放到测试服务器上",
                          detail: "rm -rf dist .cache/preview && npm run build -- --mode preview --out dist/preview && rsync -az --delete --exclude node_modules dist/preview/ staging.example.com:/srv/www/weather/preview/ && ssh staging.example.com 'cd /srv/www/weather && ./bin/reload --only preview && tail -n 40 logs/preview.log' && curl -fsS https://staging.example.com/preview/health | jq .status",
                          talk: "t2", project: en ? "Weather" : "天气小站", why: en ? "The preview needs a fresh build, and the old files get in the way." : "预览要用新的构建，旧文件会挡着。")
@@ -160,7 +178,7 @@ import UIKit
         var d = t
         d.steps = [Step(verb: "read", what: "src/pages/home.tsx", ok: true), Step(verb: "edit", what: "src/cards/week.tsx", ok: true), Step(verb: "search", what: "formatDay in src/", ok: true), Step(verb: "run", what: "vitest run src/cards")]
         d.all = t.jobs.map { j in var k = j; if j.state == .done { k.result = en ? "“This week”, “Next seven days” and “The week ahead”. The second one says the most." : "「这一周」「接下来七天」「往后看七天」。第二个说得最清楚。" }; return k }
-        d.last = en ? "The seven-day card is laid out and the dates line up. Codex needs your OK to install a date library before I can finish the time zone check." : "七天的卡片排好了，日期也对得上。Codex 要装一个日期库，等你点头，装好以后我再把时区那一项核对完。"
+        d.last = en ? "The seven-day card is laid out and the dates line up. Codex needs your OK to install a date library before I can finish the time zone check." : "七天的卡片排好了，日期也对得上。Codex 要装一个日期库，等你确认，装好以后我再把时区那一项核对完。"
         return d
     }
 }
@@ -268,3 +286,25 @@ struct Gallery: View {
     }
 }
 #endif
+
+extension Demo {
+    func quotaSample(_ desk: inout Desktop, now: Double) {
+        guard shot != .oldQuota else { return }
+        desk.quota = true
+        for i in desk.members.indices {
+            desk.members[i].kind = "sub"
+            desk.members[i].quota = .init(at: now)
+            desk.members[i].wins = nil
+        }
+        desk.members[0].plan = "Max"
+        desk.members[0].wins = [.init(name: .five, left: 76, reset: now + 7200000), .init(name: .week, left: 64, reset: now + 259200000)]
+        desk.members[1].plan = "Pro"
+        desk.members[1].wins = [.init(name: .five, left: 58, reset: now + 3600000), .init(name: .week, left: 12, reset: now + 86400000)]
+        desk.members[1].days = [31000,48000,23000,18000,64000,55000,13000]
+        desk.members[2].plan = "Ultra"
+        desk.members[2].wins = [.init(name: .day, left: 0, reset: now + 14400000, guess: true)]
+        desk.members[3].quota?.need = true
+        desk.members[4].kind = "api"
+        desk.members[4].money = .init(left: 18.42, unit: "USD", at: now)
+    }
+}

@@ -9,7 +9,7 @@ NAME="群游"; EXE="SharkPool"; ID="local.sharkpool"; VERSION="$(node -p "requir
 export SHARK_BUILD="${SHARK_BUILD:-$(date +%Y%m%d.%H%M)}"
 ELECTRON="$ROOT/node_modules/electron/dist/Electron.app"; OUT="${SHARK_OUT:-$ROOT/dist/$NAME.app}"; PY="${PYTHON:-/opt/homebrew/bin/python3}"
 [[ "$OUT" == *.app && "$OUT" != -* ]] || { echo "输出路径须以 .app 结尾"; exit 1; }
-helpers=(input own web power clip)
+helpers=(input own web power clip glance)
 # 新版 Electron 装依赖时不带本体，第一次用到才下载
 [ -d "$ELECTRON" ] || node node_modules/electron/install.js || true
 [ -d "$ELECTRON" ] || { echo "找不到 Electron，先运行 npm install"; exit 1; }

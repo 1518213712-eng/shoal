@@ -1,11 +1,11 @@
 import { S, project } from "../state";
 import { type DraftValue, draftPrefix, makeDraftStorage } from "../drafts";
 import { modeOf } from "../mode";
-import { target, asking, ui } from "../act";
+import { target, asking } from "../act";
 import { who, editor, grow, drawBox } from "./composer";
 import { newSendId, type Mode } from "../../../product/contract";
 import { $ } from "../bits";
-import { REST, yields, slipped } from "../hands";
+
 import { link, A } from "../live";
 import { toast } from "./notice";
 import { t as tr } from "../../../product/i18n";
@@ -142,6 +142,7 @@ export function saveDraft(id: string, text: string, files: string[], route = dra
 }
 export function forgetDraft(id: string) {
   drafts.delete(id);
+  cursors.delete(id);
   draftStore.delete(id);
   if (draftId === id) unsavedVersion = undefined;
   updateSaving();
@@ -167,7 +168,7 @@ export function startingMode(): Mode {
 
 // 有事等你点头时，输入框让不让给它，规则在 hands.ts
 export const typing = { typedAt: -Infinity, handedAt: -Infinity };
-let resting = 0;
+const cursors = new Map<string, [number, number, number, HTMLTextAreaElement["selectionDirection"]]>();
 export const written = (d?: { text: string; files: string[] }) => !!d && (!!d.text.trim() || !!d.files.length);
 export const inBox = () => ({ text: $<HTMLTextAreaElement>("#text").value, files: S.files });
 /** 等在这段对话里的那一条，和框里是谁没关系。 */
@@ -179,16 +180,6 @@ export const boxAsk = () => {
 };
 /** 有事在等，但框里写着别的，没让。 */
 export const holding = () => !!waiting() && !boxAsk() && written(inBox());
-/** 只差手停下来：到时候再看一次。 */
-const whenStill = () => {
-  clearTimeout(resting);
-  resting = window.setTimeout(
-    () => {
-      ui.dirty = "all";
-    },
-    Math.max(0, typing.typedAt + REST - performance.now()) + 20,
-  );
-};
 // 旧草稿里的收件模式可能已经在另一端切过。续聊以后台为准，新稿只认自己的项目和入口。
 function syncRoute() {
   const k = target().of;
@@ -201,24 +192,16 @@ function syncRoute() {
 
 export function syncDraft() {
   // 后台数据尚未载入时不要用空项目覆盖本机已经保存的草稿。
-  if (!project().id || !link.on) return;
-  // 从旧对话里另起话题时，已输入的文字、附件和收件人作为同一份草稿移动。
-  const task = project().id + "/" + (S.talk ?? ""),
-    a = waiting(),
-    own = a ? task + "/" + a.id : "",
-    now = performance.now();
-  const here = draftId === task || draftId.startsWith(task + "/"),
-    draft = written(draftId === task ? inBox() : drafts.get(task));
-  const give = !!own && yields({ here, mine: draftId === own, draft, typed: typing.typedAt, now }),
-    next = give ? own : task;
-  if (own && !give && !draft) whenStill();
+  if (!project().id || (!link.on && !link.ever)) return;
+  // 请求始终用自己的回复区，聊天草稿不能变成拒绝理由。
+  const next = project().id + "/" + (S.talk ?? "");
   if (next === draftId) {
     syncRoute();
     saveDraft(draftId, inBox().text, S.files, routeState.lastTarget);
     routeState.lastTarget = draftTarget();
     return;
   }
-  typing.handedAt = give && here ? now : -Infinity;
+  typing.handedAt = -Infinity;
   openDraft(next);
 }
 /** 手没停，是界面自己换了去处：框里的字跟过去接着写，不留在原处。 */
@@ -234,7 +217,10 @@ export function openDraft(next: string) {
   const field = $<HTMLTextAreaElement>("#text");
   editor.expandedDraft = false;
   // 即使输入框为空，也要保存收件人、模型、模式和推理强度。切到设置、技能或项目首页后回来时仍沿用这份选择。
-  if (draftId) saveDraft(draftId, field.value, S.files, routeState.lastTarget);
+  if (draftId) {
+    cursors.set(draftId,[field.selectionStart,field.selectionEnd, field.scrollTop, field.selectionDirection]);
+    saveDraft(draftId, field.value, S.files, routeState.lastTarget);
+  }
   retryDrafts();
   const saved = savedDraft(next);
   drafts.delete(next);
@@ -255,6 +241,11 @@ export function openDraft(next: string) {
   unsavedVersion = draftStore.unsaved(next) ? activeVersion : undefined;
   updateSaving();
   grow(field);
+  const cursor = cursors.get(next);
+  if (cursor) {
+    field.setSelectionRange(cursor[0], cursor[1], cursor[3]);
+    field.scrollTop = cursor[2];
+  }
   for (const [key, old] of drafts) {
     const [p, k, q] = key.split("/");
     if (q && !A.asks.some((a) => a.id === q)) {
@@ -292,14 +283,8 @@ document.addEventListener("input", (e) => {
   if (t.id !== "text") return;
   stir();
   typing.typedAt = performance.now();
-  // 刚让出去就敲进来的几个字，还给正写着的那句
-  if (boxAsk() && slipped(typing.handedAt, typing.typedAt)) carry(draftId.split("/").slice(0, 2).join("/"));
   grow(t);
   saveDraft(draftId, t.value, S.files, routeState.lastTarget);
   drawBox();
-  // 框里有没有字，决定卡片上要不要多一行；删空了等手停下来再让
-  if (waiting()) {
-    drawAsk();
-    if (!boxAsk() && !holding()) whenStill();
-  }
+  if (waiting()) drawAsk();
 });

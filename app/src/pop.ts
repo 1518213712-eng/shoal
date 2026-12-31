@@ -7,33 +7,47 @@ export const popOpen = (el?: HTMLElement) => !!from && (!el || el === from || (!
 function goal() {
   const inner = $("#pop .in"), f = from!, dock = f.closest("#box"), all = f.closest("#dock"), b = f.getBoundingClientRect();
   let o = (dock ?? f).getBoundingClientRect();
-  const w = inner.offsetWidth, h = Math.min(inner.scrollHeight, innerHeight - 24), up = !!dock || b.bottom + h + 16 > innerHeight;
+  inner.style.maxHeight = "";
+  const w = inner.offsetWidth, natural = inner.scrollHeight;
+  const above = o.top - 20, below = innerHeight - b.bottom - 20;
+  const up = above >= natural && !!dock || below < natural && above > below;
+  const h = Math.min(natural, Math.max(160, up ? above : below), innerHeight - 24);
+  inner.style.maxHeight = h + "px";
   if (dock && all && all.getBoundingClientRect().top > h + 60) o = all.getBoundingClientRect(); // 有确认在等时，弹窗让到它上面
   const left = Math.max(10, Math.min(innerWidth - 10 - w, b.right - w > o.left + o.width / 2 ? b.right - w : b.left));
-  return { left, top: up ? Math.max(12, (dock ? o.top : b.top) - h - 10) : b.bottom + 8, w, h, up };
+  return { left, top: up ? Math.max(12, (dock ? o.top : b.top) - h - 8) : Math.min(innerHeight - h - 12, b.bottom + 8), w, h, up };
 }
 const put = (l: number, t: number, w: number, h: number, r: number) => { const s = $("#pop").style; s.left = `${l}px`; s.top = `${t}px`; s.width = `${w}px`; s.height = `${h}px`; s.borderRadius = `${r}px`; };
 
-export function openWith(el: HTMLElement, k: string, html: string) {
+export function fitRecipients() {
+  if (!from || key !== "who") return;
+  const g = goal();
+  $("#pop").classList.toggle("up", g.up);
+  put(g.left, g.top, g.w, g.h, 20);
+}
+
+export function openWith(el: HTMLElement, k: string, html: string, keepFocus = false) {
   clearTimeout(timer);
   const p = $("#pop"), fresh = p.hidden || from !== el;
   const keyboard = fresh && el.matches(":focus-visible");
   from = el; key = k;
   el.setAttribute("aria-expanded", "true");
   p.inert = false;
-  p.dataset.owner = el.id || el.dataset.pop || k;
+  p.dataset.owner = el.id || el.dataset.pop || el.dataset.act || k;
   p.setAttribute("aria-label", el.getAttribute("aria-label") || el.title || el.textContent?.trim() || k);
   const was = fresh ? "" : $("#pop .glide")?.style.cssText ?? "";
   p.hidden = false; p.setAttribute("role", k ? "dialog" : "menu"); p.dataset.key = k;
   $("#pop .in").innerHTML = `<i class="glide" aria-hidden="true"></i>${html}`;
   const g = goal();
   p.classList.toggle("up", g.up);
-  if (fresh) { p.classList.remove("open"); p.style.transition = "none"; void p.offsetWidth; p.style.transition = ""; }
+  if (fresh && !p.getAnimations().length) { p.classList.remove("open"); p.style.transition = "none"; void p.offsetWidth; p.style.transition = ""; }
   p.classList.add("open");
-  put(g.left, g.top, g.w, g.h, 22);
+  put(g.left, g.top, g.w, g.h, 20);
+  const b = el.getBoundingClientRect();
+  p.style.transformOrigin = Math.max(0,Math.min(g.w,b.left+b.width/2-g.left))+"px "+(g.up?"bottom":"top");
   const g0 = $("#pop .glide"); if (was) { g0.style.cssText = was; void g0.offsetWidth; } // 换了选中项：玻璃块从旧的滑到新的
   glideTo(p.querySelector(".on"));
-  if (keyboard) (p.querySelector<HTMLElement>("button.on:enabled") ?? p.querySelector<HTMLElement>("button:enabled, input:enabled"))?.focus({preventScroll:true});
+  if (!keepFocus && (keyboard || fresh || !p.contains(document.activeElement))) (p.querySelector<HTMLElement>("button.on:enabled") ?? p.querySelector<HTMLElement>("button:enabled, input:enabled"))?.focus({preventScroll:true});
 }
 /** 里面的内容变了：框接着变到新大小，分段开关的玻璃块从旧位置滑过去。 */
 export function reopen(html: (key: string) => string) {
@@ -41,7 +55,7 @@ export function reopen(html: (key: string) => string) {
   const was = $("#pop .th")?.style.getPropertyValue("--k"), had = document.activeElement?.closest("#pop") ? [...document.querySelectorAll("#pop button")].indexOf(document.activeElement as HTMLButtonElement) : -1;
   if (!from.isConnected) from = document.querySelector<HTMLElement>(`[data-panel="${key}"]`);
   if (!from) return;
-  openWith(from, key, html(key));
+  openWith(from, key, html(key), key === "who" && document.activeElement?.id === "text");
   if (had >= 0) document.querySelectorAll<HTMLElement>("#pop button")[had]?.focus({ preventScroll: true });
   const th = $("#pop .th"), now = th?.style.getPropertyValue("--k");
   if (th && was && was !== now && !matchMedia("(prefers-reduced-motion:reduce)").matches) th.animate([{ translate: `${Number(was) * 100}% 0` }, { translate: `${Number(now) * 100}% 0` }], { duration: 380, easing: "cubic-bezier(.22,1,.36,1)" });
@@ -58,10 +72,9 @@ export function closePop(back = false) {
   if (back && from.isConnected) from.focus({preventScroll:true});
   from = null; key = "";
   clearTimeout(timer);
-  timer = window.setTimeout(sweep, 600);
+  if (!p.getAnimations().length) end();
+  else timer = window.setTimeout(end, 220);
 }
-/** 兜底：过渡被打断时也收得掉；还在动就再等等，不中途掐断。 */
-const sweep = () => { if (from) return; if ($("#pop").getAnimations().length) { timer = window.setTimeout(sweep, 300); return; } end(); };
 const end = () => {
   if (from) return;
   clearTimeout(timer);
@@ -86,21 +99,44 @@ export function initPop() {
   const over = (e: Event) => { const b = (e.target as HTMLElement).closest?.("li button, [data-opt], .line"); if (b) glideTo(b); };
   p.addEventListener("pointerover", over); p.addEventListener("focusin", over);
   p.addEventListener("pointerleave", () => glideTo(p.querySelector(".on")));
+  let prefix = "", typedAt = 0;
   p.addEventListener("keydown", (e) => {
     const list = [...p.querySelectorAll<HTMLElement>("button:enabled, input:enabled, [role=slider]")], i = list.indexOf(document.activeElement as HTMLElement);
     if (e.isComposing) return;
+    const back = list.find(el => el.matches(".backto"));
+    if (back && (e.key === "Escape" || e.key === "ArrowLeft")) {
+      e.preventDefault();
+      e.stopPropagation();
+      back.click();
+      return;
+    }
+    if (e.key === "F6") { e.preventDefault(); return; }
     if (e.key === "Tab" && list.length) {
       e.preventDefault();
       list[(i + (e.shiftKey ? -1 : 1) + list.length) % list.length]?.focus();
       return;
     }
     if ((e.target as Element).matches("input,textarea,[contenteditable=true]")) return;
+    if (e.key.length === 1 && e.key.trim() && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      const now = performance.now();
+      prefix = (now - typedAt < 600 ? prefix : "") + e.key.toLocaleLowerCase();
+      typedAt = now;
+      const matches = (s: string) => list.find(el => el.textContent?.trim().toLocaleLowerCase().startsWith(s));
+      const first = matches(prefix) ?? matches(prefix = e.key.toLocaleLowerCase());
+      if (first) { e.preventDefault(); first.focus(); }
+      return;
+    }
     const slider = (e.target as HTMLElement).closest<HTMLElement>(".effort");
     if (slider && (e.key === "Home" || e.key === "End")) {
       e.preventDefault(); return setEffort(slider, e.key === "Home" ? 0 : top(slider));
     }
     if (slider && /^Arrow(Left|Right|Up|Down)$/.test(e.key)) { e.preventDefault(); return setEffort(slider, position(slider) + (/Right|Up/.test(e.key) ? 1 : -1)); }
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); list[(i + (e.key === "ArrowDown" ? 1 : -1) + list.length) % list.length]?.focus(); }
+    if (e.key === "Home" || e.key === "End") {
+      e.preventDefault();
+      list[e.key === "Home" ? 0 : list.length - 1]?.focus();
+      return;
+    }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); list[((i < 0 && e.key === "ArrowUp" ? 0 : i) + (e.key === "ArrowDown" ? 1 : -1) + list.length) % list.length]?.focus(); }
   });
   // 推理强度：按住拖，松手吸到最近的一档
   p.addEventListener("pointerdown", (e) => {

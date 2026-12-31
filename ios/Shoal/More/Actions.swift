@@ -36,6 +36,7 @@ enum Destination: Equatable {
     var item: String?
     /** 等你点头的那段。电脑推来以后翻到它。 */
     var ask: String?
+    var noticeID: String?
     private var bound: String?
     private var deadline: Date = .distantPast
     func queue(_ action: Destination) {
@@ -43,7 +44,14 @@ enum Destination: Equatable {
         bound = nil
         item = nil
         ask = nil
+        noticeID = nil
         deadline = Date().addingTimeInterval(45)
+    }
+    func open(_ url: URL) {
+        guard let route = Destination(url:url) else { return }
+        queue(route)
+        let key = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?.first { $0.name == "ask" }?.value
+        if let key, key != "1", !key.isEmpty { noticeID = key }
     }
     func shortcut(_ item: UIApplicationShortcutItem) {
         if let action = ["new":Destination.compose,"screen":.screen,"unlock":.unlock,"wake":.wake][item.type] { queue(action) }
@@ -130,7 +138,7 @@ struct LaunchHook: ViewModifier {
     let m: AppModel
     func body(content: Content) -> some View {
         content.onOpenURL { url in
-            if let route = Destination(url:url) { Launch.shared.queue(route) }
+            Launch.shared.open(url)
         }.task(id:Launch.shared.pending) { await Launch.shared.observe(m) }
         .onChange(of:m.macs.map { [$0.origin] + ($0.capabilities ?? []) + [$0.lan ?? "",$0.nets?.first ?? "",Language.shared.code] },initial:true) {
             guard m.demo == nil else { return }
@@ -162,8 +170,8 @@ struct DestinationHook: ViewModifier {
         .onChange(of:Launch.shared.ask) { focus() }
     }
     private func focus() {
-        if let talk = Launch.shared.ask, let ask = p.m.snap.asks.first(where:{ $0.talk == talk }) {
-            p.m.goTo(ask)
+        if let talk = Launch.shared.ask, let ask = p.m.snap.asks.first(where:{ $0.talk == talk && (Launch.shared.noticeID == nil || ($0.notice ?? $0.id) == Launch.shared.noticeID) }) {
+            p.approve(ask)
             Launch.shared.ask = nil
         }
     }
@@ -179,7 +187,11 @@ final class QuickDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCe
     func userNotificationCenter(_ center: UNUserNotificationCenter,didReceive response: UNNotificationResponse) async {
         let info = response.notification.request.content.userInfo
         let talk = info["talk"] as? String, kind = info["kind"] as? String ?? "", origin = info["origin"] as? String
-        await MainActor.run { Launch.shared.queue(.notice(kind:kind,talk:talk?.isEmpty == false ? talk : nil,origin:origin)) }
+        let key = info["id"] as? String
+        await MainActor.run {
+            Launch.shared.queue(.notice(kind:kind,talk:talk?.isEmpty == false ? talk : nil,origin:origin))
+            Launch.shared.noticeID = key
+        }
     }
     func application(_ application: UIApplication,configurationForConnecting session: UISceneSession,options: UIScene.ConnectionOptions) -> UISceneConfiguration {
         if let item = options.shortcutItem { Launch.shared.shortcut(item) }

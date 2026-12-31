@@ -1,7 +1,7 @@
 import { protocol } from "../../outside/protocol";
 import { type Session } from "../../outside/scan";
 import { importBatch } from "../import";
-import fs from "node:fs";
+import { disks } from "../../disk";
 import { LEADS, type Calls, type Job, type Talk } from "../../../../product/contract";
 import { t } from "../../../../product/i18n";
 import { claim, fromFile, near, type Open } from "../workers";
@@ -191,7 +191,7 @@ export async function attach(ctx: PoolState, { project, who, id }: Calls["talk.a
   // 读记录期间可能又点了一次，最后一次检查和存盘之间不能让出执行权。
   const duplicate = existing();
   if (duplicate) return duplicate;
-  if (getProject(ctx, project).path !== cwd || !fs.existsSync(cwd)) bad(t("在当前项目文件夹里找不到这段对话"));
+  if (getProject(ctx, project).path !== cwd || !(await disks.info(cwd))?.dir) bad(t("在当前项目文件夹里找不到这段对话"));
   const m = getMember(ctx, who) ?? bad(t("未找到该 agent"));
   if (m.state === "missing" || m.cli?.has === false) bad(m.why || t("请先安装 {name} 的命令行", { name: m.name }));
   if (m.kind !== "sub" || m.state !== "ready") bad(m.why || t("{name} 尚未登录", { name: m.name }));

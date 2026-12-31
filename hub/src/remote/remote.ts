@@ -7,9 +7,11 @@ import type { RemoteInstall } from "../../../shared/contract";
 import type { Water } from "../../../shared/waters";
 import { spawn } from "node:child_process";
 import { hire, plainEnv } from "../own";
+import { noticeKey } from "../notify/message";
 import { timingSafeEqual } from "node:crypto";
 import { monitorEventLoopDelay, type IntervalHistogram } from "node:perf_hooks";
-import { hostname, networkInterfaces } from "node:os";
+import { Interactive, RelayRecovery } from "./latency";
+import { hostname, loadavg, networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import WebSocket from "ws";
@@ -52,7 +54,7 @@ export interface RemoteDeps extends NearDeps {
   log: (line: string) => void;
   now?: () => number;
   board?: () => PhoneTalk[];
-  detail?: (id: string) => PhoneDetail | undefined;
+  detail?: (id: string) => PhoneDetail | undefined | Promise<PhoneDetail | undefined>;
   /** 网址从外面打得开吗。测试时换成假的，不联网。 */
   reach?: (url: string, still: () => boolean) => Promise<boolean>;
   /** 数据目录：固定地址和记住的手机记在里面。不给就没有这两样。 */
@@ -106,6 +108,11 @@ export interface Who { device?: string; name: string; kind: "phone" | "web" | "m
 /** 只连这一次的那台：没人主动断开就一直认它的口令，它断线以后门也留着。 */
 interface Guest { token: string; name: string; kind?: PhoneHello["kind"]; timer?: NodeJS.Timeout }
 type Heard = Record<string, unknown>;
+interface PermissionProbe {
+  cancel(): void;
+  next?: HelperIn;
+  ready?: () => void;
+}
 
 const HOLD = 12 * 3600_000;
 /** 画面断了以后隔多久再试；用完了就一直隔 LONG。 */
@@ -152,7 +159,7 @@ export class Remote {
   private now: () => number;
   private find: () => string | undefined;
   private change = new Set<(s: RemoteState) => void>();
-  private answer?: (id: string, ok: boolean, picks?: string[]) => void;
+  private answer?: (id: string, ok: boolean, picks?: string[], keep?: "talk" | "always") => unknown;
   private board: PhoneTalk[] = [];
   private watching: string | null = null;
   private detailTimer?: NodeJS.Timeout;
@@ -170,7 +177,11 @@ export class Remote {
   private pressed = new Set<string>();
   private initial?: NodeJS.Timeout;
   private gate?: ReturnType<typeof gateway>;
-  private link?: ReturnType<typeof tunnel>;
+  private link?: ReturnType<Fixed["open"]>;
+  private priority = new Interactive(s => this.deps.log(s));
+  private recovery = new RelayRecovery(() => {
+    if (this.watched && this.relay && this.s.phone?.link === "relay") this.toHost({ t: "retry" });
+  });
   private timer?: NodeJS.Timeout;
   private deadline = 0;
   private conn?: Peer;
@@ -211,7 +222,9 @@ export class Remote {
   private installing = false;
   private installStatus?: RemoteInstall;
   /** 点过权限按钮后短时复查，用户从系统设置回到窗口时不用再点一次。 */
-  private permissionPoll?: NodeJS.Timeout;
+  private permissionPoll?: { what: "screen" | "input"; timer: NodeJS.Timeout };
+  private permissionProbe?: PermissionProbe;
+  private permissionReturn?: "screen" | "input";
   /** 手机在后台多久了。不用 arm()：那个 deadline 是二维码和「等允许」的期限，两件事别混在一个计时器里。 */
   private idleTimer?: NodeJS.Timeout;
   private shut = false;
@@ -258,9 +271,16 @@ export class Remote {
     if (!on || hash && hash === this.near?.hash) this.near?.set(on);
   }
   network(sleep: boolean) {
+    const changed = sleep !== this.asleep;
     this.asleep = sleep;
-    if (sleep) this.near?.suspend();
-    else if (!this.shut && !this.suspended) return this.near?.boot();
+    if (sleep) {
+      this.cancelPermissionCheck();
+      if (changed && this.watched) this.stopPicture();
+      this.near?.suspend();
+    } else if (!this.shut && !this.suspended) {
+      if (changed && this.needsCapture) this.resumePicture();
+      return this.near?.boot();
+    }
   }
   boot() {
     this.suspended = false;
@@ -355,9 +375,12 @@ export class Remote {
     this.change.add(fn);
   }
   private emit() {
+    const active = this.connected && !this.s.phone?.idle;
+    this.priority.set(active);
+    this.link?.priority?.set(active && !this.localPeer);
     for (const fn of this.change) fn(this.state());
   }
-  onAnswer(fn: (id: string, ok: boolean, picks?: string[]) => void) {
+  onAnswer(fn: (id: string, ok: boolean, picks?: string[], keep?: "talk" | "always") => unknown) {
     this.answer = fn;
   }
   setBoard(talks: PhoneTalk[]) {
@@ -366,12 +389,17 @@ export class Remote {
     if (this.s.stage === "live" && !this.s.phone?.idle) this.conn?.send({ t: "board", talks: this.board });
   }
 
+  private detailSeq = 0;
   private sendDetail() {
+    const seq = ++this.detailSeq;
     this.detailTimer = undefined;
     if (!this.watching || this.s.stage !== "live" || this.s.phone?.idle) return;
     const talk = this.local(() => this.deps.detail?.(this.watching!));
     this.detailAt = this.now();
-    if (talk) this.conn?.send({ t: "detail", talk });
+    void Promise.resolve(talk).then(value => {
+      if (value && seq === this.detailSeq && this.connected && !this.s.phone?.idle)
+        this.conn?.send({ t: "detail", talk: value });
+    }).catch(() => this.deps.log("remote: detail unavailable"));
   }
 
   private watch(id: string | null) {
@@ -393,10 +421,11 @@ export class Remote {
     this.asks = [];
     for (const ask of structuredClone(list)) {
       if (list.filter(a => a.id === ask.id).length !== 1) continue;
-      const old = this.reviews.get(ask.id), content = JSON.stringify(ask);
+      const {busy, ...body} = ask;
+      const old = this.reviews.get(ask.id), content = JSON.stringify(body);
       const entry = old?.content === content ? old : { id: b64(newSecret()), content, answered: false };
       next.set(ask.id, entry);
-      if (!entry.answered) this.asks.push({ ...ask, id: entry.id });
+      if (!entry.answered) this.asks.push({ ...ask, ...(ask.talk ? {notice:noticeKey({kind:"ask",talk:ask.talk,id:ask.id})} : {}), id: entry.id });
     }
     this.reviews = next;
     if (!silent && this.s.stage === "live" && !this.s.phone?.idle) this.conn?.send({ t: "asks", list: this.asks });
@@ -457,7 +486,12 @@ export class Remote {
     if (executable(this.deps.helper)) {
       this.rawCapable = false;
       this.s.perms = { screen: false, input: false };
-      await new Promise<void>(resolve => this.once({ k: "status" }, resolve));
+      // 即使排在系统授权弹窗之后，启动仍然最多等 1.5 秒。
+      await new Promise<void>(resolve => {
+        const timeout = setTimeout(resolve, 1500);
+        timeout.unref();
+        this.once({ k: "status" }, () => { clearTimeout(timeout); resolve(); });
+      });
       if (gate !== this.gate) return;
     } else this.once({ k: "status" });
     if (via === "lan") {
@@ -515,6 +549,7 @@ export class Remote {
    * 别的都直接断开套接字，手机会自己接回来。
    */
   private leave(say = false) {
+    this.cancelPermissionCheck();
     const conn = this.conn, guest = this.guest;
     this.endInputs();
     this.conn = undefined;
@@ -568,7 +603,7 @@ export class Remote {
       const link = (this.link = tunnel(bin, port, () => {
         dead = true;
         if (good && this.link === link) this.close("tunnel-failed");
-      }));
+      }, this.deps.log));
       const url = await link.url;
       if (url && !dead && (await (this.deps.reach ?? reach)(url, () => gate === this.gate && !dead))) {
         good = true;
@@ -588,7 +623,6 @@ export class Remote {
   suspend() {
     this.suspended = true;
     this.near?.suspend();
-    this.stopPermissionPoll();
     this.close();
   }
   /** 后台要退了：全关，也不再自己起来。 */
@@ -596,7 +630,6 @@ export class Remote {
     this.shut = true;
     this.near?.suspend();
     clearTimeout(this.again);
-    this.stopPermissionPoll();
     this.making?.abort();
     this.close();
     return this.cleanup;
@@ -780,13 +813,13 @@ export class Remote {
     this.conn!.send({ t: "asks", list: this.asks });
     this.board = this.deps.board?.() ?? this.board;
     this.conn!.send({ t: "board", talks: this.board });
-    this.begin();
     // 留出 ok 后的第一趟往返，让直接进入对话的客户端先声明不看画面。
     this.eyes = true;
     this.initial = setTimeout(() => {
       this.initial = undefined;
       if (this.conn === peer) this.show();
     }, 120);
+    this.begin();
     this.emit();
     this.who("front");
   }
@@ -815,15 +848,12 @@ export class Remote {
     this.idleTimer = undefined;
     if (this.s.phone) delete this.s.phone.idle;
     this.pending = this.acked = this.offset = 0;
+    this.recovery.watch(false);
     this.relay = false;
     this.route = undefined;
     this.asked = undefined;
-    this.loop?.disable();
-    this.loop = undefined;
-    this.conn?.parcels?.clear();
+    this.clearPicture();
     clearInterval(this.poll);
-    clearInterval(this.where);
-    this.spot = undefined;
     if (this.helper) {
       this.release();
       this.helper.stdin?.end();
@@ -911,14 +941,29 @@ export class Remote {
       case "answer": {
         if (this.s.phone?.idle) return;
         const entry = [...this.reviews].find(([, a]) => a.id === msg.id && !a.answered);
-        if (!entry || !this.asks.some(a => a.id === msg.id && accepts(a, msg.ok, msg.picks)))
+        if (!entry || !this.asks.some(a => a.id === msg.id && accepts(a, msg.ok, msg.picks, msg.keep)))
           return this.conn?.send({ t: "asks", list: this.asks });
         const [id, review] = entry;
         this.touch();
-        review.answered = true;
-        this.asks = this.asks.filter((a) => a.id !== msg.id);
-        this.conn?.send({ t: "asks", list: this.asks });
-        return msg.picks ? this.answer?.(id, msg.ok, msg.picks) : this.answer?.(id, msg.ok);
+        if (!this.answer) return;
+        // 先交给后台。保存失败时保留原卡，同步推送新名单时也不能再回答旧卡。
+        const done = () => {
+          if (this.reviews.get(id) !== review) return;
+          review.answered = true;
+          this.asks = this.asks.filter((a) => a.id !== msg.id);
+          this.conn?.send({ t: "asks", list: this.asks });
+        };
+        const failed = () => this.conn?.send({t:"asks",list:this.asks});
+        try {
+          const result = msg.keep ? this.answer(id,msg.ok,undefined,msg.keep)
+            : msg.picks ? this.answer(id,msg.ok,msg.picks) : this.answer(id,msg.ok);
+          if (result && typeof (result as Promise<unknown>).then === "function") {
+            void Promise.resolve(result).then(done, failed);
+            return;
+          }
+          done();
+        } catch { failed(); }
+        return;
       }
       case "input":
         return this.action(msg.e, msg.id, msg.epoch);
@@ -931,13 +976,7 @@ export class Remote {
           if (start) this.show();
         } else if (this.eyes) {
           this.eyes = false;
-          this.calmDown();
-          this.toHost({ t: "stop" });
-          this.write({ k: "stopFrames" });
-          this.release();
-          this.relay = false;
-          if (this.s.phone) delete this.s.phone.link;
-          this.emit();
+          this.stopPicture();
         }
         return;
       }
@@ -958,7 +997,7 @@ export class Remote {
         if (msg.px !== undefined) this.fit.px.set(this.display, this.fit.last = msg.px);
         this.quality = msg.quality ?? this.quality;
         // 还没开始采、停着没看的时候只记下来，开始时一起带过去
-        if (this.initial || !this.watched || (had && was === this.need && q === this.quality)) return;
+        if (!this.needsCapture || (had && was === this.need && q === this.quality)) return;
         const say = { quality: this.quality, still: this.need };
         this.toHost({ t: "fit", ...say });
         return this.write({ k: "fit", epoch: this.epoch, ...say });
@@ -966,7 +1005,7 @@ export class Remote {
       case "rest":
         return this.idle(msg.tell);
       case "relay":
-        if (!this.eyes) return;
+        if (!this.needsCapture) return;
         if (this.relay && this.s.phone?.link === "relay") return this.toHost({ t: "again" });
         this.relay = true;
         return this.toHost(msg);
@@ -981,10 +1020,10 @@ export class Remote {
       case "got":
         return this.conn?.parcels?.got(msg.n, msg.at);
       case "retry":
-        if (this.eyes) this.toHost(msg);
+        if (this.needsCapture) this.toHost(msg);
         return;
       case "rtc":
-        if (this.eyes) this.toHost(msg);
+        if (this.needsCapture) this.toHost(msg);
         return;
     }
   }
@@ -1018,14 +1057,51 @@ export class Remote {
 
   /** 有人在看画面。 */
   private get watched() { return this.connected && this.eyes && !this.s.phone?.idle; }
+  /** 首次开窗后才有屏幕列表，不能用 display 或采集页连接来判断需求。 */
+  get needsCapture() { return this.watched && !this.initial && !this.mac?.dark && !this.asleep; }
+
+  private clearPicture() {
+    this.kept = [];
+    this.conn?.parcels?.clear();
+    this.asked = undefined;
+    this.spot = undefined;
+    clearInterval(this.where);
+    this.where = undefined;
+    this.loop?.disable();
+    this.loop = undefined;
+  }
+  private pollCursor() {
+    if (!this.needsCapture || !this.helper || this.where) return;
+    this.where = setInterval(() => this.write({ k: "where" }), this.conn?.point ? 33 : 125);
+    (this.loop = monitorEventLoopDelay({ resolution: LOOP })).enable();
+  }
+  private stopPicture() {
+    // 首次看屏时，助手可能直到这时才报告熄屏。保留这一次点亮意图。
+    if (!this.watched || this.asleep) this.lamp = false;
+    this.calmDown();
+    this.toHost({ t: "stop" });
+    this.write({ k: "stopFrames" });
+    this.release();
+    this.clearPicture();
+    this.recovery.watch(false);
+    this.relay = false;
+    if (this.s.phone) delete this.s.phone.link;
+    this.emit();
+  }
   /** 有人要看画面了：黑着就点亮，然后开始采。 */
   private show() {
-    if (!this.watched) return;
+    if (!this.watched || this.asleep) return;
     this.lamp = true;
     this.glow();
+    this.resumePicture();
+  }
+  private resumePicture() {
+    if (!this.needsCapture) return;
+    this.emit();
+    this.pollCursor();
     this.startCapture();
     // 采集窗口是连上以后外壳才开的，给它一点时间；一直没来才算断了
-    if (this.capture || this.lost) return;
+    if ((this.capture?.readyState === WebSocket.OPEN && this.displays.length) || this.lost) return;
     clearTimeout(this.retry);
     this.retry = setTimeout(() => this.lose(), 5000);
   }
@@ -1050,20 +1126,17 @@ export class Remote {
     if (!next.dark && (was?.dark || this.now() - (this.hush ?? 0) > 5000)) this.hush = undefined;
     if (next.dark && !was?.dark) {
       this.darkAt = this.now();
-      if (this.watched) {
-        this.release();
-        this.toHost({ t: "stop" });
-        this.write({ k: "stopFrames" });
-        this.unlink();
-      }
-      this.calmDown();
+      if (this.watched) this.stopPicture();
+      else this.calmDown();
     }
     this.tellMac();
     this.glow();
     const lit = was?.dark && !next.dark, opened = was?.locked && next.locked === false;
-    if (!this.initial && (lit || (opened && this.lost))) this.recover();
+    if (lit && this.needsCapture) this.resumePicture();
+    else if (!this.initial && opened && this.lost) this.recover();
   }
   private unlink() {
+    this.recovery.watch(false);
     this.relay = false;
     if (!this.s.phone?.link) return;
     delete this.s.phone.link;
@@ -1077,7 +1150,8 @@ export class Remote {
   }
   /** 采不到画面。排好了下一次的，再报也不提前、不多排。 */
   private lose() {
-    if (!this.watched || this.mac?.dark) return;
+    if (!this.needsCapture) return;
+    this.clearPicture();
     if (!this.lost) {
       this.lost = true;
       this.release();
@@ -1094,9 +1168,9 @@ export class Remote {
   private recover() {
     clearTimeout(this.retry);
     this.queued = false;
-    if (!this.watched || this.mac?.dark) return;
+    if (!this.needsCapture) return;
     this.launch();
-    if (this.capture?.readyState === WebSocket.OPEN && this.display) this.startCapture();
+    if (this.capture?.readyState === WebSocket.OPEN && this.display && this.displays.length) this.startCapture();
     else this.lose();
   }
 
@@ -1109,8 +1183,8 @@ export class Remote {
     return px === undefined ? 1920 : Math.min(STILL_MAX, Math.max(1280, Math.ceil(px * 1.25 / 64) * 64));
   }
   private startCapture() {
-    if (!this.display || !this.watched || this.mac?.dark) return;
-    this.cancelInitial();
+    if (!this.needsCapture || !this.display || !this.displays.length || this.capture?.readyState !== WebSocket.OPEN) return;
+    this.pollCursor();
     clearTimeout(this.retry);
     this.queued = false;
     // 试了以后好也不说、坏也不说，过一阵再试
@@ -1119,6 +1193,7 @@ export class Remote {
     this.acked += this.pending;
     this.offset = this.acked;
     this.pending = 0;
+    this.recovery.watch(false);
     this.relay = false;
     delete this.s.phone!.link;
     this.seq = this.barrier = 0;
@@ -1137,11 +1212,13 @@ export class Remote {
   attachHost(ws: WebSocket) {
     this.capture?.terminate();
     this.capture = ws;
+    this.kept = [];
     this.displays = [];
     ws.on("error", () => ws.terminate());
     ws.on("close", () => {
       if (ws !== this.capture) return;
       this.capture = undefined;
+      this.kept = [];
       this.lose();
     });
     ws.on("message", (data: Buffer, binary) => {
@@ -1150,6 +1227,7 @@ export class Remote {
       if (binary) {
         if (
           active &&
+          this.needsCapture &&
           this.relay &&
           this.pending < 2 &&
           data.length <= 4 * 1024 * 1024 &&
@@ -1187,7 +1265,7 @@ export class Remote {
         return;
       }
       if (msg.t === "stats") return this.minute(msg);
-      if (!active || !this.eyes) return;
+      if (!active || !this.needsCapture) return;
       switch (msg.t) {
         case "cut":
           return this.dropped(active.parcels?.cut());
@@ -1204,6 +1282,7 @@ export class Remote {
           if (this.s.phone?.link === "direct") this.action(msg.e, msg.id, msg.epoch);
           return;
         case "rtc":
+          if (msg.sdp?.type === "offer") this.recovery.offer();
           return active.send(msg);
         case "pace":
           if (msg.epoch === this.epoch) this.write({ k: "pace", epoch: msg.epoch, edge: msg.edge, gap: msg.gap });
@@ -1216,6 +1295,7 @@ export class Remote {
           }
           this.s.phone!.link = msg.link;
           this.relay = msg.link === "relay";
+          this.recovery.watch(this.relay);
           if (!this.relay) {
             active.parcels?.clear();
             // 小块带帧号，跨直连沿用累计值，迟到的 got 和 ack 就碰不到新图。
@@ -1236,7 +1316,7 @@ export class Remote {
     if (p?.queued.length) ms.queue = spread(p.queued);
     if (msg.link === "relay") { const lag = this.pipe().lag; if (lag !== undefined) ms.rtt = [Math.round(lag), Math.round(lag)]; }
     if (this.loop) ms.hub = [this.loop.percentile(50), this.loop.percentile(99)].map(n => Math.max(0, Math.round(n / 1e6) - LOOP)) as [number, number];
-    this.deps.log(`remote: minute ${msg.link} frames ${msg.frames}${Object.entries(ms).map(([k, v]) => v ? ` ${k} ${v[0]}/${v[1]}ms` : "").join("")}${p ? ` flight ${p.most >> 10}K cuts ${p.cuts}` : ""}`);
+    this.deps.log(`remote: minute ${msg.link} frames ${msg.frames} load1 ${loadavg()[0]!.toFixed(1)}${Object.entries(ms).map(([k, v]) => v ? ` ${k} ${v[0]}/${v[1]}ms` : "").join("")}${p ? ` flight ${p.most >> 10}K cuts ${p.cuts}` : ""}`);
     this.injects = [];
     if (p) { p.queued = []; p.most = p.cuts = 0; }
     this.loop?.reset();
@@ -1428,7 +1508,7 @@ export class Remote {
     this.helper = undefined;
     this.pressed.clear();
     clearInterval(this.poll);
-    clearInterval(this.where);
+    this.clearPicture();
     this.falls.push(this.now());
     this.launch();
     if (!this.helper) {
@@ -1450,6 +1530,8 @@ export class Remote {
     if (this.helper || !executable(this.deps.helper)) return;
     this.falls = this.falls.filter(at => this.now() - at < 60000);
     if (this.falls.length > 5) return;
+    // 常驻助手自己每三秒上报权限，临时助手的旧快照不能再覆盖它。
+    this.cancelPermissionCheck();
     const child = (this.helper = spawn(this.deps.helper, [], { env: plainEnv(), stdio: ["pipe", "pipe", "ignore", "pipe"] }));
     // 只有本机采集窗能收这条管道。头部是采集轮次和 JPEG 字节数，切屏前的尾帧丢掉。
     // 原画一张几兆，管道一次只给几十 KB。攒够一张再拼，来一块拼一次会把同一张抄几十遍。
@@ -1502,15 +1584,14 @@ export class Remote {
       this.conn?.send({ t: "perms", ...this.s.perms });
       this.emit();
     });
-    if (!this.loop) (this.loop = monitorEventLoopDelay({ resolution: LOOP })).enable();
+    this.pollCursor();
     this.write({ k: "status" });
     this.poll = setInterval(() => this.write({ k: "status" }), 3000);
-    this.where = setInterval(() => { if (this.eyes) this.write({ k: "where" }); }, this.conn?.point ? 33 : 125);
   }
   private kept: Buffer[] = [];
   /** 助手的一张画面交给采集窗口。窗口一时读不过来就只留最新的：停下来以后只有这一张原画，丢了不会再有。 */
   private feed(epoch: number, data: Buffer) {
-    if (!this.eyes || !this.conn?.point || this.epoch !== epoch || this.capture?.readyState !== WebSocket.OPEN) return;
+    if (!this.needsCapture || !this.displays.length || !this.conn?.point || this.epoch !== epoch || this.capture?.readyState !== WebSocket.OPEN) return;
     // 只补一小块的要跟着它那张整图走：整图不能丢，补的那块都是对整图说的，留最新一块就行
     const patch = (b: Buffer) => (b.readUInt32BE(4) & 0x40000000) !== 0 && b.readUInt16BE(14) === 0;
     if (!patch(data)) this.kept = [];
@@ -1525,7 +1606,7 @@ export class Remote {
   /** 鼠标挪了才告诉手机；手机在后台时不发。 */
   private cursor(x: unknown, y: unknown, v: Record<string, unknown>) {
     if (typeof x !== "number" || typeof y !== "number" || !(x >= 0 && x <= 1 && y >= 0 && y <= 1)) return;
-    if (!this.eyes || !this.conn || this.s.stage !== "live" || this.s.phone?.idle) return;
+    if (!this.needsCapture || !this.conn) return;
     if (this.conn.point) {
       const {epoch, seq, shape} = v;
       if (!this.s.phone?.link || epoch !== this.epoch || typeof seq !== "number" ||
@@ -1544,25 +1625,56 @@ export class Remote {
   private once(msg: HelperIn, ready?: () => void) {
     if (this.helper) { this.write(msg); return ready?.(); }
     if (!this.deps.helper) return ready?.();
+    // 等旧进程退出再取最新快照。合并连续刷新，不能让刷新顶掉用户点的申请。
+    if (this.permissionProbe) {
+      const probe = this.permissionProbe;
+      if (msg.k === "ask" || !probe.next) probe.next = msg;
+      if (ready) probe.ready = ready;
+      return;
+    }
     const child = spawn(this.deps.helper, [], { env: plainEnv(), stdio: ["pipe", "pipe", "ignore"] });
+    let cancelled = false;
+    const probe: PermissionProbe = {
+      ready,
+      cancel: () => {
+        if (cancelled) return;
+        cancelled = true;
+        clearTimeout(timeout);
+        // 临时助手只处理权限，主线程等待系统对话框时可能无法响应 SIGTERM。
+        child.kill("SIGKILL");
+      },
+    };
+    this.permissionProbe = probe;
+    // 系统授权对话框可能要等人操作，普通查询沿用原来的等待时限。
+    const timeout = setTimeout(probe.cancel, msg.k === "ask" ? 60_000 : 1500);
+    timeout.unref();
     child.on("error", () => this.deps.log("remote: input helper unavailable"));
-    if (ready) child.once("close", ready);
+    child.once("close", () => {
+      clearTimeout(timeout);
+      this.permissionProbe = undefined;
+      if (probe.next) this.once(probe.next, probe.ready);
+      else probe.ready?.();
+    });
     child.stdin.on("error", () => undefined);
     createInterface({ input: child.stdout }).on("line", (line) => {
+      if (cancelled || probe.next || this.permissionProbe !== probe) return;
       const v = parse(line);
       if (this.heard(child, v) || !object(v) || v.k !== "status" || typeof v.input !== "boolean" || typeof v.screen !== "boolean") return;
       this.rawCapable = v.keys === true;
-      ready?.();
+      probe.ready?.();
+      probe.ready = undefined;
+      if (this.permissionPoll && v[this.permissionPoll.what]) this.stopPermissionPoll();
+      if (this.permissionReturn && v[this.permissionReturn]) this.permissionReturn = undefined;
       if (v.input === this.s.perms.input && v.screen === this.s.perms.screen) return;
       this.s.perms = { input: v.input, screen: v.screen };
-      if (v.input && v.screen) this.stopPermissionPoll();
       this.emit();
     });
-    child.stdin.write(JSON.stringify(msg) + "\n" + JSON.stringify({ k: "status" }) + "\n");
-    setTimeout(() => { child.stdin.end(); ready?.(); }, 1500).unref();
+    child.stdin.end(JSON.stringify(msg) + "\n" + JSON.stringify({ k: "status" }) + "\n");
   }
   askPermission(what: "screen" | "input") {
-    this.startPermissionPoll();
+    if (this.shut || this.suspended || this.asleep) return;
+    this.permissionReturn = undefined;
+    this.startPermissionPoll(what);
     this.once({ k: "ask", what });
     try { this.deps.ask?.(what); } catch { /* 通知外壳失败不影响进程 */ }
     const run = this.deps.open ?? openUrl;
@@ -1570,17 +1682,31 @@ export class Remote {
       void Promise.resolve(run("/usr/bin/open", [PREF[what]])).catch(() => undefined);
     } catch { /* 打不开系统设置不影响进程 */ }
   }
-  private startPermissionPoll() {
+  private startPermissionPoll(what: "screen" | "input") {
     this.stopPermissionPoll();
-    this.permissionPoll = setInterval(() => {
-      if (this.s.perms.screen && this.s.perms.input) return this.stopPermissionPoll();
-      this.look();
+    if (this.helper || !this.deps.helper) return;
+    let remaining = 30;
+    const timer = setInterval(() => {
+      if (--remaining === 0) {
+        this.stopPermissionPoll();
+        this.permissionReturn = what;
+      }
+      if (!this.permissionProbe) this.once({ k: "status" });
     }, 2000);
-    this.permissionPoll.unref?.();
+    timer.unref();
+    this.permissionPoll = { what, timer };
   }
   private stopPermissionPoll() {
-    clearInterval(this.permissionPoll);
+    clearInterval(this.permissionPoll?.timer);
     this.permissionPoll = undefined;
+  }
+  private cancelPermissionCheck() {
+    this.permissionReturn = undefined;
+    this.stopPermissionPoll();
+    const probe = this.permissionProbe;
+    if (!probe) return;
+    probe.next = undefined;
+    probe.cancel();
   }
   /** 下载组件只由用户点击触发，取消时不保留半截文件。 */
   async install() {
@@ -1616,9 +1742,16 @@ export class Remote {
     if (this.installing) this.making?.abort();
   }
   installState() { return this.installStatus ? structuredClone(this.installStatus) : undefined; }
+  /** 只有点过申请且自动复查已结束，下一次回到本机窗口才补查一次。 */
+  focusPermissions() {
+    if (!this.permissionReturn || this.shut || this.suspended || this.asleep) return;
+    this.permissionReturn = undefined;
+    this.once({ k: "status" });
+  }
   /** 看一眼权限给了没有。用户从系统设置里回来时叫它。 */
   look() {
-    if (!this.helper) this.once({ k: "status" });
+    this.permissionReturn = undefined;
+    if (!this.helper && !this.shut && !this.suspended && !this.asleep) this.once({ k: "status" });
     // 也可能刚在终端里登录了 Cloudflare
     const was = this.s.login;
     const addresses = lanList(), changed = JSON.stringify(addresses) !== JSON.stringify(this.s.lan ?? []);

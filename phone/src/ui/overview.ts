@@ -1,6 +1,6 @@
 // 一个项目的总览：等你点头的、正在做的、最近的对话、额度。直接摆在水上，靠线和留白分开。和 App 的 Overview 一样。
 import type { Desk, DeskMember, DeskTalk } from "../../../product/desk";
-import type { Win } from "../../../product/contract";
+import { openQuota, periods as PERIOD, quotaValue } from "./quota";
 import { button, el, face, icon, lang, small, t, type Word } from "./base";
 import { desk } from "./api";
 import { blocks, clean, countOf, holdText, moment, quotaOf, stand, stoppable, whyText } from "./facts";
@@ -22,10 +22,9 @@ export function digest(project: string, from: Pick<Desk, "talks" | "members">): 
 /** 是零的不写。 */
 export const summary = (d: Digest) => ([[d.asking.length + d.working.length + d.recent.length, "{n} 段对话"], [d.working.length, "{n} 段在做"], [d.asking.length, "{n} 段等你"]] as [number, Word][])
   .filter(([n]) => n).map(([n, word]) => t(word, { n })).join(" · ");
-const PERIOD: Record<Win["name"], Word> = { "2h": "2 小时", "5h": "5 小时", day: "每天", week: "每周", month: "每月" };
 type Kind = "asking" | "working" | "recent";
 function status(s: DeskTalk, kind: Kind): [string, string?] {
-  if (kind === "asking") return [s.state === "ask" && clean(s.now) || t("等你点头"), "warn"];
+  if (kind === "asking") return [s.state === "ask" && clean(s.now) || t("待确认"), "warn"];
   if (kind === "working") {
     const team = s.jobs.filter(j => stand(j) === "work");
     return [clean(s.now) || (team.length ? t("{n} 在做", { n: team.length }) + " · " + team[0]!.title : t("思考中"))];
@@ -52,8 +51,8 @@ export function overview(s: DeskTalk, all: boolean, leaving: Node, open: (id: st
     b.dataset.key = talk.id;
     return b;
   }
-  const section = (word: Word, rows: Node[]) => { if (rows.length) out.push(el("section", "over", el("h3", "section-name", t(word)), ...rows)); };
-  section("等你点头的", d.asking.map(x => row(x, "asking")));
+  const section = (word: Word, rows: Node[]) => { if (rows.length) out.push(el("section", "over", word === "额度" ? button(t(word), openQuota, "section-name quota-link", t(word), icon("right")) : el("h3", "section-name", t(word)), ...rows)); };
+  section("待确认", d.asking.map(x => row(x, "asking")));
   section("正在做的", d.working.map(x => row(x, "working")));
   const rest = d.recent.length - MOST, recent: Node[] = (all ? d.recent : d.recent.slice(0, MOST)).map(x => row(x, "recent"));
   if (rest > 0) {
@@ -67,7 +66,7 @@ export function overview(s: DeskTalk, all: boolean, leaving: Node, open: (id: st
     const bar = dye(el("i", "fuel"), m.face);
     for (let i = 0; i < 7; i++) bar.append(el("i", i < left * 7 / 100 ? "on" : ""));
     return el("div", "over-row", face(m.face), el("span", "grow", el("b", "", m.name), small([t(PERIOD[win.name]), win.reset ? t("{at} 恢复", { at: moment(win.reset) }) : ""].filter(Boolean).join(" · "))),
-      bar, el("small", "sub left" + (left < 15 ? " warn" : ""), t("剩 {n}%", { n: Math.round(left) })));
+      bar, el("small", "sub left" + (left < 20 ? " warn" : ""), quotaValue(left)));
   }));
   return out;
 }

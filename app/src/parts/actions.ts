@@ -9,8 +9,8 @@ import { saveWelcomeStep, reopenWelcome } from "../welcome";
 import { selectProject, setPage, leave, see } from "./pages";
 import { showWelcome } from "./welcome";
 import { openPanel, repanel, where, openPop, np, switchMode, took } from "./panels";
-import { $ } from "../bits";
-import { boxAsk, waiting, openDraft, typing, draftId, saveDraft, routeState, restoreDraft } from "./draft";
+import { $, ic } from "../bits";
+import { boxAsk, draftId, saveDraft, routeState, restoreDraft } from "./draft";
 import { insertQuote } from "./quote";
 import { sea, setThemeMode, redrawPage } from "./theme";
 import { setPick, drawBox, who, resizeEditor, editor } from "./composer";
@@ -29,9 +29,9 @@ import { revealEarlier, forgetLocalImage } from "../files";
 import { syncChrome } from "./chrome";
 import { tooSoon, ticked } from "../ask";
 import { singleJob } from "../../../product/asks";
-import { drawAsk, reply, answering } from "./questions";
+import { revealAsk, drawAsk, reply, answering, flipAsk, editAnswer, cancelAnswer, submitAnswer } from "./questions";
 import { requeue } from "./queue";
-import { attach } from "./send";
+import { attach, fileSizes } from "./send";
 import { openDeck } from "../deck";
 import { openMotion, closeMotion } from "../motion";
 
@@ -41,11 +41,26 @@ const toggleSide = (key: string) => {
 };
 let lastAsk = "",
   copied = 0;
-async function copyText(value: string) {
+export function showPending(list: typeof A.asks) {
+  const asks = [...list].sort((a, b) => a.at - b.at),
+    ask = asks[asks.findIndex((x) => x.id === lastAsk) + 1] ?? asks[0];
+  if (ask) {
+    lastAsk = ask.id;
+    revealAsk(ask.id);
+    see(ask.talk, singleJob(ask) ?? null);
+  }
+}
+const original = new WeakMap<HTMLElement,{html:string;timer:number}>();
+async function copyText(value: string, el?: HTMLElement) {
   if (!value) return;
   try {
     await navigator.clipboard.writeText(value);
-    toast(tr("已复制"));
+    if (!el) return toast(tr("已复制"));
+    const old = original.get(el);
+    clearTimeout(old?.timer);
+    const html = old?.html ?? el.innerHTML;
+    el.innerHTML=ic("check");
+    original.set(el,{html,timer:window.setTimeout(()=>{el.innerHTML=html; original.delete(el);},1200)});
   } catch {
     toast(tr("无法复制"));
   }
@@ -90,7 +105,8 @@ export const ACT: Record<string, (id: string, el: HTMLElement) => void> = {
       return;
     }
   },
-  copyReply: (id) => void copyText(responseText(id)),
+  copyReply: (id,el) => void copyText(responseText(id),el),
+  copyCode: (_,el) => void copyText(el.closest(".code-wrap")?.querySelector("code")?.textContent ?? "",el),
   quoteReply: (id) => {
     if (!boxAsk()) insertQuote(responseText(id));
   },
@@ -114,7 +130,8 @@ export const ACT: Record<string, (id: string, el: HTMLElement) => void> = {
   },
   latest: () => {
     chatView.stick = true;
-    $("#chat").scrollTop = $("#chat").scrollHeight;
+    const chat = $("#chat");
+    chat.scrollTo({top:chat.scrollHeight,behavior:matchMedia("(prefers-reduced-motion:reduce)").matches?"instant":"smooth"});
     updateJump();
   },
   pond: () => {
@@ -123,6 +140,11 @@ export const ACT: Record<string, (id: string, el: HTMLElement) => void> = {
     drawTalk();
   },
   pauseWork: () => {
+    if (S.sub) {
+      const button = $<HTMLButtonElement>('#only [data-act="halt"]');
+      if (button?.dataset.id === S.sub && button.dataset.t === S.talk && !button.closest("[hidden]")) button.click();
+      return;
+    }
     if (target().kind === "same" && running()) stop();
   },
   expandDraft: () => {
@@ -159,10 +181,12 @@ export const ACT: Record<string, (id: string, el: HTMLElement) => void> = {
   shark: (id) => openShark(id),
   asker: (id) => {
     const a = A.asks.find((x) => x.id === id);
-    if (a) see(a.talk);
+    if (a) { revealAsk(id); see(a.talk); }
   },
+  branch: (id) => toggleSide("branch:" + id),
   new: () => {
     leave();
+    document.body.classList.add("new-view");
     S.draft = null;
     S.talk = null;
     S.sub = null;
@@ -199,14 +223,7 @@ export const ACT: Record<string, (id: string, el: HTMLElement) => void> = {
   unkeep: (id) => {
     void call("memo.drop", { project: project().id, id }).catch(say);
   },
-  pending: () => {
-    const asks = [...A.asks].sort((a, b) => a.at - b.at),
-      ask = asks[asks.findIndex((x) => x.id === lastAsk) + 1] ?? asks[0];
-    if (ask) {
-      lastAsk = ask.id;
-      see(ask.talk, singleJob(ask) ?? null);
-    }
-  },
+  pending: () => showPending(A.asks),
   old: (id) => toggleSide("old:" + id),
   jobs: (id) => toggleSide("jobs:" + id),
   archiveProject: (id) => {
@@ -236,10 +253,17 @@ export const ACT: Record<string, (id: string, el: HTMLElement) => void> = {
     chatView.stick = false;
     drawTalk();
   },
-  open: (id) => {
+  open: (id,button) => {
+    const flow = button.closest(".stepflow");
+    const row = flow?.querySelector<HTMLElement>("li[data-step]:last-child");
+    const y = row?.getBoundingClientRect().top;
     S.open.has(id) ? S.open.delete(id) : S.open.add(id);
     chatView.stick = false;
     drawTalk();
+    if (row && y !== undefined) {
+      const after = flow?.querySelector("li[data-step]:last-child");
+      if(after) $("#chat").scrollTop += after.getBoundingClientRect().top-y;
+    }
   },
   pool: () => {
     S.pool = !S.pool;
@@ -265,43 +289,20 @@ export const ACT: Record<string, (id: string, el: HTMLElement) => void> = {
     go();
     redrawPage();
   },
-  split: () => void switchMode("split"),
-  solo: (id) => void switchMode("solo", id),
-  /** 正写着别的，又想在这一条里写几句：草稿先收好，输入框让给它。 */
-  mine: () => {
-    const a = waiting();
-    if (!a || boxAsk() || tooSoon()) return;
-    openDraft([a.project, a.talk, a.id].join("/"));
-    typing.handedAt = -Infinity;
-    drawAsk();
-    drawBox();
-    $("#text").focus();
-  },
+  split: () => void changeDelivery("split"),
+  solo: (id) => void changeDelivery("solo", id),
+  prevAsk: () => flipAsk(-1),
+  nextAsk: () => flipAsk(1),
+  mine: () => editAnswer(),
+  cancelAnswer: () => cancelAnswer(),
+  sendAnswer: () => submitAnswer(),
   yes: () => reply({ do: "yes" }),
-  no: () => reply({ do: "no" }),
+  no: () => editAnswer(),
   choose: (id) => reply({ do: "choose", picks: [id] }),
-  always: (_, el) => {
-    const a = asking();
-    if (!a || a.kind === "choice" || tooSoon() || answering.has(a.id)) return;
-    openPop(el, [
-      {
-        head: tr("允许 {name} 在「{project}」的当前和后续操作，无需逐步确认。可在设置中收回。", {
-          name: ai(a.who).name,
-          project: project().name,
-        }),
-        label: tr("取消"),
-        do: () => {},
-      },
-      {
-        label: tr("本项目始终允许"),
-        do: () => {
-          if (asking()?.id === a.id) reply({ do: "always" });
-          else toast(tr("此请求已处理或已过期"));
-        },
-      },
-    ]);
-  },
+  always: (_, el) => confirmTrust(el, "always"),
+  allowTalk: (_, el) => confirmTrust(el, "talk"),
   tick: (id) => {
+    if (tooSoon()) return;
     ticked.set.has(id) ? ticked.set.delete(id) : ticked.set.add(id);
     drawAsk();
   },
@@ -315,6 +316,7 @@ export const ACT: Record<string, (id: string, el: HTMLElement) => void> = {
   },
   unfile: (id) => {
     forgetLocalImage(id);
+    fileSizes.delete(id);
     S.files = S.files.filter((f) => f !== id);
     saveDraft(draftId, $<HTMLTextAreaElement>("#text").value, S.files, routeState.lastTarget);
     drawBox();
@@ -347,3 +349,31 @@ export const ACT: Record<string, (id: string, el: HTMLElement) => void> = {
     else closeMotion();
   },
 };
+
+async function changeDelivery(mode: "split" | "solo", id?: string) {
+  const owner = draftId, before = S.who, from = who();
+  await switchMode(mode, id);
+  if (owner !== draftId || S.who !== mode || (before === mode && from === who())) return;
+  const name = ai(who()).name;
+  toast(mode === "solo" ? tr("接下来由 {name} 单独处理", { name }) : tr("{name} 按分工表派活", { name }));
+}
+
+function confirmTrust(el: HTMLElement, scope: "talk" | "always") {
+  const a = asking();
+  if (!a?.area || a.saving || a.cut || a.kind === "choice" || tooSoon() || answering.has(a.id) || $("#ask").dataset.question !== a.id) return;
+  const { name: project, path, id } = a.area;
+  const name = ai(a.who).name;
+  const title = A.talks.find(x => x.id === a.talk)?.title || a.talk;
+  const head = scope === "talk"
+    ? tr("仅在「{title}」这段对话中，允许 {name} 在项目「{project}」（{path}）内操作，含派出的任务。可在设置的「已授权免确认」中收回。", { title, name, project, path })
+    : tr("允许 {name} 在项目「{project}」（{path}）的所有对话中操作。可在设置的「已授权免确认」中收回。", { name, project, path });
+  openPop(el, [
+    { head, label: tr("取消"), do: () => {} },
+    { label: scope === "talk" ? tr("这段对话里都允许") : tr("本项目始终允许"), do: () => {
+      const current = asking();
+      if (current?.id === a.id && !current.cut && current.who === a.who && current.talk === a.talk &&
+          current.area?.id === id && current.area.path === path) reply({ do: scope });
+      else toast(tr("此请求已处理或已过期"));
+    }},
+  ]);
+}

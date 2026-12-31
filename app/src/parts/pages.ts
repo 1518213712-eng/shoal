@@ -27,6 +27,11 @@ function enter(t: Talk) {
   S.mode = startingMode();
   keep();
 }
+let opener: HTMLElement | null = null;
+function pageScroll(e: Event) {
+  const root = e.currentTarget as HTMLElement, target = e.target as HTMLElement;
+  if (target === root || target.matches(".sheet, .sk-scroll")) root.classList.toggle("has-scrolled", target.scrollTop > 0);
+}
 let page: Page = "",
   going: (() => void) | null = null;
 const SHUT: Partial<Record<Page, () => void>> = {
@@ -60,13 +65,23 @@ function fadeOut(k: Page) {
 }
 export function setPage(p: Page) {
   const was = page;
+  if (SHUT[was]) {
+    const old = $(`#${was}`);
+    old.removeEventListener("scroll", pageScroll, true);
+    old.classList.remove("has-scrolled");
+  }
+  if (p && !was) opener = document.activeElement?.closest<HTMLElement>(`[data-act=page][data-id="${p}"]`) ?? null;
   going?.();
   if (was === "settings") restoreRoute();
   if (SHUT[was]) {
     fadeOut(was);
     if (was === p) (going as (() => void) | null)?.();
   }
-  if (SHUT[p]) $(`#${p}`).hidden = false;
+  if (SHUT[p]) {
+    const root = $(`#${p}`);
+    root.hidden = false;
+    root.addEventListener("scroll", pageScroll, true);
+  }
   page = S.page = p;
   document.body.classList.toggle("tabling", p === "table");
   document.body.classList.toggle("paged", !!p);
@@ -96,8 +111,9 @@ export function setPage(p: Page) {
   // 键盘焦点跟着页走：打开落在「完成」上，关掉回到左边那个入口
   const to = p
     ? $(p === "table" ? "#tbar .btn" : `#${p} [data-act=page][data-id=""]`)
-    : $(`#side [data-act=page][data-id="${was}"]`);
-  if (!p || to) to?.focus({ preventScroll: true });
+    : opener?.isConnected ? opener : $(`#side [data-act=page][data-id="${was}"]`);
+  if (!p) opener = null;
+  if (to && (document.body.classList.contains("by-key") || !p)) to.focus({ preventScroll: true });
 }
 export const leave = () => {
   if (S.page) setPage("");
@@ -106,6 +122,7 @@ export const see = (t: string, sub: string | null = null, focus = "") => {
   leave();
   const k = A.talks.find((x) => x.id === t);
   if (!k) return;
+  document.body.classList.remove("new-view");
   S.project = k.project;
   S.talk = t;
   S.sub = sub;
@@ -118,6 +135,7 @@ export const see = (t: string, sub: string | null = null, focus = "") => {
 export function selectProject(id: string) {
   // 已经在这个项目的总览里，点它只是离开整页，没发出去的草稿的收件人和分工选择不动。
   // 从对话里点（面包屑、左栏的项目名、「已归档」）是回总览；syncDraft 会先按原来那段保存 route，回去时还在。
+  document.body.classList.remove("new-view");
   const stay = id === project().id && !S.talk;
   leave();
   if (!stay) {
@@ -129,6 +147,6 @@ export function selectProject(id: string) {
     S.to = "same";
   }
   keep();
-  $("#chat").scrollTop = 0;
   go();
+  $("#chat").scrollTop = 0;
 }

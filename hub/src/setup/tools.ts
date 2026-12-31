@@ -10,7 +10,7 @@ import { catalog } from "./catalog";
 import { hostAllowed, installApp, SetupError } from "./app-install";
 import type { Progress } from "./queue";
 
-export type Exec = (bin: string, args: string[], opts: { timeout: number; cleanup?: boolean }) =>
+export type Exec = (bin: string, args: string[], opts: { timeout: number; cleanup?: boolean; ai?: boolean }) =>
   Promise<{ ok: boolean; stdout: string; stderr: string; timeout?: boolean }>;
 
 export function environment(env: NodeJS.ProcessEnv) {
@@ -21,14 +21,14 @@ export function environment(env: NodeJS.ProcessEnv) {
 }
 
 export function executor(env: NodeJS.ProcessEnv, stop: AbortSignal): Exec {
-  return async (bin, args, { timeout, cleanup }) => {
+  return async (bin, args, { timeout, cleanup, ai }) => {
     const controller = new AbortController();
     const timer = controller.signal;
     const alarm = setTimeout(() => controller.abort(), timeout);
     const signal = cleanup ? timer : AbortSignal.any([stop, timer]);
     const cwd = fs.mkdtempSync(join(os.tmpdir(), "shark-tool-"));
     try {
-      const { ok, out, err } = await run({ bin, env: environment({ ...env }), cwd, signal }, args);
+      const { ok, out, err } = await run({ bin, env: environment({ ...env }), cwd, signal, system: !ai }, args);
       return { ok, stdout: out, stderr: err };
     } catch {
       return { ok: false, stdout: "", stderr: "", timeout: timer.aborted };
@@ -52,7 +52,7 @@ export async function inspectTool(path: string | undefined, app: boolean, exec: 
   if (!path) return { has: false };
   const r = app
     ? await exec("/usr/bin/plutil", ["-extract", "CFBundleShortVersionString", "raw", join(path, "Contents/Info.plist")], { timeout: 5000 })
-    : await exec(path, ["--version"], { timeout: 5000 });
+    : await exec(path, ["--version"], { timeout: 5000, ai: true });
   const version = app ? r.ok && r.stdout.trim() : /\d+(?:\.\d+)+/.exec(r.stdout + "\n" + r.stderr)?.[0];
   const bundled = !app && isBundled(path);
   return { has: true, ...(version ? { version } : {}), ...(bundled ? { bundled: true } : {}) };

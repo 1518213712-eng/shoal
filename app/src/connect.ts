@@ -185,7 +185,7 @@ async function operate(b: HTMLElement) {
         box.querySelector(".cx-more")!.setAttribute("aria-expanded", "false");
         break;
       case "forget":
-        if (!await confirmDanger({ title: t("移除「{name}」？", { name: m.name }), body: t("移除后，需要重新配对才能连接。"), action: t("移除"), trigger: b })) return;
+        if (!await confirmDanger({ title: t("移除「{name}」？", { name: m.name }), body: t("移除后，需要重新配对才能连接。"), action: t("移除这台电脑"), trigger: b })) return;
         await far.forget(m.id); break;
     }
   } else return changePower(action, b);

@@ -135,6 +135,66 @@ final class StayFlow: Flow {
         see(row); row.tap()
         until("重开应用，点一下就连") { list($0, "hellos").count == 4 && list($0, "hellos").last?["device"] as? Bool == true }; showScreen(); status(has: "直连"); clean()
     }
+    func testSavingApproval() {
+        pair(block:false); ctl("allow"); see(app.buttons["sidebar"],25)
+        ctl("talks", ["list":[["id":"t1","project":"天气","title":"七天预报","face":"claude","boss":"Claude","state":"work","since":1_790_000_000_000,"jobs":[]]]])
+        let allow = app.descendants(matching:.any)["allow"].firstMatch
+        let menu = app.buttons["不再问…"]
+        for id in ["saving-wake","saving-timeout"] {
+            let row: Msg = ["id":id,"talk":"t1","who":"Codex","title":"核对七天预报","area":"天气","detail":String(repeating:"npm test -- forecast ",count:32)]
+            ctl("asks",["list":[row]])
+            see(menu); sleep(1); menu.tap()
+            let option = app.buttons.matching(NSPredicate(format:"label BEGINSWITH '本项目始终允许'")).firstMatch
+            see(option); option.tap()
+            let confirm = app.descendants(matching:.any)["确认允许"].firstMatch
+            see(confirm); sleep(1); confirm.tap()
+            until("等电脑收下") { list($0,"answers").last?["keep"] as? String == "always" && list($0,"answers").last?["id"] as? String == id }
+            if id == "saving-wake" {
+                XCUIDevice.shared.press(.home); sleep(1); app.activate()
+            } else { sleep(4) }
+            see(app.staticTexts["正在处理"],5)
+            XCTAssertFalse(allow.exists || menu.exists || app.descendants(matching:.any)["deny"].firstMatch.exists)
+            let more = app.descendants(matching:.any)["moreLines"].firstMatch
+            see(more); more.tap()
+            XCTAssertEqual(list(ctl("state"),"answers").filter { $0["id"] as? String == id }.count,1)
+            ctl("asks",["list":[row]])
+            see(app.staticTexts["没存上，请再选一次"]); see(allow)
+        }
+    }
+    func testUnknownApprovalResult() {
+        pair(block:false); ctl("allow"); see(app.buttons["sidebar"],25)
+        ctl("talks", ["list":[["id":"t1","project":"天气","title":"七天预报","face":"claude","boss":"Claude","state":"work","since":1_790_000_000_000,"jobs":[]]]])
+        ctl("asks",["list":[["id":"lost","talk":"t1","who":"Codex","title":"检查预报"]]])
+        let allow = app.descendants(matching:.any)["allow"].firstMatch
+        see(allow); sleep(1); allow.tap()
+        see(app.staticTexts["还没收到结果，可以再点一次"],7); see(allow)
+        XCTAssertEqual(list(ctl("state"),"answers").count,1)
+    }
+    func testRememberApproval() {
+        pair(block:false); ctl("allow"); see(app.buttons["sidebar"],25)
+        ctl("talks", ["list":[["id":"t1","project":"天气","title":"七天预报","face":"claude","boss":"Claude","state":"work","since":1_790_000_000_000,"jobs":[]]]])
+        for (i,key) in ["talk","always"].enumerated() {
+            let id = "keep-\(i)"
+            ctl("asks",["list":[["id":id,"talk":"t1","who":"Codex","title":"核对第\(i+1)项","area":"天气（工作/天气）","task":"打包"]]])
+            let menu = app.buttons["不再问…"]
+            let target = app.buttons["approvalTarget"]
+            see(menu); see(target)
+            XCTAssertEqual(target.label,"天气（工作/天气）")
+            menu.tap()
+            let name = key == "talk" ? "这段对话里都允许" : "本项目始终允许"
+            let option = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",name)).firstMatch
+            see(option); option.tap()
+            let confirm = app.descendants(matching:.any)["确认允许"].firstMatch
+            see(confirm)
+            XCTAssertEqual(target.label,"天气（工作/天气）")
+            XCTAssertEqual(list(ctl("state"),"answers").count,i)
+            sleep(1); confirm.tap()
+            until("只答按下的那一条") { state in
+                let rows = list(state,"answers")
+                return rows.count == i+1 && rows.last?["id"] as? String == id && rows.last?["keep"] as? String == key
+            }
+        }
+    }
     func testApprovalsAndProgress() {
         pair(block: false); ctl("allow"); see(app.buttons["sidebar"],25)
         let up = NSPredicate(format: "exists == false"); expectation(for: up, evaluatedWith: app.keyboards.firstMatch); waitForExpectations(timeout: 5)
@@ -142,17 +202,21 @@ final class StayFlow: Flow {
         let allow = app.descendants(matching: .any)["allow"].firstMatch
         func answers() -> [Msg] { list(ctl("state"), "answers") }
 
+        let job: Msg = ["who": "codex", "face": "codex", "name": "Codex", "title": "装日期库", "state": "work"]
+        ctl("talks", ["list": [["id": "t1", "project": "天气", "title": "能看七天的天气", "face": "claude", "boss": "Claude", "state": "work", "now": "运行 npm test", "since": 1_790_000_000_000, "jobs": [job]]]])
         ctl("asks", ["list": [card("short", ["detail": "npm install date-fns"])]]); see(allow); sleep(1)
         XCTAssertEqual(allow.label, "允许一次"); allow.tap(); until("短的，看全了，允许") { list($0, "answers").contains { $0["id"] as? String == "short" && $0["ok"] as? Bool == true } }
 
         let long = (1...200).map { "echo 第\($0)步" }.joined(separator: " && ")
         ctl("asks", ["list": [card("long", ["detail": long])]]); see(allow); sleep(1)
-        XCTAssertEqual(allow.label, "先看完整内容"); allow.tap(); sleep(1)
-        XCTAssertEqual(allow.label, "继续往下看"); XCTAssertEqual(answers().count, 1, "没看完不能批")
-        for _ in 0..<20 where allow.label == "继续往下看" { allow.tap(); usleep(900_000) }
-        XCTAssertEqual(allow.label, "允许一次"); XCTAssertEqual(answers().count, 1); sleep(1)
-        // 手按着的时候内容换了：这一下不算
-        allow.tap(); until("长的看完再允许") { list($0, "answers").count == 2 }
+        XCTAssertEqual(allow.label, "允许一次")
+        XCTAssertTrue(app.buttons["moreLines"].exists)
+        allow.tap(); until("长命令只点一次") { list($0, "answers").count == 2 }
+        ctl("asks", ["list": [card("read", ["detail": long])]]); see(allow); sleep(1)
+        app.buttons["moreLines"].tap(); sleep(1)
+        XCTAssertEqual(answers().count,2)
+        XCTAssertEqual(allow.label,"允许一次")
+        allow.tap(); until("展开后不必滚到底") { list($0,"answers").count == 3 }
 
         ctl("asks", ["list": [card("q", ["question": true, "desktopOnly": true, "title": "放哪儿", "options": [["title": "上面"], ["title": "下面"]]])]]); see(allow); sleep(1)
         XCTAssertEqual(allow.label, "看选项"); allow.tap(); sleep(1)
@@ -164,8 +228,6 @@ final class StayFlow: Flow {
         ctl("asks", ["list": [card("no", [:])]]); let deny = app.descendants(matching: .any)["deny"].firstMatch; see(deny); sleep(1); deny.tap()
         until("拒绝") { list($0, "answers").last?["id"] as? String == "no" && list($0, "answers").last?["ok"] as? Bool == false }
 
-        let job: Msg = ["who": "codex", "face": "codex", "name": "Codex", "title": "装日期库", "state": "work"]
-        ctl("talks", ["list": [["id": "t1", "project": "天气", "title": "能看七天的天气", "face": "claude", "boss": "Claude", "state": "work", "now": "运行 npm test", "since": 1_790_000_000_000, "jobs": [job]]]])
         app.buttons["sidebar"].tap(); let row = app.buttons["talk"].firstMatch; see(row); row.tap()
         until("点开才要详情") { ($0["watches"] as? [Any])?.last as? String == "t1" }; see(app.staticTexts["排好了"])
         showScreen(); app.buttons["chat"].tap(); see(app.staticTexts["排好了"]); clean()
@@ -313,6 +375,16 @@ final class LookActions: XCTestCase {
 #if targetEnvironment(simulator)
 /** 对着 ios/tests/far-gateway.ts 的假电脑，专看对话这一页：换分工、发送、切对话、点头、附件、横屏。 */
 final class TalkFlow: PhoneCase {
+    func testQuota() {
+        app.launchArguments += ["-demo","sidebar"]
+        app.launch()
+        tap("quota")
+        tap("quota-refresh")
+        let updated = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "14%")).firstMatch
+        see(updated)
+        tap("back")
+        see(item("quota"))
+    }
     override func setUpWithError() throws { try super.setUpWithError(); app.launchArguments += ["-nudged", "NO", "-notify", "NO"] }
     override func tearDown() { XCUIDevice.shared.orientation = .portrait }
     private func shot(_ name: String) { ctl("shot", ["name": name]) }

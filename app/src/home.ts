@@ -1,3 +1,4 @@
+import { missingResult } from "./flow/metrics";
 // 项目总览：项目规模、消耗与额度、对话脉络、在别处开的对话。
 import { askJobs } from "../../product/asks";
 import "./home.css";
@@ -5,7 +6,7 @@ import type { RoutingNote } from "../../hub/src/pool/pool";
 import { unread, total, type Effort, type Outside } from "../../product/contract";
 import { EFFORT, project, runs, S, stateOf } from "./state";
 import { t as tr } from "../../product/i18n";
-import { ago, refresh, say, ai, apis, baseOf, cutOf, down, dry, dryWhy, effortsOf, workerLevels, family, here, leadAt, left, leftText, moment, nameOfModel, percent, provOf, resetOf, sessions, uses, whyDown, whyText, type Mark, type Project, type Sub, type Talk } from "./data";
+import { recoveryText, ago, refresh, say, ai, apis, baseOf, cutOf, down, dry, dryWhy, effortsOf, workerLevels, family, here, leadAt, left, leftText, moment, nameOfModel, percent, provOf, resetOf, sessions, uses, whyDown, whyText, type Mark, type Project, type Sub, type Talk } from "./data";
 import { A, call, link } from "./live";
 import { dayName, kilo } from "./charts";
 import { fold } from "./bits";
@@ -31,7 +32,7 @@ export function matrix(text: string, px = 6) {
     x += n + 1;
   }
   const W = Math.max(0, (x - 1) * px), H = 7 * px;
-  return `<svg class="matrix" role="img" aria-label="${text}" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${out}</svg>`;
+  return `<svg class="matrix" style="margin-left:${text.startsWith("1") ? -px : 0}px" role="img" aria-label="${text}" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${out}</svg>`;
 }
 
 /** 数变了只翻变掉的那几格：不亮了的翻走，新亮的翻出来，没变的不动。 */
@@ -71,8 +72,8 @@ function seats(p: Project): Seat[] {
   return [...m.values()].sort((a, b) => Number(b.id === p.boss) - Number(a.id === p.boss) || b.tokens - a.tokens);
 }
 const alive = (p: Project) => p.talks.filter((t) => t.gone !== "deleted");
-function facts(p: Project): [string, string, string][] {
-  const l = alive(p), on = l.filter((t) => !t.gone), f = on.filter((t) => t.from).length, s = seats(p), kinds = uses(on).length;
+function facts(p: Project, s: Seat[]): [string, string, string][] {
+  const l = alive(p), on = l.filter((t) => !t.gone), f = on.filter((t) => t.from).length, kinds = uses(on).length;
   return [[tr("主对话"), String(on.length - f), f ? tr("另有 {n} 段追问", { n: f }) : ""], [tr("子任务"), String(l.reduce((n, t) => n + t.subs.length, 0)), tr("{n} 个子 agent 对话", { n: l.reduce((n, t) => n + sessions(t).length, 0) })], ["AI", String(s.length), tr("{n} 种模型配置", { n: kinds })], ["token", kilo(s.reduce((n, x) => n + x.tokens, 0)), p.spend.length ? tr("今天 {n}", { n: kilo(p.spend.at(-1)!) }) : ""]];
 }
 /** 近 14 天每天用了多少：一天一列点，用得越多亮得越高。今天那一列用总控的颜色。 */
@@ -89,12 +90,12 @@ function spark(list: number[]): string {
 function pie(l: Seat[], sum: number): string {
   const R = 40, C = 2 * Math.PI * R, gap = l.length > 1 ? 2.4 : 0;
   let at = 0;
-  const arcs = l.map((s) => { const len = (s.tokens / sum) * C, h = `<circle cx="50" cy="50" r="${R}" stroke="${colorOf(s.id)}" stroke-dasharray="${Math.max(0.6, len - gap).toFixed(2)} ${C.toFixed(2)}" stroke-dashoffset="${(-at).toFixed(2)}"/>`; at += len; return h; }).join("");
+  const arcs = l.map((s) => { const len = (s.tokens / sum) * C, h = `<circle data-share="${esc(s.id)}" cx="50" cy="50" r="${R}" stroke="${colorOf(s.id)}" stroke-dasharray="${Math.max(0.6, len - gap).toFixed(2)} ${C.toFixed(2)}" stroke-dashoffset="${(-at).toFixed(2)}"/>`; at += len; return h; }).join("");
   return `<div class="pie" role="img" aria-label="${esc(l.map((s) => `${ai(s.id).name} ${Math.round((s.tokens / sum) * 100)}%`).join(tr("、")))}"><svg viewBox="0 0 100 100" width="108" height="108" aria-hidden="true"><circle class="rest" cx="50" cy="50" r="${R}"/><g transform="rotate(-90 50 50)">${arcs}</g></svg><p><b>${kilo(sum)}</b><small>token</small></p></div>`;
 }
 /** 一家的额度：还剩几成、什么时候恢复；这会儿派不了的写为什么。拿不到的照实写，不估。 */
 function quota(id: string): string {
-  const n = left(id), at = resetOf(id), back = at ? `<small class="rs" title="${esc(tr("{at}恢复", { at }))}">${esc(tr("{at}恢复", { at }))}</small>` : "";
+  const n = left(id), at = resetOf(id), back = at ? `<small class="rs" title="${esc(recoveryText(at))}">${esc(recoveryText(at))}</small>` : "";
   const out = dry(id), tip = (why: string) => esc(`${why}${tr("。")}${tr("点击查看额度了解下一步")}`);
   if (down(id) && (!out || n === null)) return `<span class="qt low wide" title="${tip(whyDown(id))}" aria-label="${tip(whyDown(id))}"><small>${esc(whyDown(id))}</small></span>`;
   if (n === null) { const m = leftText(id); return `<span class="qt wide"><small>${m ? esc(tr("余额 {n}", { n: m })) : tr("官方未提供剩余额度")}</small></span>`; }
@@ -125,9 +126,9 @@ function routing(p:Project) {
     ${chosen ? "<p>"+tr("因续用改选")+" "+reused.length+"</p><ul>"+chosen+"</ul>" : ""}
     ${detail ? "<p>"+tr("实际首选 / 可续用的备选。仅作对比，按原规则派单。")+"</p><ul>"+detail+"</ul>" : ""}`, false, "routing");
 }
-function spend(p: Project): string {
-  const l = seats(p), sum = l.reduce((n, s) => n + s.tokens, 0);
-  const mine = sum ? `<div class="mixed">${pie(l, sum)}<ul class="parts">${l.map((s) => `<li style="--who:${colorOf(s.id)}"><span class="an">${logo(s.id, 16)}<b>${esc(ai(s.id).name)}</b>${s.now ? `<i class="spin" role="img" aria-label="${tr("正在做")}"></i>` : ""}</span><b class="tk">${kilo(s.tokens)}</b><small class="pc">${Math.round((s.tokens / sum) * 100)}%</small></li>`).join("")}</ul></div>` : `<p class="none">${tr("暂无消耗")}</p>`;
+function spend(p: Project, l: Seat[]): string {
+  const sum = l.reduce((n, s) => n + s.tokens, 0);
+  const mine = sum ? `<div class="mixed">${pie(l, sum)}<ul class="parts">${l.map((s) => `<li tabindex="0" data-share="${esc(s.id)}" style="--who:${colorOf(s.id)}"><span class="an">${logo(s.id, 16)}<b>${esc(ai(s.id).name)}</b>${s.now ? `<i class="spin" role="img" aria-label="${tr("在做")}"></i>` : ""}</span><b class="tk">${kilo(s.tokens)}</b><small class="pc">${Math.round((s.tokens / sum) * 100)}%</small></li>`).join("")}</ul></div>` : `<p class="none">${tr("暂无消耗")}</p>`;
   const trend = p.spend.length ? `<div class="trend" style="--who:${colorOf(p.boss)}"><small>${tr("近 14 天")}</small>${spark(p.spend)}<small>${tr("今天 {n}", { n: kilo(p.spend.at(-1)!) })}</small></div>` : "";
   // 额度是本机的：连着的每一家都列，不只列这个项目用过的；这个项目用过、现在连不上的也留着，写明为什么
   const ids = [...new Set([...here(), ...apis().map((m) => m.id), ...l.map((s) => s.id)])];
@@ -145,10 +146,15 @@ function quiz(list: [Mark, number][]): string[] {
   return [...(done.length > 2 ? [`<li class="qa"><small>${tr("询问")}</small><span class="re">${person(16)}${tr("答复 {n} 次询问", { n: done.length })}</span></li>`] : done.map(one)), ...open.map(one)];
 }
 /** 派出去的一件活：谁（官方图标）、用的哪个模型和推理强度、做什么、交回了没有。它停下来问你的，挂在它自己底下。点了进这件活的对话。 */
+function waiting(talk: Talk, job?: string) {
+  const asks = A.asks.filter(a => a.talk === talk.id && (!job || askJobs(a).includes(job)));
+  if (!asks.some(a => a.kind === "choice")) return tr("等你确认");
+  return asks.every(a => a.kind === "choice") ? tr("等你回答") : tr("等你处理");
+}
 function task(t: Talk, u: Sub, asks: [Mark, number][], same: boolean): string {
   const ask = A.asks.some((a) => askJobs(a).includes(u.id)), busy = u.state !== "done", n = u.who.split("^")[1];
-  const st = ask ? `<em class="st ask">${tr("待确认")}</em>` : busy ? `<em class="st run"><i class="spin" style="--who:${colorOf(u.who)}"></i>${esc(runs().find((r) => r.sub === u.id)?.now || tr("正在做"))}</em>`
-    : u.cut ? `<em class="st halt">${tr("中断")} · ${esc(whyText(u.cut))}</em>` : `<em class="st back">${tr("已交回")}</em>`;
+  const st = ask ? `<em class="st ask">${waiting(t, u.id)}</em>` : busy ? `<em class="st run"><i class="spin" style="--who:${colorOf(u.who)}"></i>${esc(runs().find((r) => r.sub === u.id)?.now || tr("在做"))}</em>`
+    : u.cut ? `<em class="st halt" title="${esc(whyText(u.cut))}">${tr("中断")} · ${esc(whyText(u.cut))}</em>` : missingResult(u.job) ? `<em class="st">${tr("未收到结果")}</em>` : `<em class="st back">${tr("已交回")}</em>`;
   const tipText = busy || !u.result ? "" : ` title="${esc(u.result)}"`, q = quiz(asks);
   return `<li><button type="button" class="task${same ? " same" : ""}" data-sub="${u.id}" data-t="${t.id}"${tipText}><span class="tw">${logo(u.who, 16)}<b>${esc(ai(u.job.who).name)}${n ? ` ${n}` : ""}</b></span>${mix(u.job.who, u.model, u.effort, true)}<span class="td">${esc(u.title)}</span>${st}</button>${q.length ? `<ul class="asks">${q.join("")}</ul>` : ""}</li>`;
 }
@@ -181,7 +187,7 @@ function route(t: Talk): string {
     const [m, i] = e.mark!;
     if (m.kind === "say") row(m.ms, "you", person(18), tr("你"), `<p>${esc(m.text)}</p>`, i);
     else if (m.kind === "cut") row(m.ms, "halt", boss, tr("中断"), `<p><em class="st halt">${esc(whyText(m.why ?? "error"))}</em>${m.text ? esc(m.text) : ""}</p>`, i);
-    else row(m.ms, m.reply ? "asked" : "pending", boss, tr("询问"), `<p class="qa"><span>${esc(m.text)}</span>${m.reply ? `<span class="re">${person(16)}${esc(m.reply)}</span>` : `<em class="st ask">${tr("待确认")}</em>`}</p>`, i);
+    else row(m.ms, m.reply ? "asked" : "pending", boss, tr("询问"), `<p class="qa"><span>${esc(m.text)}</span>${m.reply ? `<span class="re">${person(16)}${esc(m.reply)}</span>` : `<em class="st ask">${waiting(t)}</em>`}</p>`, i);
   }
   flush();
   // 一件都没派的对话，也要看得到总控用的是哪个模型：补在你开口之后
@@ -194,7 +200,7 @@ function route(t: Talk): string {
   }
   // 最后一步：还在做的写它这会儿在干什么，做完的写结论；断了的上面已经有一行
   const st = stateOf(t);
-  if (st === "work") row(Infinity, "doing", boss, tr("正在做"), `<p><em class="st run"><i class="spin" style="--who:${colorOf(t.boss)}"></i>${esc(runs().find((r) => r.id === t.boss && !r.sub)?.now || tr("正在做"))}</em></p>`);
+  if (st === "work") row(Infinity, "doing", boss, tr("在做"), `<p><em class="st run"><i class="spin" style="--who:${colorOf(t.boss)}"></i>${esc(runs().find((r) => r.id === t.boss && !r.sub)?.now || tr("在做"))}</em></p>`);
   else if (st === "done" && !cutOf(t) && t.end) row(Infinity, "closing", boss, tr("结论"), `<p>${esc(t.end)}</p>`);
   // 来回太多的只留头两步和最后几步，中间的进对话看
   const cut = rows.length > 10 ? rows.length - 8 : 0;
@@ -203,14 +209,15 @@ function route(t: Talk): string {
 }
 function node(group: Talk[], latest: Talk, all: boolean): string {
   const [t] = group, active = group.filter((x) => !x.gone), gone = !active.length;
-  const st = active.some((x) => stateOf(x) === "wait") ? "wait" : active.some((x) => stateOf(x) === "work") ? "work" : "done";
+  const pendingTalk = active.find((x) => stateOf(x) === "wait");
+  const st = pendingTalk ? "wait" : active.some((x) => stateOf(x) === "work") ? "work" : "done";
   const cut = st === "done" && !t.gone ? cutOf(t) : undefined, fresh = !t.gone && unread(t.raw) && !cut;
-  const badge = gone ? `<em class="st">${t.gone === "deleted" ? tr("已删除") : tr("已归档")}</em>` : st === "wait" ? `<em class="st ask">${tr("待确认")}</em>` : st === "work" ? `<em class="st run"><i class="spin"></i>${tr("正在做")}</em>` : cut ? `<em class="st halt">${tr("中断")}${cut.why ? ` · ${esc(whyText(cut.why))}` : ""}</em>` : "";
+  const badge = gone ? `<em class="st">${t.gone === "deleted" ? tr("已删除") : tr("已归档")}</em>` : pendingTalk ? `<em class="st ask">${waiting(pendingTalk)}</em>` : st === "work" ? `<em class="st run"><i class="spin"></i>${tr("在做")}</em>` : cut ? `<em class="st halt" title="${cut.why ? esc(whyText(cut.why)) : tr("中断")}">${tr("中断")}${cut.why ? ` · ${esc(whyText(cut.why))}` : ""}</em>` : "";
   const tokens = group.reduce((sum, x) => sum + Object.values(x.tokens).reduce((a, b) => a + b, 0), 0), mins = group.reduce((sum, x) => sum + x.mins, 0);
   // 用了自己那份分工的标一下：不然看不出这段为什么不是照分工表派的
   const when = [latest.when, mins ? tr("耗时 {n} 分钟", { n: mins }) : "", tokens ? `${kilo(tokens)} token` : "", active.some((x) => x.lanes) ? tr("分工已调整") : ""].filter(Boolean).join(" · ");
   return `<li class="node${gone ? " gone" : st === "wait" ? " ask" : st === "work" ? " run" : ""}" data-line="${t.id}" style="--who:${colorOf(t.boss)}">
-    <div class="nh"><button type="button" class="nt"><b class="t">${esc(t.title)}</b>${fresh ? `<em class="unread" role="img" aria-label="${tr("未读")}"></em>` : ""}${badge}</button><button class="ib" type="button" data-pop="row" data-id="${t.id}" aria-haspopup="menu" aria-label="${tr("对话操作")}">${MORE}</button></div>
+    <div class="nh"><button type="button" class="nt" data-open="${pendingTalk?.id ?? t.id}"><b class="t">${esc(t.title)}</b>${fresh ? `<em class="unread" role="img" aria-label="${tr("未读")}"></em>` : ""}${badge}</button><button class="ib" type="button" data-pop="row" data-id="${t.id}" aria-haspopup="menu" aria-label="${tr("对话操作")}">${MORE}</button></div>
     <small class="when">${when}</small>${active.reduce((n, x) => n + x.subs.length, 0) > 1 ? `<canvas class="nmap" data-map="${active.map((x) => x.id).join(" ")}" aria-hidden="true"></canvas>` : ""}${gone ? "" : `<ol class="route">${(all ? group : active).map(route).join("")}</ol>`}</li>`;
 }
 /** 每段对话标题下的小图：几家并行、谁还在做，一眼看完。指着下面哪一件，图里就只亮它那一道。 */
@@ -228,7 +235,7 @@ function maps(all: boolean) {
 function lineage(p: Project): string {
   const all = S.open.has("old:" + p.id), on = alive(p).filter((t) => !t.gone);
   const asks = on.filter((t) => stateOf(t) === "wait").length, busy = on.filter((t) => stateOf(t) === "work").length;
-  const need = [asks ? `<span class="st ask">${tr("{n} 段待确认", { n: asks })}</span>` : "", busy ? `<span>${tr("{n} 段正在做", { n: busy })}</span>` : ""].filter(Boolean).join(" · ");
+  const need = [asks ? `<span class="st ask">${tr("{n} 段等你处理", { n: asks })}</span>` : "", busy ? `<span>${tr("{n} 段正在做", { n: busy })}</span>` : ""].filter(Boolean).join(" · ");
   // 先去掉已删除的对话，找不到上文的追问就会成为独立的主对话。
   const groups: Talk[][] = [];
   for (const { t, depth } of family({ ...p, talks: alive(p) })) {
@@ -237,8 +244,8 @@ function lineage(p: Project): string {
   }
   const columns = groups.map(([top, ...kids]) => {
     const group = [top, ...kids.sort((a, b) => a.at - b.at)];
-    return { group, archived: group.every((x) => !!x.gone), latest: group.reduce((a, b) => a.touched >= b.touched ? a : b) };
-  }).sort((a, b) => Number(a.archived) - Number(b.archived) || b.latest.touched - a.latest.touched);
+    return { group, waiting: group.some(x => !x.gone && stateOf(x) === "wait"), archived: group.every((x) => !!x.gone), latest: group.reduce((a, b) => a.touched >= b.touched ? a : b) };
+  }).sort((a, b) => Number(b.waiting) - Number(a.waiting) || Number(a.archived) - Number(b.archived) || b.latest.touched - a.latest.touched);
   // 还有未归档追问的列保留过程，整列归档后只显示标题和用量。
   let n = 0, archived = 0, older = 0, html = "";
   for (const { group, latest, archived: folded } of columns) {
@@ -313,7 +320,13 @@ const todoHtml = (p: Project) => {
   return `<section class="onboard-todo" aria-label="${tr("待办")}"><div class="todo-head"><b>${tr("接下来")}</b><button type="button" class="todo-close" data-act="todo" data-id="close" aria-label="${tr("关闭待办")}">×</button></div><ul>${items.map((x) => `<li class="${x.done ? "done" : ""}"><button type="button" data-act="todo" data-id="${x.done ? "noop" : x.id}"${x.done ? "disabled" : ""}><i aria-hidden="true">${x.done ? "✓" : ""}</i><span>${x.label}</span></button></li>`).join("")}</ul></section>`;
 };
 const key = (p: Project) => [p.id, p.name, p.desc, p.boss, empty(p) && S.who, empty(p) && S.solo, empty(p), todoHtml(p), empty(p) && [innerHeight, link.on && readyAi()], innerWidth, S.night, S.avatar, tr("今天")].join("|");
+import { composingNew } from "./parts/new-view";
 export function drawHome(box: HTMLElement, p: Project) {
+  if (composingNew()) {
+    leaveHome();
+    if (box.firstChild) box.replaceChildren();
+    return;
+  }
   if (current !== p.id) {
     leaveHome(); current = p.id;
     if (current) void loadOutside();
@@ -340,10 +353,18 @@ export function drawHome(box: HTMLElement, p: Project) {
     canvas.hidden = room < 110;
     figure = canvas.hidden ? null : new Figure(canvas); figure?.size(Math.min(box.clientWidth, 760), Math.min(420, innerHeight * 0.48, room)); return;
   }
+  const members = seats(p);
   box.innerHTML = `<div class="home${again ? " still" : ""}">
     <section class="about"><div><h2><span id="name">${esc(p.name)}</span><button class="ib" type="button" data-pop="proj" aria-haspopup="menu" aria-label="${tr("项目操作")}">${MORE}</button></h2><p><button type="button" class="desc" data-act="desc">${esc(p.desc || tr("添加项目简介，总控会优先读取"))}</button></p></div>
-      <dl>${facts(p).map(([n, v, s]) => `<div data-n="${v}"><dt>${n}</dt><dd>${matrix(v)}</dd><small>${s}</small></div>`).join("")}</dl></section>
+      <dl>${facts(p, members).map(([n, v, s], i) => `<div data-n="${v}"><dt><button type="button" data-jump="${i < 2 ? "lineage" : "spend"}">${n}</button></dt><dd>${matrix(v)}</dd><small>${s}</small></div>`).join("")}</dl></section>
     <section class="spend"></section><section class="lineage"></section><section class="outsideList"></section>${todoHtml(p)}</div>`;
+  box.querySelector(".about dl")!.addEventListener("click", e => {
+    const target = (e.target as HTMLElement).closest<HTMLElement>("[data-jump]")?.dataset.jump;
+    if (!target) return;
+    const section = box.querySelector<HTMLElement>("." + target)!;
+    section.scrollIntoView({ block: "start" });
+    section.querySelector<HTMLElement>("button, [tabindex]")?.focus({ preventScroll: true });
+  });
   box.querySelector(".outsideList")!.addEventListener("click", (e) => {
     const b = (e.target as HTMLElement).closest("button");
     if (!b) return;
@@ -370,7 +391,7 @@ export function drawHome(box: HTMLElement, p: Project) {
     const on = e.target as HTMLElement;
     if (on.closest('[data-act="old"]')) return void setTimeout(() => update(project()), 0); // 展开、收起由外面那层记下，这里等它记完再重画
     if (on.closest("[data-pop], [data-act]")) return;
-    const sub = on.closest<HTMLElement>("[data-sub]"), row = on.closest<HTMLElement>("[data-line]"), t = project().talks.find((x) => x.id === (sub?.dataset.t ?? row?.dataset.line));
+    const sub = on.closest<HTMLElement>("[data-sub]"), row = on.closest<HTMLElement>("[data-line]"), t = project().talks.find((x) => x.id === (sub?.dataset.t ?? on.closest<HTMLElement>(".nt")?.dataset.open ?? row?.dataset.line));
     if (!t) return;
     const m = t.marks[Number(on.closest<HTMLElement>("[data-mark]")?.dataset.mark ?? -1)];
     if (m && !sub) return nav.mark(t, m); // 点你说的那句、谁问的那句、断开的地方，直接到对话里的那一处
@@ -378,15 +399,16 @@ export function drawHome(box: HTMLElement, p: Project) {
     const u = sub && t.subs.find((x) => x.id === sub.dataset.sub);
     if (u) nav.sub(t, u); else nav.talk(t);
   });
-  update(p);
+  update(p, members);
 }
 let owed = 0;
-function update(p: Project) {
+function update(p: Project, initial?: Seat[]) {
   const box = $(".home");
   if (!box) return;
-  facts(p).forEach(([, v, s], i) => { const d = box.querySelectorAll<HTMLElement>(".about dl div")[i]; if (!d) return; d.querySelector("small")!.textContent = s; if (d.dataset.n !== v) { d.dataset.n = v; flip(d.querySelector("dd")!, v); d.classList.add("still"); } });
+  const members = initial ?? seats(p);
+  if (!initial) facts(p, members).forEach(([, v, s], i) => { const d = box.querySelectorAll<HTMLElement>(".about dl div")[i]; if (!d) return; const note = d.querySelector("small")!; if (note.textContent !== s) note.textContent = s; if (d.dataset.n !== v) { d.dataset.n = v; flip(d.querySelector("dd")!, v); d.classList.add("still"); } });
   // 各块都是算出一段字再比：没变就不动。变了要重画时，菜单正开着的先不动（不然它挂着的那个按钮没了），键盘焦点原来在哪一项还放回哪一项
-  for (const [q, html] of [[".spend", spend(p)], [".lineage", lineage(p)], [".outsideList", outside(p.id)]] as const) {
+  for (const [q, html] of [[".spend", spend(p, members)], [".lineage", lineage(p)], [".outsideList", outside(p.id)]] as const) {
     const e = box.querySelector<HTMLElement>(q); if (!e || e.dataset.h === html) continue;
     // 菜单还开着（或者正在收起）就先不重画；但要记着回头补上：在菜单里点了归档、恢复，数据推过来时菜单还没收完，不补这一下总览就一直是旧的
     if ((e.dataset.h || q === ".outsideList") && $("#pop")?.hidden === false) { clearTimeout(owed); owed = window.setTimeout(() => { if ($(".home")) update(project()); }, 240); continue; }
@@ -406,3 +428,15 @@ export function stepHome(dt: number, calm: boolean) {
   if (built && (all || performance.now() - mapAt > 1000)) maps(all);
   figure?.step(dt, { aim, who: colorOf(project().boss), night: S.night, still: calm });
 }
+
+// 两边共用成员 id，刷新统计时无需逐行重新绑定。
+function highlightShare(target: EventTarget | null) {
+  const id = target instanceof Element ? target.closest("[data-share]")?.getAttribute("data-share") : null;
+  for (const item of document.querySelectorAll(".mixed [data-share]"))
+    item.classList.toggle("linked", item.getAttribute("data-share") === id);
+}
+for (const ev of ["pointerover", "focusin", "pointerout", "focusout"])
+  document.addEventListener(ev, (e) => {
+    if (e.target instanceof Element && e.target.closest("[data-share]"))
+      highlightShare(ev.endsWith("out") ? (e as FocusEvent).relatedTarget : e.target);
+  });

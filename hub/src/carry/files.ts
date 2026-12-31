@@ -1,3 +1,4 @@
+import type { Info } from "../disk";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
@@ -54,19 +55,24 @@ export function openRegular(input: string, canonical = false) {
   }
 }
 
-type Entry = ReturnType<typeof openRegular> & {
+type Entry = (ReturnType<typeof openRegular> | { project: Info; file: string; size: number }) & {
   reading?: Promise<number>;
   until: number; timer: NodeJS.Timeout; busy: boolean; hashed: number;
   hash: ReturnType<typeof createHash>; cleanup?: () => void;
 };
 
 export class Transfers {
+  constructor(private readonly readProject: (file: string, info: Info, at: number, length: number) => Promise<Buffer>) {}
   private entries = new Map<string, Entry>();
 
-  add(input: string, options: { name?: string; canonical?: boolean; cleanup?: () => void } = {}): Parcel {
+  add(input: string, options: { name?: string; project?: Info; canonical?: boolean; cleanup?: () => void } = {}): Parcel {
     if (this.entries.size >= 64) throw new Refusal(t("待传的文件太多，请稍后再试"));
     const ref = randomBytes(24).toString("base64url");
-    const source = openRegular(input, options.canonical);
+    const project = options.project;
+    if (project?.dir) throw new Refusal(t("暂时不能传文件夹，请选择文件"));
+    if (project && (!project.file || project.real !== input || !project.stamp)) throw invalid();
+    if (project && project.size > MAX) throw large();
+    const source = project ? { project, file: input, size: project.size } : openRegular(input, options.canonical);
     // 大文件传起来不止几分钟：每取一块就重新算起，停下来才作废。
     const timer = setTimeout(() => this.drop(ref), TTL).unref();
     this.entries.set(ref, { ...source, timer, until: Date.now() + TTL, busy: false, hashed: 0,
@@ -79,7 +85,7 @@ export class Transfers {
     if (!e) return;
     this.entries.delete(ref);
     clearTimeout(e.timer);
-    const release = () => { try { fs.closeSync(e.fd); } finally { e.cleanup?.(); } };
+    const release = () => { try { if ("fd" in e) fs.closeSync(e.fd); } finally { e.cleanup?.(); } };
     // 异步读完成前不能归还描述符，否则下一个文件可能复用它。
     if (e.reading) void e.reading.then(release, release);
     else release();
@@ -94,7 +100,7 @@ export class Transfers {
     if (!e) throw expired();
     const check = () => {
       if (this.entries.get(ref) !== e || Date.now() >= e.until) throw expired();
-      verify(e.file, e.fd, e.st);
+      if ("fd" in e) verify(e.file, e.fd, e.st);
     };
     if (!Number.isSafeInteger(from) || from < 0 || from > e.size) throw invalid();
     if (e.busy) throw new Refusal(t("这个文件正在传，请稍后再试"));
@@ -103,6 +109,13 @@ export class Transfers {
       check();
       const data = Buffer.allocUnsafe(Math.min(CHUNK, e.size - from));
       const read = async (buf: Buffer, at: number) => {
+        if ("project" in e) {
+          const bytes = await this.readProject(e.file, e.project, at, buf.length);
+          if (bytes.length !== buf.length) throw changed();
+          bytes.copy(buf);
+          check();
+          return;
+        }
         let n = 0;
         while (n < buf.length) {
           e.reading = new Promise<number>((resolve, reject) => {

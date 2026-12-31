@@ -1,8 +1,10 @@
+import { missingResult } from "./flow/metrics";
+import { threads } from "./live";
 // ⌘K 指挥台：一个框里做三件事——执行一个动作，跳到一段对话或一件活，在说过的话里找字。
 // 焦点一直在输入框里，上下键挪选中的那一行，右边是它的样子；鼠标指到哪行就选哪行。
 import type { Found } from "../../product/contract";
 import { t as tr } from "../../product/i18n";
-import { $, $$, esc, finMark, ic, logo } from "./bits";
+import { $, esc, finMark, ic, logo } from "./bits";
 import { ai, moment, nameOfModel, PROJECTS, span, type Project, type Sub, type Talk } from "./data";
 import { A, call } from "./live";
 import { cleanTerminalText } from "./md";
@@ -22,7 +24,7 @@ export interface Deck {
   see(talk: string, sub?: string, item?: string, words?: string[]): void;
   newProject(): void;
 }
-interface Row { key: string; icon: string; name: string; note: string; color: string; go(): void; view(): string; map?: { talk: Talk; sub?: string } }
+interface Row { hit?: Found; key: string; icon: string; name: string; note: string; color: string; go(): void; view(): string; map?: { talk: Talk; sub?: string } }
 interface Group { title: string; rows: Row[]; all: number }
 
 let deck: Deck, rows: Row[] = [], at = 0, opener: HTMLElement | null = null, turn = 0, timer = 0;
@@ -74,19 +76,20 @@ function talkRow(k: Talk, p: Project, ws: string[]): Row {
   };
 }
 function subRow(u: Sub, k: Talk, ws: string[]): Row {
-  const ms = (u.job.to ?? Date.now()) - u.job.from;
+  const status = missingResult(u.job) ? tr("未收到结果") : u.cut ? tr("已中断")
+    : u.state === "done" ? span(u.job.to! - u.job.from) : tr("正在做");
   return {
     key: `u:${u.id}`, icon: logo(u.who, 16), color: colorOf(u.who), name: lit(u.title, ws), note: esc(k.title), map: { talk: k, sub: u.id }, go: () => deck.see(k.id, u.id),
-    view: () => tile(esc(u.title), [esc(callName(u.who)), esc(nameOfModel(u.job.who, u.model)), u.state === "done" ? span(ms) : tr("正在做")].join(" · "), chart(k) + text(u.result, ws)),
+    view: () => tile(esc(u.title), [esc(callName(u.who)), esc(nameOfModel(u.job.who, u.model)), status].join(" · "), chart(k) + text(u.result, ws)),
   };
 }
 function saidRow(h: Found, ws: string[]): Row[] {
   const f = find(h.talk); if (!f) return [];
   const u = h.sub ? f.k.subs.find((x) => x.id === h.sub) : undefined, me = h.who === "me", who = me ? tr("你") : esc(ai(h.who).name);
   return [{
-    key: `s:${h.talk}/${h.item}`, icon: me ? person(16) : logo(h.who, 16), color: me ? "var(--lagoon)" : colorOf(h.who), name: lit(snip(plain(h.text), ws), ws), note: esc(u?.title ?? f.k.title), map: { talk: f.k, ...(u ? { sub: u.id } : {}) },
+    hit: h, key: `s:${h.talk}/${h.item}`, icon: me ? person(16) : logo(h.who, 16), color: me ? "var(--lagoon)" : colorOf(h.who), name: lit(snip(plain(h.text), ws), ws), note: esc(u?.title ?? f.k.title),
     go: () => deck.see(h.talk, h.sub, h.item, ws),
-    view: () => tile(esc(u ? u.title : f.k.title), `${who} · ${moment(h.at)}`, text(h.text, ws, 600) + chart(f.k)),
+    view: () => tile(esc(u ? u.title : f.k.title), `${who} · ${moment(h.at)}`, text(h.text, ws, 600)),
   }];
 }
 
@@ -108,9 +111,9 @@ function build(ws: string[]): Group[] {
   // 新的结果还没回来时，旧的里仍然对得上的先留着，不闪
   const hits = (found?.hits ?? []).filter((h) => ws.every((w) => h.text.toLowerCase().includes(w)));
   return [
+    { title: tr("说过的话"), rows: hits.slice(0, 12).flatMap((h) => saidRow(h, ws)), all: hits.length },
     { title: tr("动作"), rows: act.slice(0, 4), all: act.length }, { title: tr("水色"), rows: waters, all: 0 }, { title: tr("项目"), rows: ps.slice(0, 3), all: ps.length },
     { title: tr("对话"), rows: ks.slice(0, 6).map((r) => talkRow(r.k, r.p, ws)), all: ks.length }, { title: tr("子任务"), rows: us.slice(0, 5).map((r) => subRow(r.u, r.k, ws)), all: us.length },
-    { title: tr("说过的话"), rows: hits.slice(0, 12).flatMap((h) => saidRow(h, ws)), all: hits.length },
   ];
 }
 
@@ -127,13 +130,29 @@ function draw(hold = "") {
   if (!hold) list.scrollTop = 0;
 }
 function pick(n: number, scroll = true) {
+  preview?.abort();
+  clearTimeout(readTimer);
+  if (at !== n) document.getElementById(`fo${at}`)?.setAttribute("aria-selected", "false");
   at = n; const r = rows[n], el = document.getElementById(`fo${n}`), input = $("#fq"), side = $("#fp");
-  for (const x of $$("#fl [aria-selected=true]")) x.setAttribute("aria-selected", "false");
   if (!r || !el) { input.removeAttribute("aria-activedescendant"); side.innerHTML = ""; return; }
   el.setAttribute("aria-selected", "true"); input.setAttribute("aria-activedescendant", el.id);
-  const s = $("#fl .sel"); s.style.cssText = `--who:${r.color};height:${el.offsetHeight}px;transform:translateY(${el.offsetTop}px)`;
-  if (scroll) { if (n === 0) $("#fl").scrollTop = 0; else el.scrollIntoView({ block: "nearest" }); }
-  side.innerHTML = r.view(); side.scrollTop = 0;
+  // 先写完列表和预览，再一起量选中行，避免预览额外触发布局。
+  side.innerHTML = r.view();
+  const top = el.offsetTop, height = el.offsetHeight;
+  if (side.scrollTop) side.scrollTop = 0;
+  const s = $("#fl .sel"); s.style.cssText = `--who:${r.color};height:${height}px;transform:translateY(${top}px)`;
+  if (scroll) {
+    const list = $("#fl");
+    if (n === 0) list.scrollTop = 0;
+    else if (top < list.scrollTop || top + height > list.scrollTop + list.clientHeight - 12)
+      el.scrollIntoView({ block: "nearest" });
+  }
+  // 连按方向键只显示现成片段，停下来再取完整上下文。
+  const hit = r.hit;
+  if (hit) readTimer = window.setTimeout(() => {
+    preview = new AbortController();
+    void context(hit, side, preview.signal);
+  }, 48);
   const map = side.querySelector("canvas"); if (map && r.map) drawMap(map, r.map.talk.subs, r.map.sub);
 }
 function ask(q: string) {
@@ -141,20 +160,30 @@ function ask(q: string) {
   // 一个英文字母哪儿都有，搜了也没用；一个汉字已经有意思了
   if (!s || (s.length < 2 && /^[\x00-\x7f]/.test(s))) { found = null; busy(false); return; }
   busy(true, tr("正在搜说过的话"));
-  timer = window.setTimeout(() => void call("talk.find", { q: s }).then((r) => {
+  timer = window.setTimeout(() => { const start = performance.now(); void call("talk.find", { q: s }).then((r) => {
     if (mine !== turn) return;
-    found = r; busy(false, r.more ? tr("结果很多，再多打几个字") : tr("搜了 {n} 段对话", { n: r.talks })); draw(rows[at]?.key);
-  }, () => { if (mine === turn) { found = null; busy(false, tr("说过的话没搜到，标题照常能搜")); draw(rows[at]?.key); } }), 140);
+    found = r;
+    busy(false, tr("搜了 {n} 段对话，用时 {ms} 毫秒", { n:r.talks, ms:Math.round(performance.now()-start) }) + (r.more ? " · " + tr("结果很多，再多打几个字") : ""));
+    draw(at === 0 ? "" : rows[at]?.key);
+  }, () => { if (mine === turn) { found = null; busy(false, tr("说过的话没搜到，标题照常能搜")); draw(rows[at]?.key); } }); }, 60);
 }
 export function closeDeck() {
   const box = $("#find"); if (box.hidden) return;
-  box.hidden = true; clearTimeout(timer); turn++; found = null; box.classList.remove("busy");
-  const back = opener; opener = null; back?.focus({ preventScroll: true });
+  document.body.classList.remove("finding");
+  clearTimeout(readTimer);
+  preview?.abort(); box.hidden = true; clearTimeout(timer); turn++; found = null; box.classList.remove("busy");
+  // 收起后解除预览和搜索结果对旧对话的引用。
+  rows = [];
+  $("#fl").replaceChildren();
+  $("#fp").replaceChildren();
+  $("#fq").removeAttribute("aria-activedescendant");
+  const back = opener; opener = null; (back?.isConnected && back !== document.body ? back : document.querySelector<HTMLElement>(S.side ? "#side [data-act=find]" : "#text"))?.focus({ preventScroll: true });
 }
 export function openDeck() {
   const box = $("#find"); if (!box.hidden) return closeDeck();
   opener = document.activeElement instanceof HTMLElement ? document.activeElement : null; found = null; status = "";
   $("#ff span").innerHTML = `<kbd>↑</kbd><kbd>↓</kbd>${tr("选择")}<kbd>↵</kbd>${tr("打开")}`;
+  document.body.classList.add("finding");
   box.hidden = false; const q = $<HTMLInputElement>("#fq"); q.value = ""; draw(); q.focus();
 }
 // 先关掉并归还焦点，再执行：不然动作做完，焦点还停在藏起来的搜索框里
@@ -162,11 +191,20 @@ let spot: { x: number; y: number } | undefined; // 换水色从这一行漫开�
 const run = (n: number) => { const r = rows[n]; if (!r) return; const b = document.getElementById(`fo${n}`)?.getBoundingClientRect(); spot = b && { x: b.left + 40, y: b.top + b.height / 2 }; closeDeck(); r.go(); };
 export function wireDeck(d: Deck) {
   deck = d; const box = $("#find"), nth = (e: Event) => { const el = (e.target as HTMLElement).closest<HTMLElement>("#fl [data-n]"); return el ? Number(el.dataset.n) : -1; };
-  $("#fq").addEventListener("input", (e) => { const q = (e.target as HTMLInputElement).value; ask(q); draw(); });
+  const input = $<HTMLInputElement>("#fq");
+  let composing = false, last = "";
+  input.addEventListener("blur", () => { composing = false; });
+  const query = () => {
+    if (composing || last === input.value && found) return;
+    last = input.value; ask(last); draw();
+  };
+  input.addEventListener("compositionstart", () => { composing = true; turn++; clearTimeout(timer); });
+  input.addEventListener("compositionend", () => { composing = false; if (!box.hidden) query(); });
+  input.addEventListener("input", e => { if (!(e as InputEvent).isComposing) query(); });
   box.addEventListener("pointermove", (e) => { const n = nth(e); if (n >= 0 && n !== at) pick(n, false); });
   box.addEventListener("click", (e) => { const n = nth(e); if (n >= 0) run(n); else if (e.target === box) closeDeck(); else $("#fq").focus(); });
   box.addEventListener("keydown", (e) => {
-    if (e.isComposing) return;
+    if (composing || e.isComposing) { e.stopPropagation(); return; }
     const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
     if (step && rows.length) pick((at + step + rows.length) % rows.length);
     else if (e.key === "Enter") run(at);
@@ -174,4 +212,44 @@ export function wireDeck(d: Deck) {
     else if (e.key !== "Tab") { if ((e.metaKey || e.ctrlKey) && /^[n,]$/.test(e.key)) closeDeck(); return; }
     e.preventDefault(); e.stopPropagation();
   });
+}
+
+// 首屏用检索返回的片段，原文优先从已打开的对话取。移开就取消读页。
+let readTimer = 0;
+let preview: AbortController | undefined;
+async function context(h: Found, side: HTMLElement, signal: AbortSignal) {
+  const id = h.sub ? find(h.talk)?.k.subs.find(u => u.id === h.sub)?.sid : h.talk;
+  if (!id) return;
+  let items = threads.get(id) ?? [];
+  try {
+    for (let page = 0; page < 4; page++) {
+      const match = items.find(x => x.id === h.item);
+      if (match && "text" in match) {
+        if (signal.aborted) return;
+        const raw = match.text, ws = words($<HTMLInputElement>("#fq").value);
+        const pos = Math.max(0, raw.toLowerCase().indexOf(ws[0] ?? ""));
+        const start = Math.max(0, pos - 260), end = Math.min(raw.length, pos + 560);
+        const out = side.querySelector(".said");
+        if (out) out.innerHTML = lit((start ? "…" : "") + raw.slice(start,end) + (end < raw.length ? "…" : ""), ws);
+        if (out && raw.length < 360) {
+          const i = items.indexOf(match);
+          for (const step of [-1, 1]) {
+            const nearby = items[i + step];
+            if (!nearby || !("text" in nearby) || !nearby.text.trim()) continue;
+            const p = document.createElement("p");
+            p.className = "by nearby";
+            p.textContent = cleanTerminalText(nearby.text).slice(0, 180);
+            if (step < 0) out.before(p); else out.after(p);
+          }
+        }
+        const mark = out?.querySelector("mark");
+        if (mark) side.scrollTop = Math.max(0,mark.getBoundingClientRect().top - side.getBoundingClientRect().top - side.clientHeight/2);
+        return;
+      }
+      if (page === 3 || signal.aborted) return;
+      const got = await call("thread", {id,limit:80,...(page && items[0] ? {before:items[0].id} : {})},signal);
+      items = got.items;
+      if (!got.more) page = 2;
+    }
+  } catch { /* 断开连接时保留检索返回的原文片段。 */ }
 }

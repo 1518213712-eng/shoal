@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Job } from "../../product/contract";
 import { mark } from "../../product/trail";
-import { lane, reach, squeeze, stack } from "./course";
+import { endOf, lane, reach, squeeze, stack } from "./course";
 
 const MIN = 60000;
 const job = (x: Partial<Job>) => ({ from: 0, state: "work", ...x }) as Job;
@@ -30,6 +30,16 @@ describe("时间摆到格子上", () => {
     expect(cells[0]).toBeNaN();
     expect(cells.slice(1).every((v) => v === -1)).toBe(true);
     expect(lane(job({ from: 60 * MIN, to: 60 * MIN + 5, state: "done" }), 0, 60 * MIN, 20, 0).filter((v) => v !== -1)).toHaveLength(1);
+  });
+
+  it("没收到结果只画到最后一次动静，没动静只留派出点", () => {
+    const j = job({ from: MIN, to: 6 * MIN, state: "done", ext: "cli" });
+    expect(endOf(j, 10 * MIN)).toBe(MIN);
+    j.trail = mark(undefined, 2 * MIN);
+    expect(endOf(j, 10 * MIN)).toBe(3 * MIN);
+    expect(lane(j, 0, 10 * MIN, 10, 10 * MIN).slice(3)).toEqual(Array(7).fill(-1));
+    expect(endOf({ ...j, result: "完成" }, 10 * MIN)).toBe(6 * MIN);
+    expect(endOf({ ...j, cut: "net" }, 10 * MIN)).toBe(6 * MIN);
   });
 
   it("隔了几天接着说的，中间的空档压短，先后不乱", () => {

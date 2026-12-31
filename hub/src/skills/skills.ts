@@ -1,6 +1,7 @@
 // 集中管理各家命令行的技能（含 SKILL.md 的文件夹）。
 // 写文件的原则：只建/删软链接、整份挪走，不覆盖、不 rm -rf 真实文件；每次写之前都确认目标的上级目录解析后仍在主目录里。
 import { createHash } from "node:crypto";
+import { disks } from "../disk";
 import fs from "node:fs";
 import path from "node:path";
 import type { Skill, SkillAt, SkillBook, SkillDone } from "../../../shared/contract";
@@ -360,10 +361,9 @@ export class Skills {
     return [...unique.values()];
   }
 
-  nativePath(file:string, cwd:string) {
+  async nativePath(file:string, cwd:string) {
     const abs = path.resolve(cwd, file.replace(/^~(?=\/)/, this.base));
-    let real = abs;
-    try { real = fs.realpathSync.native(abs); } catch { /* 目标缺失时仍检查原目录 */ }
+    const real = (await disks.info(abs))?.real ?? abs;
     return HARNESSES.some(h => [h.dir,...(h.also ?? [])].some(d =>
       [this.base, cwd].some(base => {
         const root = path.join(base, d);
@@ -466,7 +466,7 @@ export class Skills {
     const file = pick && path.join(this.publicFile(pick), "SKILL.md");
     if (!pick || !file || !files.includes(file)) throw new Error(t("没有这个技能"));
     if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("Invalid offset.");
-    return { file, ...this.body(file, offset, 48 << 10) };
+    return { file, ...this.body(file, offset, 12 << 10) };
   }
 
   // 每轮只读这一家的技能头，不为生成清单遍历、计算所有附件的指纹。
@@ -520,6 +520,7 @@ export class Skills {
       if (offset >= size) return { text: "" };
       const buf = Buffer.alloc(Math.min(size-offset, limit + 1));
       const n = fs.readSync(fd, buf, 0, buf.length, offset);
+      if (offset && n && (buf[0]! & 0xc0) === 0x80) throw new Error("Invalid offset.");
       let end = Math.min(n, limit);
       // 返回字节位置，跨页不把汉字或 emoji 拆成乱码。
       while (end > 0 && end < n && (buf[end]! & 0xc0) === 0x80) end--;
@@ -610,10 +611,11 @@ export class Skills {
     return { ok: true, ...(gone.length ? { moved: gone.length === 1 ? gone[0] : path.join(this.data, "skills-off") } : {}) };
   }
 
-  add(a: Calls["skills.add"][0]): Calls["skills.add"][1] {
+  async add(a: Calls["skills.add"][0]): Promise<Calls["skills.add"][1]> {
     if (typeof a.path !== "string" || !path.isAbsolute(a.path)) throw new Error(t("要给绝对路径"));
-    const src = fs.realpathSync(a.path), name = path.basename(src);
-    if (!fs.statSync(path.join(src, "SKILL.md"), { throwIfNoEntry: false })?.isFile()) throw new Error(t("这个文件夹里没有 SKILL.md"));
+    const src = (await disks.info(a.path))?.real;
+    if (!src || !(await disks.info(path.join(src, "SKILL.md")))?.file) throw new Error(t("这个文件夹里没有 SKILL.md"));
+    const name = path.basename(src);
     if (!this.validName(name)) throw new Error(t("技能名不对"));
     // 外部路径只能作为用户明确选中的 Harness 来源，副本始终落在 SHARK_HOME。
     const book = this.list(), scope = this.selectionScope(a.scope, a.project);

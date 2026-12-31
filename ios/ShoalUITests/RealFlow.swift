@@ -332,6 +332,25 @@ final class RealFlow: PhoneCase {
 
     // MARK: 小组件：数对得上，应用没开着点进去也落到对应页
 
+    func testWidgetApproval() throws {
+        pair()
+        // 同一台测试后台还留着通知流程和小组件提问流程的题目，先结束它们。
+        for row in ctl("log")["talks"] as? [[String:Any]] ?? [] {
+            if row["asking"] as? Bool == true, let id = row["id"] as? String {
+                _ = api("talk.stop",["talk":id])
+            }
+        }
+        let project = try XCTUnwrap(talk("首页布局重排")?["project"] as? String)
+        let id = try XCTUnwrap(api("talk.send", ["project":project, "to":"new", "mode":"solo", "boss":"claude", "model":"claude-opus-5-5", "effort":"high", "perm":"ask", "text":"修改七天卡片"])["talk"] as? String)
+        defer { _ = api("talk.stop",["talk":id]) }
+        until("等批准",30) { log in
+            (log["talks"] as? [[String:Any]])?.contains { $0["id"] as? String == id && $0["asking"] as? Bool == true } == true
+        }
+        sleep(1); _ = widget(wide:true)
+        let line = board.descendants(matching:.any).matching(NSPredicate(format:"label MATCHES '[0-9]+ 在做 · [1-9][0-9]* 条等你确认'")).firstMatch
+        see(line,30); print("联调：小组件上写着 \(line.label)")
+    }
+
     func testWidget() {
         pair(); screen("asleep")
         let project = talk("首页布局重排")!["project"] as! String
@@ -339,8 +358,9 @@ final class RealFlow: PhoneCase {
         XCTAssertNotNil(id)
         // 提问已经送到时，对话摘要仍可能是 work，按本次对话的待答项判断。
         until("问出来了", 30) { l in (l["talks"] as? [[String: Any]])?.contains { $0["id"] as? String == id && $0["asking"] as? Bool == true } == true }
-        sleep(1); _ = widget(wide: true); sleep(12)
-        let line = board.descendants(matching: .any).matching(NSPredicate(format: "label MATCHES '在做 [0-9]+，等你 [1-9][0-9]*'")).firstMatch
+        // 装过组件时也要等到 20 秒后的提醒触发后台摘要刷新。
+        sleep(1); _ = widget(wide: true); sleep(23)
+        let line = board.descendants(matching: .any).matching(NSPredicate(format: "label MATCHES '[0-9]+ 在做 · [1-9][0-9]* 条等你回答'")).firstMatch
         see(line, 20); print("联调：小组件上写着 \(line.label)"); keepShot("real-widget")
         func cold(_ name: String) { app.terminate(); sleep(1); let e = widget(wide: true); e.coordinate(withNormalizedOffset: name == "new" ? CGVector(dx: 0.5, dy: 0.82) : CGVector(dx: 0.83, dy: 0.82)).tap(); XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10), name) }
         let off = app.staticTexts.matching(NSPredicate(format: "label IN {'屏幕熄着', '已锁屏'}")).firstMatch

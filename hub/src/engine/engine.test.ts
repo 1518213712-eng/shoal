@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { projectFiles } from "./boundary";
 import { acpCard } from "./acp";
 import { Bridge } from "./bridge";
 import { approveClaude, claudeArgs, claudePrompt } from "./claude";
@@ -14,9 +15,9 @@ fs.mkdirSync(path.join(cwd, "src")); fs.symlinkSync(out, path.join(cwd, "link"))
 afterAll(() => { for (const d of [cwd, out]) fs.rmSync(d, { recursive: true, force: true }); });
 
 describe("什么算改项目里的文件", () => {
-  it("外面的、绕出去的、软链出去的、点开头的都不算", () => {
-    expect(["src/a.ts", path.join(cwd, "new/b.ts")].map((f) => inside(f, cwd))).toEqual([true, true]);
-    for (const f of ["../x", "/etc/hosts", "src/../../x", "link/x", ".git/hooks/pre-commit", ".claude/settings.json", "src/.env", "", undefined, 3, cwd]) expect(inside(f, cwd), String(f)).toBe(false);
+  it("外面的、绕出去的、软链出去的、点开头的都不算", async () => {
+    expect(await Promise.all(["src/a.ts", path.join(cwd, "new/b.ts")].map((f) => inside(f, cwd)))).toEqual([true, true]);
+    for (const f of ["../x", "/etc/hosts", "src/../../x", "link/x", ".git/hooks/pre-commit", ".claude/settings.json", "src/.env", "", undefined, 3, cwd]) expect(await inside(f, cwd), String(f)).toBe(false);
   });
 });
 
@@ -70,30 +71,30 @@ describe("Claude", () => {
     expect(r).toEqual({ behavior: "allow", updatedInput: { command: "rm a", dangerouslyDisableSandbox: true } }); expect(q.title).toBe("rm a"); expect(q.extra).toContain("dangerouslyDisableSandbox");
   });
   it("改项目外的文件不算寻常改动", async () => { expect((await ask("Write", { file_path: path.join(cwd, "link/x"), content: "1" }, async () => ({ ok: false }))).q.plain).toBe(false); });
-  it("项目自己带了 Claude 的设置：不加载它的钩子和放行规则，说明改成自己去读", () => {
-    const at = fs.mkdtempSync(path.join(os.tmpdir(), "shark-rig-")), args = () => claudeArgs({ cwd: at, mode: "ask", lean: true, system: "S", effort: "low", launch: { harness: "claude", bin: "x", env: {}, close() {} }, tools: [] } as never, "m.json", "shark"), src = (l: string[]) => l[l.indexOf("--setting-sources") + 1];
-    expect(src(args())).toBe("project");
+  it("项目自己带了 Claude 的设置：不加载它的钩子和放行规则，说明改成自己去读", async () => {
+    const at = fs.mkdtempSync(path.join(os.tmpdir(), "shark-rig-")), args = async () => claudeArgs({ projectFiles: await projectFiles(at), cwd: at, mode: "ask", lean: true, system: "S", effort: "low", launch: { harness: "claude", bin: "x", env: {}, close() {} }, tools: [] } as never, "m.json", "shark"), src = (l: string[]) => l[l.indexOf("--setting-sources") + 1];
+    expect(src(await args())).toBe("project");
     fs.mkdirSync(path.join(at, ".claude")); fs.writeFileSync(path.join(at, ".claude/settings.json"), "{}"); fs.writeFileSync(path.join(at, "CLAUDE.md"), "x");
-    expect(src(args())).toBe("");
-    expect(args()[args().indexOf("--system-prompt") + 1]).toBe("S");
-    expect(claudePrompt({cwd:at, prompt:"task"})).toContain("read CLAUDE.md");
-    expect(claudePrompt({cwd:at, session:"resume", prompt:"task"})).toBe("task");
+    expect(src(await args())).toBe("");
+    expect((await args())[(await args()).indexOf("--system-prompt") + 1]).toBe("S");
+    expect(claudePrompt({cwd:at, projectFiles:await projectFiles(at), prompt:"task"})).toContain("read CLAUDE.md");
+    expect(claudePrompt({cwd:at, projectFiles:await projectFiles(at), session:"resume", prompt:"task"})).toBe("task");
     fs.rmSync(at, { recursive: true });
   });
   it("没选「全都不问」就不带跳过权限的参数", () => { for (const mode of ["ask", "plan", "edits"] as const) expect(claudeArgs({ cwd, mode, lean: true, system: "", effort: "low", launch: { harness: "claude", bin: "x", env: {}, close() {} }, tools: [] } as never, "m.json", "shark").join(" ")).not.toMatch(/dangerously|bypass/i); });
 });
 
 describe("Gemini、Grok 这些", () => {
-  it("只看读取工具的路径，夹带别处的路径或命令不算", () => {
+  it("只看读取工具的路径，夹带别处的路径或命令不算", async () => {
     const file = path.join(cwd, "SKILL.md"), read = { kind: "read", name: "view_file", rawInput: { AbsolutePath: file } };
-    expect(acpCard(read, cwd).readFile).toBe(file);
-    expect(acpCard({ ...read, locations: [{ path: out }] }, cwd).readFile).toBeUndefined();
-    expect(acpCard({ ...read, rawInput: { path: file, command: file } }, cwd).readFile).toBeUndefined();
-    expect(acpCard({ ...read, kind: "execute" }, cwd).readFile).toBeUndefined();
+    expect((await acpCard(read, cwd)).readFile).toBe(file);
+    expect((await acpCard({ ...read, locations: [{ path: out }] }, cwd)).readFile).toBeUndefined();
+    expect((await acpCard({ ...read, rawInput: { path: file, command: file } }, cwd)).readFile).toBeUndefined();
+    expect((await acpCard({ ...read, kind: "execute" }, cwd)).readFile).toBeUndefined();
   });
-  it("没给命令时拿标题当命令，不会出现空白的确认框", () => expect(acpCard({ kind: "execute", title: "rm -rf build", rawInput: {} }, cwd).title).toBe("rm -rf build"));
-  it("看不到改成什么的，不算寻常改动", () => expect(acpCard({ kind: "edit", rawInput: { path: path.join(cwd, "a.ts") } }, cwd).plain).toBe(false));
-  it("几个文件里有一个在外面就不算", () => expect(acpCard({ kind: "edit", content: [{ type: "diff", path: path.join(cwd, "a"), newText: "1" }, { type: "diff", path: "/etc/x", newText: "1" }] }, cwd).plain).toBe(false));
+  it("没给命令时拿标题当命令，不会出现空白的确认框", async () => expect((await acpCard({ kind: "execute", title: "rm -rf build", rawInput: {} }, cwd)).title).toBe("rm -rf build"));
+  it("看不到改成什么的，不算寻常改动", async () => expect((await acpCard({ kind: "edit", rawInput: { path: path.join(cwd, "a.ts") } }, cwd)).plain).toBe(false));
+  it("几个文件里有一个在外面就不算", async () => expect((await acpCard({ kind: "edit", content: [{ type: "diff", path: path.join(cwd, "a"), newText: "1" }, { type: "diff", path: "/etc/x", newText: "1" }] }, cwd)).plain).toBe(false));
 });
 
 it("为什么断的：额度、登录、网络分得开", () => {

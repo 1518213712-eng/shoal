@@ -450,17 +450,44 @@ export function askWeb(sites: unknown, request?: string) {
     job.signal.addEventListener("abort", () => {
       if (job.signal.reason === "open") reporter(site, request)("fail");
     }, { once: true });
-    void silent(site, report, job.signal).catch(() => report("fail", undefined, "load")).finally(() => {
+    void silent(site, report, job).catch(() => report("fail", undefined, "load")).finally(() => {
       if (quiet.get(site) === job) quiet.delete(site);
     });
   }
 }
-async function silent(site: Site, report: Report, signal: AbortSignal) {
+// Cookie 检查不占窗口。真正打开页面时，Electron 和 WebKit 共用一个位置。
+let tail = Promise.resolve();
+async function silent(site: Site, report: Report, job: AbortController) {
+  const { signal } = job;
   if (clearing.has(site) || open.has(site) || kitOpen.has(site)) return report("fail");
-  if (SPECS[site].webkit) return silentKit(site, SPECS[site], report, signal);
-  const ses = session.fromPartition(part(site));
-  if ((await ses.cookies.get({})).length === 0) return report("fail", undefined, "cookies");
-  if (signal.aborted) return;
+  const timeout = () => {
+    report("fail", undefined, "timeout");
+    job.abort();
+  };
+  const spec = SPECS[site];
+  const timer = setTimeout(timeout, 15000);
+  try {
+    const count = spec.webkit ? await countCookies(storeId(site)) : (await session.fromPartition(part(site)).cookies.get({})).length;
+    if (signal.aborted) return;
+    if (count === undefined) return report("fail", undefined, "helper");
+    if (!count) return report("fail", undefined, "cookies");
+  } finally { clearTimeout(timer); }
+  const run = tail.then(async () => {
+    if (signal.aborted) return;
+    const limit = setTimeout(timeout, 60000);
+    const stopped = new Promise<void>(resolve => signal.addEventListener("abort", () => {
+      // WebKit 助手收到退出指令后有 300 毫秒自行退出，再由外壳强杀。
+      if (spec.webkit) setTimeout(resolve, 350);
+      else resolve();
+    }, { once: true }));
+    try {
+      await Promise.race([stopped, spec.webkit ? silentKit(site, spec, report, signal) : silentPage(site, report, signal)]);
+    } finally { clearTimeout(limit); }
+  });
+  tail = run.catch(() => {});
+  await run;
+}
+async function silentPage(site: Site, report: Report, signal: AbortSignal) {
   const w = make(site, false);
   signal.addEventListener("abort", () => kill(w), { once: true });
   try {
@@ -487,27 +514,28 @@ async function silent(site: Site, report: Report, signal: AbortSignal) {
 
 /** 静默重读（走 WebKit 的站点）：存储里一条 cookie 都没有就不起进程；60 秒里读到就报 in，落到登录页报 out，到点没读到看最后停在哪。 */
 async function silentKit(site: Site, spec: SiteSpec, report: Report, signal: AbortSignal) {
-  const count = await countCookies(storeId(site));
-  if (signal.aborted) return;
-  if (count === undefined) return report("fail", undefined, "helper");
-  if (!count) return report("fail", undefined, "cookies");
   const p = openWebKit(kitOpts(site, spec, false, 60));
-  signal.addEventListener("abort", () => p.stop(), { once: true });
   let state: WebReport["state"] | undefined, host = "", ready = false;
   await new Promise<void>((done) => {
-    const timer = setTimeout(() => p.stop(), 60000);
+    let stopping = false;
+    const stop = () => {
+      if (stopping) return;
+      stopping = true;
+      p.stop();
+    };
+    signal.addEventListener("abort", stop, { once: true });
     p.on((e) => {
-      if (state) return;
+      if (stopping || state) return;
       if (e.t === "ready") ready = true;
       if (e.t === "at") {
         host = e.host;
-        if (LOGIN.includes(host)) { state = "out"; report("out"); p.stop(); done(); }
+        if (LOGIN.includes(host)) { state = "out"; report("out"); stop(); }
       } else if (e.t === "text") {
         const r = kitReading(spec, e.text);
-        if (r) { state = "in"; report("in", r); p.stop(); done(); }
+        if (r) { state = "in"; report("in", r); stop(); }
       }
     });
-    p.onExit(() => { clearTimeout(timer); done(); });
+    p.onExit(done);
   });
   if (!state) report("fail", undefined, !ready ? "helper" : !host ? "timeout" : undefined);
 }

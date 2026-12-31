@@ -29,14 +29,16 @@ export class Finder {
   private turn = 0;
   constructor(private readonly store: Store) {}
 
-  async find(q: string): Promise<{ hits: Found[]; more: boolean; talks: number }> {
+  cancel() { this.turn++; }
+
+  async find(q: string, visible?: ReadonlySet<string>): Promise<{ hits: Found[]; more: boolean; talks: number }> {
     const mine = ++this.turn,
       words = terms(q.slice(0, 200)),
       hits: Found[] = [];
     if (!words.length) return { hits, more: false, talks: 0 };
     const talks = [...this.store.talks.values()]
       .map((s) => s.talk)
-      .filter((k) => k.gone !== "deleted")
+      .filter((k) => k.gone !== "deleted" && (!visible || visible.has(k.id)))
       .sort((a, b) => b.touched - a.touched);
     let done = 0;
     for (const k of talks) {
@@ -64,7 +66,7 @@ export class Finder {
       }
       done++;
       hits.push(...got);
-      if (hits.length >= HITS) return { hits: hits.slice(0, HITS), more: true, talks: done };
+      if (hits.length > HITS) return { hits: hits.slice(0, HITS), more: true, talks: done };
     }
     return { hits, more: false, talks: done };
   }

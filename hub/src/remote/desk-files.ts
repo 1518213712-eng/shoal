@@ -1,3 +1,4 @@
+import { disks } from "../disk";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -37,26 +38,13 @@ function regular(file: string) {
   return st;
 }
 
-function projectFile(home: string, base: string, name: string, entries?: Map<string, Set<string>>) {
-  check(path.isAbsolute(base) && !fs.lstatSync(base).isSymbolicLink());
-  const root = fs.realpathSync.native(base), rel = relative(base, name);
-  check(root !== "/" && root !== os.homedir());
+async function projectFile(home: string, base: string, name: string) {
+  check(path.isAbsolute(base));
+  const rel = relative(base, name);
+  const st = await checkedPath(base, rel, false, true);
   const pasted = path.join(fs.realpathSync.native(home), "pasted");
-  check(!path.join(root, rel).startsWith(pasted + path.sep));
-  let file = root;
-  // macOS 默认不区分大小写，能打开不等于路径逐段相同。系统的 /var 等前缀只在根目录处解析一次。
-  for (const part of rel.split(path.sep)) {
-    let names = entries?.get(file);
-    if (!names) {
-      names = new Set(fs.readdirSync(file));
-      entries?.set(file, names);
-    }
-    check(names.has(part));
-    file = path.join(file, part);
-    check(!fs.lstatSync(file).isSymbolicLink());
-  }
-  check(fs.realpathSync.native(file) === file);
-  return { file, rel, st: regular(file) };
+  check(st.file && !st.real.startsWith(pasted + path.sep));
+  return { file: st.real, rel, st };
 }
 
 // 桌面把主线的编辑记在步骤里，子任务还记了 files。聊天里提到的路径不能当成改过的。
@@ -235,38 +223,35 @@ export class DeskFiles {
     } catch { return false; }
   }
 
-  attachment(base: string, name: string) {
+  async attachment(base: string, name: string) {
     check(!this.closed);
     const saved = this.saved.get(name);
     if (saved) {
       check(this.use(name));
       return name;
     }
-    return projectFile(this.home, base, name).file;
+    return (await projectFile(this.home, base, name)).file;
   }
 
   /** 问在不在：不准看的、不在的、项目外的都是空，从外面分不出是哪一种。 */
-  look(base: string, names: unknown[]) {
+  async look(base: string, names: unknown[]) {
     check(!this.closed);
-    const entries = new Map<string, Set<string>>();
-    return names.map(name => {
+    return Promise.all(names.map(async name => {
       try {
         if (this.isUpload(name as string)) return name as string;
-        const { file, rel } = projectFile(this.home, base, name as string, entries);
-        return checkedPath(base, rel) === file ? file : undefined;
+        return (await projectFile(this.home, base, name as string)).file;
       } catch { return; }
-    });
+    }));
   }
 
-  list(base: string, talk: Talk, thread: (id: string) => Item[]): DeskCalls["desk.files"][1] {
+  async list(base: string, talk: Talk, thread: (id: string) => Item[]): Promise<DeskCalls["desk.files"][1]> {
     check(!this.closed && talk.gone !== "deleted");
     const files: { path: string }[] = [];
-    const entries = new Map<string, Set<string>>();
     let bytes = 0;
     for (const [path] of [...edits(base, talk, thread)].sort((a, b) => b[1].at - a[1].at)) {
       try {
-        const file = projectFile(this.home, base, path, entries);
-        if (file.st.size > uploadMax || checkedPath(base, path) !== file.file) continue;
+        const file = await projectFile(this.home, base, path);
+        if (file.st.size > uploadMax) continue;
       } catch { continue; }
       bytes += Buffer.byteLength(JSON.stringify({ path })) + 1;
       if (files.length === 500 || bytes > FRAME_MAX - 1024) return { files, more: true };
@@ -277,7 +262,7 @@ export class DeskFiles {
 
   async read(base: string, talk: Talk, a: Read, thread: (id: string) => Item[]): Promise<DeskCalls["desk.file"][1]> {
     check(!this.closed && talk.id === a.talk && talk.gone !== "deleted");
-    const { file, st, change } = this.find(base, talk, a, thread);
+    const { file, st, change } = await this.find(base, talk, a, thread);
     if (a.want === "diff") {
       check(change);
       return prefix(change.diff, change.diff.endsWith("…"));
@@ -285,19 +270,7 @@ export class DeskFiles {
     const picture = a.want === "image";
     if (picture && (st.size > MAX || !/\.(png|jpe?g|gif|webp|heic|avif|bmp|tiff?)$/i.test(file))) throw unseen();
     check(!picture || !this.converting);
-    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-    let bytes: Buffer;
-    try {
-      check(same(st, fs.fstatSync(fd)) && same(st, regular(file)) && fs.realpathSync.native(file) === file);
-      const buf = Buffer.alloc(Math.min(st.size, picture ? MAX : 160000));
-      let n = 0;
-      while (n < buf.length) {
-        const count = fs.readSync(fd, buf, n, buf.length - n, n);
-        if (!count) break;
-        n += count;
-      }
-      bytes = buf.subarray(0, n);
-    } finally { fs.closeSync(fd); }
+    const bytes = await disks.read(file, st, 0, Math.min(st.size, picture ? MAX : 160000));
     if (picture) {
       this.converting = true;
       try { return await image(bytes); } catch { throw unseen(); } finally { this.converting = false; }
@@ -310,12 +283,12 @@ export class DeskFiles {
   }
 
   // 准不准和 file.pick 一条规矩，再按这边更严的规矩核一遍路径。
-  private find(base: string, talk: Talk, a: Read, thread: (id: string) => Item[]) {
-    let found: ReturnType<typeof permitted>;
-    try { found = permitted({ root: base, talk, thread, pasted: path.join(this.home, "pasted") }, a.talk, a.path); }
+  private async find(base: string, talk: Talk, a: Read, thread: (id: string) => Item[]) {
+    let found: Awaited<ReturnType<typeof permitted>>;
+    try { found = await permitted({ root: base, talk, thread, pasted: path.join(this.home, "pasted") }, a.talk, a.path); }
     catch (e) { throw e instanceof Refusal ? e : new Error(); }
-    if (found.sent) return { file: found.file, st: regular(found.file), change: undefined };
-    const { file, rel, st } = projectFile(this.home, base, a.path);
+    if (found.sent) return { file: found.file, st: found.st, change: undefined };
+    const { file, rel, st } = await projectFile(this.home, base, a.path);
     check(file === found.file);
     return { file, st, change: edits(base, talk, thread).get(rel) };
   }

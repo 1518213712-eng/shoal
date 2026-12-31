@@ -82,3 +82,24 @@ it("合并卡不标第一份的标题和序号，旧手机能按原选项回答"
   expect(review).toMatchObject({title:a.title,why:a.why,options:a.options});
   expect(accepts(review,true,[a.options![1]!.title])).toBe(true);
 });
+
+import { phone } from "./validate";
+it("手机授权只接受可核对项目的普通批准",()=>{
+  const review=mobileReview({...ask,area:{id:"p",name:"天气",path:"/demo"}},"Codex");
+  expect(review.area).toBe("天气");
+  for(const keep of ["talk","always"] as const){
+    const msg={t:"answer",id:"a",ok:true,keep};
+    expect(phone(msg)).toBe(true);
+    for(const patch of [{ok:false},{picks:[]},{keep:"else"}])expect(phone({...msg,...patch})).toBe(false);
+    expect(accepts(review,true,undefined,keep)).toBe(true);
+    for(const a of [mobileReview(ask,"c"),mobileReview(question,"c"),{...review,desktopOnly:true as const}])
+      expect(accepts(a,true,undefined,keep)).toBe(false);
+  }
+});
+it("旧手机不带 keep，旧电脑不带 area，单次和拒绝仍有效",()=>{
+  const a=mobileReview(ask,"c");
+  for(const ok of [true,false]){
+    expect(phone({t:"answer",id:a.id,ok})).toBe(true);
+    expect(accepts(a,ok)).toBe(true);
+  }
+});

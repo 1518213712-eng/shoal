@@ -1,5 +1,7 @@
 // 打开对话、加载更早消息的英文。
 export const threadWords: Record<string, string> = {
+  "上移": "Move up",
+  "下移": "Move down",
   "只管这段对话": "This chat only",
   "管「{name}」整个项目": "All of “{name}”",
   "这段对话里都允许": "Allow for this conversation",

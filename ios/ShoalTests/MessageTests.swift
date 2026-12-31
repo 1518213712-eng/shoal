@@ -3,6 +3,14 @@ import XCTest
 @testable import Shoal
 
 final class MessageTests: XCTestCase {
+    func testVersionHint() {
+        XCTAssertNil(versionHint("0.3.7", nil))
+        XCTAssertNil(versionHint("0.3.7", "0.3.7"))
+        XCTAssertNil(versionHint("0.3.7", "unknown"))
+        XCTAssertEqual(versionHint("0.3.7", "0.3.10"), "请安装同版本的 App")
+        XCTAssertEqual(versionHint("1.0.0", "0.9.9"), "请更新电脑版")
+    }
+
     private func check(_ what: String, _ v: JSON) throws -> Bool { try XCTUnwrap(ask(["op": "check", "what": what, "value": v])["ok"] as? Bool) }
 
     func testEveryPhoneMessagePassesTheRealValidator() throws {

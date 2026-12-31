@@ -70,6 +70,7 @@ export interface ClientSnapshot {
   stuck?: boolean;
   /** 电脑上选的水色。 */
   water?: Water;
+  macVersion?: string;
   mac: string;
   lang?: Lang;
   changingDisplay?: boolean;
@@ -1147,6 +1148,7 @@ export class RemoteClient {
           asks: [],
           ...(isWater(msg.water) ? { water: msg.water } : {}),
           home: msg.home === true,
+          macVersion: msg.macVersion,
           mac: msg.mac,
           lang: msg.lang,
           changingDisplay: false, displays: msg.displays,

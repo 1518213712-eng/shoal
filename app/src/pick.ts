@@ -121,7 +121,7 @@ export function modelOpts(who: string, p: Pick, up?: () => Opt[], now?: Slot): O
           ...(now?.effort && levels(who, m).includes(now.effort) ? { effort: now.effort } : {}),
           ...(now?.fast !== undefined && fastAvailable(who, m) ? { fast: now.fast } : {}),
         };
-        if ((!now && tunable(who, m)) || fastAvailable(who, m)) p.open(effortOpts(s, p, here));
+        if (!now && (tunable(who, m) || fastAvailable(who, m))) p.open(effortOpts(s, p, here));
         else p.done(s);
       },
     })),

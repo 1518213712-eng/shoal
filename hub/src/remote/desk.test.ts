@@ -327,6 +327,34 @@ describe("手机改分工", () => {
     await d.ok("talk.plan", pick(desk.lanes![1].team));
   });
 
+  it("分工来源：首次打开和只变来源的增量都带给手机，旧记录不补标记", async () => {
+    vi.useFakeTimers();
+    try {
+      const d = device(), k = state.talks[0];
+      k.lanes = structuredClone(state.lanes);
+      k.stock = true;
+      const first = await d.ok<Desk>("desk.open");
+      expect(first.talks[0]).toMatchObject({ lanes:first.lanes, stock:true });
+      state.lanes![0].team = [{ who:"luna" }];
+      fire({ t:"set", lanes:state.lanes });
+      vi.advanceTimersByTime(300);
+      expect((await d.ok<Desk>("desk.open")).talks[0]).toMatchObject({ lanes:first.lanes, stock:true });
+      delete k.stock;
+      fire({ t:"talk", talk:k });
+      vi.advanceTimersByTime(300);
+      const last = () => d.pushes.filter(p=>p.t === "talk").at(-1)?.talk;
+      expect(last()?.lanes).toEqual(first.lanes);
+      expect(last()).not.toHaveProperty("stock");
+      k.lanes = structuredClone(state.lanes);
+      k.stock = true;
+      fire({ t:"talk", talk:k });
+      vi.advanceTimersByTime(300);
+      expect(last()?.stock).toBe(true);
+      delete k.stock;
+      expect((await d.ok<Desk>("desk.open")).talks[0]).not.toHaveProperty("stock");
+    } finally { vi.useRealTimers(); }
+  });
+
   it("给手机的只有名字和成员，照原样发回来一定收", async () => {
     const d = device();
     state.lanes![1].team = [{ who: "gone" }, { who: "luna", model: "old", effort: "medium" }];

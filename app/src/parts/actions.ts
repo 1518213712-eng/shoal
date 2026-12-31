@@ -22,7 +22,7 @@ import { drawHead } from "./header";
 import { loginTool } from "../settings";
 import { target, stop, move, halt, resume, asking, unsay } from "../act";
 import { closePop } from "../pop";
-import { say, PROJECTS, ai } from "../data";
+import { say, PROJECTS, ai, saveLanes } from "../data";
 import { planActions } from "./plan-actions";
 import { describe, archiveProject, setGone } from "./menus";
 import { revealEarlier, forgetLocalImage } from "../files";
@@ -72,6 +72,7 @@ function responseText(id: string) {
   return item?.t === "say" ? item.text : "";
 }
 export const ACT: Record<string, (id: string, el: HTMLElement) => void> = {
+  retryTable: () => { saveLanes(); go(); },
   clearEfforts: () => toast(tr("推理强度已改为由总控决定"), clearEfforts()),
   clearEffort: (_, el) => toast(tr("推理强度已改为由总控决定"), clearEfforts(el)),
   copyFolder: () => void copyText(project().raw?.path ?? project().path),

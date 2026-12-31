@@ -6,7 +6,7 @@ import type { RoutingNote } from "../../hub/src/pool/pool";
 import { unread, total, type Effort, type Outside } from "../../product/contract";
 import { EFFORT, project, runs, S, stateOf } from "./state";
 import { t as tr } from "../../product/i18n";
-import { recoveryText, ago, refresh, say, ai, apis, baseOf, cutOf, down, dry, dryWhy, effortsOf, workerLevels, family, here, leadAt, left, leftText, moment, nameOfModel, percent, provOf, resetOf, sessions, uses, whyDown, whyText, type Mark, type Project, type Sub, type Talk } from "./data";
+import { adjustedLanes, recoveryText, ago, refresh, say, ai, apis, baseOf, cutOf, down, dry, dryWhy, effortsOf, workerLevels, family, here, leadAt, left, leftText, moment, nameOfModel, percent, provOf, resetOf, sessions, uses, whyDown, whyText, type Mark, type Project, type Sub, type Talk } from "./data";
 import { A, call, link } from "./live";
 import { dayName, kilo } from "./charts";
 import { fold } from "./bits";
@@ -215,7 +215,7 @@ function node(group: Talk[], latest: Talk, all: boolean): string {
   const badge = gone ? `<em class="st">${t.gone === "deleted" ? tr("已删除") : tr("已归档")}</em>` : pendingTalk ? `<em class="st ask">${waiting(pendingTalk)}</em>` : st === "work" ? `<em class="st run"><i class="spin"></i>${tr("在做")}</em>` : cut ? `<em class="st halt" title="${cut.why ? esc(whyText(cut.why)) : tr("中断")}">${tr("中断")}${cut.why ? ` · ${esc(whyText(cut.why))}` : ""}</em>` : "";
   const tokens = group.reduce((sum, x) => sum + Object.values(x.tokens).reduce((a, b) => a + b, 0), 0), mins = group.reduce((sum, x) => sum + x.mins, 0);
   // 用了自己那份分工的标一下：不然看不出这段为什么不是照分工表派的
-  const when = [latest.when, mins ? tr("耗时 {n} 分钟", { n: mins }) : "", tokens ? `${kilo(tokens)} token` : "", active.some((x) => x.lanes) ? tr("分工已调整") : ""].filter(Boolean).join(" · ");
+  const when = [latest.when, mins ? tr("耗时 {n} 分钟", { n: mins }) : "", tokens ? `${kilo(tokens)} token` : "", active.some((x) => adjustedLanes(x.lanes, x.raw.stock)) ? tr("分工已调整") : ""].filter(Boolean).join(" · ");
   return `<li class="node${gone ? " gone" : st === "wait" ? " ask" : st === "work" ? " run" : ""}" data-line="${t.id}" style="--who:${colorOf(t.boss)}">
     <div class="nh"><button type="button" class="nt" data-open="${pendingTalk?.id ?? t.id}"><b class="t">${esc(t.title)}</b>${fresh ? `<em class="unread" role="img" aria-label="${tr("未读")}"></em>` : ""}${badge}</button><button class="ib" type="button" data-pop="row" data-id="${t.id}" aria-haspopup="menu" aria-label="${tr("对话操作")}">${MORE}</button></div>
     <small class="when">${when}</small>${active.reduce((n, x) => n + x.subs.length, 0) > 1 ? `<canvas class="nmap" data-map="${active.map((x) => x.id).join(" ")}" aria-hidden="true"></canvas>` : ""}${gone ? "" : `<ol class="route">${(all ? group : active).map(route).join("")}</ol>`}</li>`;

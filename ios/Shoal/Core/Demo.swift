@@ -99,6 +99,7 @@ import UIKit
     }
     private func onAir(_ from: Snapshot) -> Snapshot {
         var s = from
+        s.macVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
         s.phase = .live; s.usingDevice = true; s.held = true; s.origin = macs[0].origin
         s.displays = [Display(id: "1", name: en ? "Built-in Display" : "内建显示器", w: 1440, h: 900), Display(id: "2", name: "Studio Display", w: 2560, h: 1440)]
         s.display = "1"; s.screen = CGSize(width: 1440, height: 900)

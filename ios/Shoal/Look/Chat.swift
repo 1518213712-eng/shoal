@@ -547,7 +547,7 @@ import SwiftUI
       mine.follow(table: table, mine: nil)
       return mine
     }
-    return LanePlan(table: table, mine: talk?.lanes)
+    return LanePlan(table: table, mine: talk?.lanes, stock: talk?.stock)
   }
   /** 点「应用」。新对话先记着，跟第一句一起交；已有的当场交给电脑，没交成留在面板里。 */
   func apply(_ next: LanePlan, done: @escaping (Bool) -> Void) {
@@ -557,7 +557,10 @@ import SwiftUI
     }
     guard let wire = next.wire else { return done(true) }
     if m.demo != nil {
-      if let i = demo?.desk?.talks.firstIndex(where: { $0.id == talk.id }) { demo?.desk?.talks[i].lanes = next.adjusted ? next.lanes : nil }
+      if let i = demo?.desk?.talks.firstIndex(where: { $0.id == talk.id }) {
+        demo?.desk?.talks[i].lanes = next.lanes
+        demo?.desk?.talks[i].stock = next.restored ? true : nil
+      }
       return done(true)
     }
     m.client.desk.request(Methods.plan, .init(talk: talk.id, lanes: wire)) { result in

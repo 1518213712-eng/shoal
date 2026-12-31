@@ -298,6 +298,7 @@ export function redrawSettings() {
   const sectionNames: Record<SettingsSection, string> = { account: t("账号"), api: t("第三方接口"), agent: t("自建 agent"), token: t("派活与 token"), appearance: s.lang === "en" ? t("外观") : t("外观与语言") };
   const sectionNav = `<nav class="settings-nav" aria-label="${esc(t("设置分类"))}">${SECTIONS.map((id) => `<button type="button" data-set="category" data-id="${id}" aria-current="${section === id ? "location" : "false"}" tabindex="${section === id ? "0" : "-1"}">${esc(sectionNames[id])}</button>`).join("")}</nav>`;
   const active = (id: SettingsSection) => `data-settings-section="${id === "account" ? "subscriptions" : id}" data-settings-category="${id}"`;
+  const version = document.querySelector<HTMLMetaElement>('meta[name="shoal-version"]')?.content;
   const build = document.querySelector<HTMLMetaElement>('meta[name="shoal-build"]')?.content;
   // 整页重写会恢复原控件的焦点，先把即将收起区域内的焦点交还给标题。
   const activeControl = document.activeElement;
@@ -306,7 +307,7 @@ export function redrawSettings() {
     if (head && !expandedSubs.has(head.dataset.id!)) head.focus({ preventScroll: true });
     if (open !== "agent" && activeControl.closest('[data-form="agent"]')) host.querySelector<HTMLElement>('[data-set="open"][data-id="agent"]')?.focus({ preventScroll: true });
   }
-  rewrite(host, `<div class="sheet">${pageHead(S.side, t("设置"), t("管理这台电脑上的账号、派活方式和外观"))}<div class="settings-shell">${sectionNav}<div class="settings-panels">
+  rewrite(host, `<div class="sheet">${pageHead(S.side, t("设置"), t("管理这台电脑上的账号、派活方式和外观"))}<div class="settings-shell"><div class="settings-categories">${sectionNav}${version ? `<p class="current-build">${t("群游")} <bdi>${esc(version)}</bdi>${build ? ` · ${t("当前构建")} <bdi>${esc(build)}</bdi>` : ""}</p>` : ""}</div><div class="settings-panels">
   <section ${active("account")}><div class="sh"><div><h3>${t("账号")}</h3><p>${t("用这台电脑上已经登录的账号干活，额度按各家自己的规则算")}</p></div><button type="button" class="btn" data-set="check">${A.members.some(m => m.queued) ? t("已排队再查一次") : A.members.some(m => m.refreshing) ? t("正在刷新") : t("重新检查")}</button></div>
     <div class="account-list">${accountMembers.map(subscription).join("")}</div>
     ${missingMembers.length ? `<div class="missing-group"><button type="button" class="missing-toggle" data-set="missingtoggle" aria-expanded="${missingOpen}"><span>${t("还可以接入")}</span><small>${missingMembers.length}</small>${ic("down")}</button><div class="missing-list${missingOpen ? " is-open" : ""}">${missingMembers.map(subscription).join("")}</div></div>` : ""}
@@ -350,7 +351,7 @@ export function redrawSettings() {
     <div class="srow font-row"><div class="srow-l"><b class="srow-name">${t("字体")}</b><p class="srow-desc">${t("回复正文可以用衬线；选「系统」则全部换成苹方")}</p><div class="font-preview"><span class="fp-lbl">${t("对话预览")}</span><span class="fp-txt fp-serif">${t("衬线示例：阅读长段回复")}</span><span class="fp-txt fp-sans">${t("无衬线示例：设置与按钮")}</span></div></div><div class="srow-r">${seg([[t("衬线正文"), (s.font ?? "serif") === "serif", 'data-set="font" data-id="serif"'], [t("无衬线"), s.font === "sans", 'data-set="font" data-id="sans"'], [t("系统"), s.font === "system", 'data-set="font" data-id="system"']])}</div></div>
     <button type="button" class="sfoot" data-set="openWelcome"><span class="sfoot-l"><b>${t("重新打开新手引导")}</b><small>${t("从上次停下的步骤继续")}</small></span><span class="sfoot-arr" aria-hidden="true">›</span></button>
     <button type="button" class="sfoot" data-act="motion"><span class="sfoot-l"><b>${t("动作说明")}</b><small>${t("了解各类游动状态的含义")}</small></span><span class="sfoot-arr" aria-hidden="true">›</span></button>
-    ${build ? `<p class="current-build">${t("当前构建")} <bdi>${esc(build)}</bdi></p>` : ""}</section>
+</section>
   </div></div></div>`);
   routingFeedback();
 }

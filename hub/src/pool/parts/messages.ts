@@ -7,7 +7,7 @@ import { clip, firstLine } from "../../engine/text";
 import { newId, type Saved } from "../store";
 import { delivery, fitsTurn, sameDelivery, bad, getSaved, lively, PoolState } from "./state";
 import { getMember, leadEffort, leadFast, leadUltra, modelOf, modelCap } from "./models";
-import { setTalkLanes, led, changeMode, restrictTurn } from "./lanes";
+import { setTalkLanes, refreshLanes, led, changeMode, restrictTurn } from "./lanes";
 import { getProject, checkLead } from "./projects";
 import { begin, resumed, recordMark, holdForDisk } from "./control";
 import { refresh, settle } from "./settle";
@@ -76,7 +76,7 @@ export function send(ctx: PoolState, c: Calls["talk.send"][0]): { talk: string }
   }
   const previous = ctx.checkpoints.get(s);
   const before = { talk: { ...s.talk }, back: { ...s.back } };
-  if (c.lanes !== undefined) setTalkLanes(ctx, s.talk, c.lanes as unknown as Lane[]);
+  if (c.lanes !== undefined || !s.talk.lanes) setTalkLanes(ctx, s.talk, (c.lanes ?? null) as Lane[] | null);
   if (c.to === "same") {
     changeMode(s, mode);
     led(s.talk);
@@ -129,6 +129,7 @@ export function send(ctx: PoolState, c: Calls["talk.send"][0]): { talk: string }
     }
     return false;
   })) bad(t("消息未保存，草稿仍在，请检查磁盘空间后重试"));
+  if (c.lanes !== undefined) refreshLanes(ctx, s.talk);
   restrictTurn(ctx, s);
   resumed(ctx, s);
   if (open) close(ctx, open);

@@ -264,7 +264,7 @@ function summary(s: State, k: Talk, o: DeskOptions): DeskTalk {
     face: parent(s, boss)?.base ?? "", model: k.model, effort: k.effort, mode: k.mode, perm: k.perm,
     ...(k.fast ? { fast: true } : {}), ...(k.ultracode ? { ultracode: true } : {}),
     // 单独做时也带着：切回分工还是原来那一份。
-    ...(k.lanes ? { lanes: table(s, k.lanes as WorkerLane[]) } : {}),
+    ...(k.lanes ? { lanes: table(s, k.lanes as WorkerLane[]), ...(k.stock ? { stock: true as const } : {}) } : {}),
     state, now: now && short(now, 80), since: state === "work" ? from ?? k.touched : k.touched,
     from, why: state === "cut" ? cut : undefined, count: k.jobs.length ? tally(k.jobs, waiting) : undefined,
     unread: unread(k) || undefined, gone: k.gone === "archived" ? k.gone : undefined, wait: k.quotaWait,

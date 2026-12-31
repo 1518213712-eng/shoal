@@ -103,6 +103,7 @@ done
     { mode: 0o700 },
   );
   remote = new Remote({
+    macVersion: "1.2.3",
     detail,
     phoneDir: dir,
     helper,
@@ -187,7 +188,7 @@ async function live() {
   const p = await connect();
   await p.wait("wait");
   remote.decide(true);
-  await p.wait("ok");
+  expect((await p.wait("ok")).macVersion).toBe("1.2.3");
   await p.wait("perms");
   return p;
 }

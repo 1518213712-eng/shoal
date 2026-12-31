@@ -1,3 +1,4 @@
+import { webVersion, versionHint } from "../version";
 import {client, desk, toggle} from "./api";
 import {examples} from "./examples";
 import { hueOf, isWater, tintOf, WATER_NAMES, WATERS } from "../../../shared/waters";
@@ -106,6 +107,13 @@ export function settings(refresh: () => void, mac: string) {
     toggle("自然滚动",!prefs.reverse,async natural=>change({reverse:!natural})),
     toggle("触感",prefs.haptics,async haptics=>change({haptics})),
     ...(mac?[group("记住的电脑"),row(icon("mac"),mac)]:[]),
-    group("关于"),row(t("群游"),small(isDemoMode()?t("演示数据"):"Web")));
+    group("关于"),row(t("网页版"),small(webVersion)));
+  const snap = client.snapshot();
+  if (snap.phase === "live" && snap.macVersion) {
+    d.append(row(t("电脑版"), small(snap.macVersion)));
+    const hint = versionHint(webVersion, snap.macVersion);
+    if (hint) d.append(small(t(hint)));
+  }
+  if(isDemoMode()) d.append(small(t("演示数据")));
   if(isDemoMode()) d.append(button(t("查看演示"),()=>examples(()=>settings(refresh,mac)),"choice",t("查看演示"),icon("right")));
 }

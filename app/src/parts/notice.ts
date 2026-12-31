@@ -91,3 +91,7 @@ export function toast(text: string, undo?: Action, label?: string) {
 export function notice(text: string, stage: Stage, id?: string) {
   display(text, stage, id);
 }
+export function clearNotice(id: string) {
+  const n = stack.find(n => n.id === id);
+  if (n) remove(n);
+}

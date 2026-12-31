@@ -9,14 +9,24 @@ struct LanePlan: Codable, Equatable {
   private(set) var lanes: [DeskLane]
   /** 这段对话有自己的一份。和分工表看着一样也可能有：电脑上改的快慢、备用这里不显示。 */
   private(set) var own: Bool
+  private(set) var stock: Bool?
   private(set) var restored = false
-  init(table: [DeskLane], mine: [DeskLane]?) {
+  init(table: [DeskLane], mine: [DeskLane]?, stock: Bool? = nil) {
     self.table = table
     base = mine ?? table
     lanes = base
     own = mine != nil
+    self.stock = stock
   }
-  var adjusted: Bool { restored ? false : lanes == base ? own : lanes != table }
+  // 分类文案随语言变化，比较分工只看分类、顺序和人选。
+  private var differs: Bool {
+    !lanes.elementsEqual(table) { $0.id == $1.id && $0.team == $1.team }
+  }
+  var adjusted: Bool { !restored && (changed || (own && stock != true)) && differs }
+  var canReset: Bool { !restored && (differs || (own && stock != true)) }
+  func moved(_ lane: DeskLane) -> Bool {
+    adjusted && table.first { $0.id == lane.id }?.team != lane.team
+  }
   var changed: Bool { restored ? own : lanes != base }
   mutating func set(_ team: [DeskSlot], in lane: String) {
     guard (1...LanePlan.most).contains(team.count), let i = lanes.firstIndex(where: { $0.id == lane }) else { return }
@@ -35,7 +45,7 @@ struct LanePlan: Codable, Equatable {
       .map { LanePick(id: $0.id, team: $0.team) }
   }
   /** 改到一半电脑上也变了：这边动过的几类留着，其余跟着走。 */
-  mutating func follow(table: [DeskLane], mine: [DeskLane]?) {
+  mutating func follow(table: [DeskLane], mine: [DeskLane]?, stock: Bool? = nil) {
     let next = mine ?? table
     lanes = restored ? table : next.map { lane in
       var lane = lane
@@ -47,6 +57,7 @@ struct LanePlan: Codable, Equatable {
     self.table = table
     base = next
     own = mine != nil
+    self.stock = stock
     if !own { restored = false }
   }
   /** 一类最多几位，和电脑上的 TALK_MOST 一样。 */
@@ -101,12 +112,13 @@ struct LanesPage: View {
       // 开着面板时电脑上也可能改。
       .onChange(of: p.desk?.lanes) { follow() }
       .onChange(of: p.talk?.lanes) { follow() }
+      .onChange(of: p.talk?.stock) { follow() }
   }
   /** 按钮单独钉在底下。 */
   private var footed: Bool { split && !size.isAccessibilitySize }
   private func follow() {
     guard let table = p.desk?.lanes else { return p.planning = false }
-    plan?.follow(table: table, mine: p.talk?.lanes)
+    plan?.follow(table: table, mine: p.talk?.lanes, stock: p.talk?.stock)
   }
   private var page: some View {
     VStack(spacing: 0) {
@@ -163,7 +175,7 @@ struct LanesPage: View {
       .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier(id)
   }
   private func lane(_ lane: DeskLane, _ plan: LanePlan) -> some View {
-    let moved = plan.table.first { $0.id == lane.id }?.team != lane.team
+    let moved = plan.moved(lane)
     return VStack(alignment: .leading, spacing: 4) {
       Rule()
       ViewThatFits(in: .horizontal) {
@@ -287,7 +299,7 @@ struct LanesPage: View {
       let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
       layout {
         Button(T("恢复默认")) { self.plan?.reset() }.foregroundStyle(look.accent).frame(minHeight: 44)
-          .disabled(!plan.adjusted).opacity(plan.adjusted ? 1 : 0.4).accessibilityIdentifier("lanesReset")
+          .disabled(!plan.canReset).opacity(plan.canReset ? 1 : 0.4).accessibilityIdentifier("lanesReset")
         if !size.isAccessibilitySize { Spacer(minLength: 0) }
         Button {
           saving = true

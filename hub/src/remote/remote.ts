@@ -39,6 +39,7 @@ export function executable(file: string) {
 }
 
 export interface RemoteDeps extends NearDeps {
+  macVersion?: string;
   desk?(push: (msg: PushMsg) => void, can: Can[], device: string | undefined, owner: string): DeskSession;
   /** 这台不会再回来了：它传好没发的附件立刻删。owner 和 desk 收到的是同一个。 */
   left?(owner: string): void;
@@ -797,7 +798,7 @@ export class Remote {
     this.desk = this.deps.desk?.(m => { if (this.conn === peer && !this.s.phone?.idle) peer.send(m); }, can, this.s.phone?.device, this.s.phone?.device ? "d:" + this.s.phone.device : "p:" + this.token);
     if (this.deps.reviews) this.setAsks(this.deps.reviews(), true);
     this.conn!.send({
-      t: "ok", can,
+      t: "ok", can, macVersion: this.deps.macVersion,
       token: this.token!,
       mac: hostname().replace(/\.local$/, ""),
       lang: this.deps.lang(),

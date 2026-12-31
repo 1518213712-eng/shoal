@@ -16,7 +16,8 @@ async function page() {
   const license = (await readFile(at("app/src/ascii-sharks/LICENSE"), "utf8")).replaceAll("--", "- -");
   const build = process.env.SHARK_BUILD;
   if (build && !/^\d{8}\.\d{4}$/.test(build)) throw Error("构建号须采用年月日.时分");
-  const stamp = build ? `<meta name="shoal-build" content="${build}">` : "";
+  const { version } = JSON.parse(await readFile(at("package.json"), "utf8"));
+  const stamp = `<meta name="shoal-version" content="${version}">` + (build ? `<meta name="shoal-build" content="${build}">` : "");
   const html = await readFile(at("app/index.html"), "utf8");
   await writeFile(at("app/dist/index.html"), html.replace("</head>", stamp + "</head>").replace("/*LICENSE*/", () => license));
 }

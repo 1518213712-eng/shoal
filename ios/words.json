@@ -1,4 +1,10 @@
 {
+  "手机 App": "iPhone app",
+  "电脑版": "Desktop",
+  "网页版": "Web",
+  "请安装同版本的 App": "Install the matching version of the iPhone app.",
+  "请刷新网页": "Refresh this page.",
+  "请更新电脑版": "Update the desktop app.",
   "第 {n} 项": "Item {n}",
   "已展开": "Expanded",
   "已收起": "Collapsed",

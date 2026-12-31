@@ -474,6 +474,36 @@ import XCTest
 
     private func team(_ who: String, _ model: String? = nil, _ effort: Effort? = nil) -> [DeskSlot] { [DeskSlot(who: who, model: model, effort: effort)] }
 
+    func testLaneSourceAndDefaultChanges() throws {
+        let mac = Mac(), p = mac.p
+        mac.page("a"); p.settle()
+        let initial = Mac.table
+        var changed = initial
+        changed[0]["team"] = [["who": "openai", "model": "top"]]
+        func check(_ badge: Bool, line: UInt = #line) throws {
+            let plan = try XCTUnwrap(p.plan, line: line)
+            XCTAssertEqual(plan.adjusted, badge, line: line)
+            XCTAssertEqual(plan.moved(plan.lanes[0]), badge, line: line)
+            XCTAssertFalse(plan.moved(plan.lanes[1]), line: line)
+        }
+        mac.push("a", ["lanes": initial, "stock": true])
+        try check(false)
+        mac.m.client.desk.receive(Data(encode(["t": "push", "p": ["t": "desk", "lanes": changed]])))
+        try check(false)
+        var plan = try XCTUnwrap(p.plan)
+        XCTAssertTrue(plan.canReset)
+        plan.reset()
+        XCTAssertEqual(plan.wire, .some(nil))
+        mac.push("a", ["stock": NSNull()])
+        try check(true)
+        mac.push("a", ["lanes": changed, "stock": true])
+        try check(false)
+        mac.push("a", ["lanes": initial, "stock": NSNull()])
+        try check(true)
+        mac.push("a", ["lanes": changed])
+        try check(false)
+    }
+
     func testLanePlan() throws {
         let desk = try JSONDecoder().decode(Desktop.self, from: Data(encode(Mac().desk)))
         let table = try XCTUnwrap(desk.lanes)

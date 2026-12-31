@@ -20,8 +20,9 @@ import { bindGlance } from "./glance";
 import { ACT, showPending } from "./parts/actions";
 import { t as tr } from "../../product/i18n";
 import { $ } from "./bits";
-import { onFail, refresh } from "./data";
-import { toast } from "./parts/notice";
+import { errorText, onFail, refresh } from "./data";
+import { clearNotice, notice, toast } from "./parts/notice";
+import { onPlanWrite } from "./parts/plan-writes";
 import { ui } from "./act";
 import { fixed, drawAll, loop } from "./parts/loop";
 import { follow } from "./pace";
@@ -54,9 +55,17 @@ if (!document.querySelector("#skills")) {
   sec.hidden = true;
   $("#memo").after(sec);
 }
-onFail((m) => {
-  toast(m);
+onFail(m => {
+  notice(m, "error");
   if (S.table) layout();
+});
+onPlanWrite((id, error) => {
+  const key = "plan/" + id;
+  if (error) notice(errorText(error), "error", key);
+  else clearNotice(key);
+  if (!id && S.table) layout();
+  const retry = $("#pop [data-act=retryPlan]");
+  if (retry?.dataset.talk === id) retry.hidden = !error;
 });
 ui.speak = (m) => toast(m);
 resize();
@@ -144,10 +153,3 @@ const glanceReady = bindGlance(shell, () => link.on, A,
 connect(glanceReady);
 follow();
 requestAnimationFrame(loop);
-
-// 错误留到用户关闭，分工表的尺寸仍在提示后更新。
-import { notice } from "./parts/notice";
-onFail(m => {
-  notice(m, "error");
-  if (S.table) layout();
-});

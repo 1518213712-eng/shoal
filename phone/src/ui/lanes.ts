@@ -5,7 +5,7 @@ import { call, desk } from "./api";
 import { effortName, effortsOf, quotaOf } from "./facts";
 import { fit } from "./model";
 import { changedEvent, forgive, save, unsaved } from "./pending";
-import { adjusted, changed, follow, free, MOST, moved, planOf, put, reset, wire, type Plan } from "./plan";
+import { canReset, changed, follow, free, MOST, moved, planOf, put, reset, wire, type Plan } from "./plan";
 
 const memberOf = (id: string) => desk.members.find(m => m.id === id);
 /** 没写模型的按头一个算，电脑上也是这么查的。 */
@@ -24,16 +24,16 @@ export function divide(s: DeskTalk, mode: "split" | "solo", update: () => void) 
 }
 /** kept 是新对话调好、还没发出去的那份。 */
 export function lanesPanel(s: DeskTalk, kept: Plan | undefined, keep: (plan?: Plan) => void, update: () => void) {
-  const fresh = () => !s.id && kept ? follow(kept, desk.lanes ?? []) : planOf(desk.lanes ?? [], s.id ? s.lanes : undefined);
+  const fresh = () => !s.id && kept ? follow(kept, desk.lanes ?? []) : planOf(desk.lanes ?? [], s.id ? s.lanes : undefined, s.stock);
   let plan = fresh(), saving = false, lost = false, top = 0, shown: HTMLElement | undefined;
-  const look = () => JSON.stringify([s.mode, desk.lanes, s.lanes, s.state, unsaved(s.id), desk.members]);
+  const look = () => JSON.stringify([s.mode, desk.lanes, s.lanes, s.stock, s.state, unsaved(s.id), desk.members]);
   let seen = look();
   /** 开着面板时电脑上也可能改。 */
   function sync() {
     if (!shown?.isConnected) return document.removeEventListener(changedEvent, sync);
     if (seen === (seen = look())) return;
     if (!desk.lanes) return close();
-    plan = follow(plan, desk.lanes, s.id ? s.lanes : undefined);
+    plan = follow(plan, desk.lanes, s.id ? s.lanes : undefined, s.stock);
     if (shown.dataset.page === "lanes") main();
   }
   document.addEventListener(changedEvent, sync);
@@ -90,7 +90,7 @@ export function lanesPanel(s: DeskTalk, kept: Plan | undefined, keep: (plan?: Pl
   }
   function footer() {
     const back = button(t("恢复默认"), () => { plan = reset(plan); lost = false; main(); }, "action"), apply = button(t("应用"), send, "primary");
-    back.disabled = !adjusted(plan);
+    back.disabled = !canReset(plan);
     apply.disabled = saving || !dirty();
     back.dataset.key = "reset";
     apply.dataset.key = "apply";

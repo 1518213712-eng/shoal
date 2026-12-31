@@ -165,6 +165,7 @@ export async function serve(o: ServerOpts) {
   });
   const uploads = new Uploads(o.dir);
   const remote: Remote = new Remote({
+    macVersion: version || undefined,
     ...o.fake?.tunnel, home: o.env?.HOME,
     reviews: () => reviews(), activity: injected => power?.activity(injected),
     devicesChanged: () => events?.notify.syncDevices(),

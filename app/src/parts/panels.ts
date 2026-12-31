@@ -89,11 +89,10 @@ export async function switchMode(mode: Talk["mode"], id = S.solo) {
   if (current()) repanel();
 }
 export async function savePlan(reset: boolean) {
-  const editing = plan, current = panelGuard();
-  if (await applyPlan(editing, reset) && current() && editing === plan && popOpen($("#who"))) {
-    closePop(true);
-    go();
-  }
+  const current = panelGuard();
+  const result = applyPlan(plan, reset);
+  if (reset) repanel();
+  if (await result && current() && popOpen($("#who"))) drawBox();
 }
 export let where: Calls["talk.where"][1] | undefined,
   lookup = 0;
@@ -360,6 +359,7 @@ document.addEventListener("effort", (e) => {
   if (detail.value === 0) delete slot.effort;
   else if (levels[detail.value - 1]) slot.effort = levels[detail.value - 1];
   else return;
+  void savePlan(false);
   const selector = `[data-plan-lane="${detail.lane}"][data-plan-index="${detail.index}"]`;
   repanel();
   $(selector)?.focus({ preventScroll: true });

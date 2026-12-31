@@ -138,7 +138,7 @@ const write = (file: string, v: unknown, durable = false, suffix = "") => {
 /** 人看得见的那些变化：做到哪一步、谁停下来了、换了什么。变了要马上说、马上存；剩下的（用量、航迹）可以攒一攒。 */
 export const pulse = (k: Talk) =>
   JSON.stringify([
-    k.state, k.title, k.gone, k.seen, k.end, k.model, k.effort, k.fast, k.ultracode, k.perm, k.native, k.away, k.pause, k.quotaWait, k.lanes,
+    k.state, k.title, k.gone, k.seen, k.end, k.model, k.effort, k.fast, k.ultracode, k.perm, k.native, k.away, k.pause, k.quotaWait, k.lanes, k.stock,
     k.marks.length, k.marks.at(-1), k.rounds.length, k.rounds.at(-1), k.leads?.length, k.ses.length,
     k.jobs.map((j) => [j.id, j.state, j.cut, j.hold, j.blocked, j.worker, j.who]),
   ]);
@@ -535,15 +535,20 @@ export class Store {
     this.later(file, (durable) => this.saveJson(file, this.base, durable));
   }
 
+  commitBase() {
+    if (this.frozen) return false;
+    try {
+      this.saveJson(path.join(this.dir, "state.json"), this.base, true);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   project = (id: string) => this.base.projects.find((p) => p.id === id);
   saveProject(p: Project, durable = false) {
     if (durable) {
-      if (this.frozen) return false;
-      try {
-        this.saveJson(path.join(this.dir, "state.json"), this.base, true);
-      } catch {
-        return false;
-      }
+      if (!this.commitBase()) return false;
     } else this.saveBase();
     this.push({ t: "project", project: p });
     return true;

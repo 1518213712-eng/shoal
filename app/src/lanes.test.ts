@@ -117,7 +117,8 @@ it("添加成员：选厂商、选模型、选推理强度，三步走完才放�
   vi.useRealTimers();
 });
 
-vi.mock("./act", () => ({ target: () => ({ kind: "new" }) }));
+const destination = vi.fn<() => ReturnType<typeof import("./act").target>>(() => ({ kind: "new" }));
+vi.mock("./act", () => ({ target: () => destination() }));
 
 it("未设和不支持的档位都由总控决定，同时标明分工来源", async () => {
   const { planHtml, planMenu, startPlan } = await import("./plan");
@@ -190,7 +191,7 @@ it("速度在沿用、快速、标准之间切换，回到沿用时删除字段"
       cycleSpeed(s);
     }
     expect(s).not.toHaveProperty("fast");
-    expect(planHtml(p, "")).toContain('data-act="applyPlan" disabled');
+    expect(planHtml(p, "")).toContain('data-act="resetPlan" disabled');
   } finally {
     m.harness = before;
   }
@@ -202,9 +203,9 @@ it("强度改回原值时，字段顺序变化不会被当成已调整", async (
   const p = startPlan(),
     s = p.lanes[0]!.team[0]!;
   delete s.effort;
-  expect(planHtml(p, "")).not.toContain('data-act="applyPlan" disabled');
+  expect(planHtml(p, "")).not.toContain('data-act="resetPlan" disabled');
   s.effort = "high";
-  expect(planHtml(p, "")).toContain('data-act="applyPlan" disabled');
+  expect(planHtml(p, "")).toContain('data-act="resetPlan" disabled');
 });
 
 it("分工表的首选和备选都显示可点的强度，清空后移除全部重置按钮，没变化不重写", async () => {
@@ -239,7 +240,7 @@ it("分工表的首选和备选都显示可点的强度，清空后移除全部�
   }
 });
 
-it("保存分工失败且后台没有新推送时，还原上一次的强度和速度", async () => {
+it("保存分工失败且后台没有新推送时，保留选择供重试", async () => {
   vi.useFakeTimers();
   try {
     A.lanes = [{ ...lane("gpt-a"), how: "auto", team: [{ who: "codex", model: "gpt-a", effort: "low" }] }];
@@ -249,7 +250,12 @@ it("保存分工失败且后台没有新推送时，还原上一次的强度和�
     TABLE[0]!.team[0]!.fast = true;
     saveLanes();
     await vi.advanceTimersByTimeAsync(400);
-    expect(TABLE[0]!.team[0]).toEqual({ who: "codex", model: "gpt-a", effort: "low" });
+    A.lanes = structuredClone(A.lanes);
+    lanesIn();
+    expect(TABLE[0]!.team[0]).toEqual({ who: "codex", model: "gpt-a", fast:true });
+    saveLanes();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(vi.mocked(call).mock.lastCall?.[0]).toBe("lanes.set");
   } finally {
     vi.useRealTimers();
   }
@@ -387,4 +393,67 @@ it("发布回归 添加成员菜单把空模型当成第一项", () => {
   list.find(o => o.label === "GPT")!.do();
   expect(list.find(o => o.label === "GPT A")!.disabled).toBe(true);
   expect(list.find(o => o.label === "GPT B")!.disabled).toBe(false);
+});
+
+it("分工回弹：连续松手不等前次返回，重开和失败重试保留最后一档，不写默认", async () => {
+  const { applyPlan, startPlan, planHtml } = await import("./plan");
+  A.lanes = [{ ...lane("gpt-a"), how:"auto" }];
+  lanesIn();
+  destination.mockReturnValue({ kind:"same", of:{ id:"one", boss:"codex" } as import("./data").Talk });
+  const api = vi.mocked(call);
+  api.mockClear();
+  let finish!: () => void;
+  api.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({}); })).mockRejectedValueOnce(new Error("offline"));
+  try {
+    const p = startPlan();
+    expect(planHtml(p,"")).not.toContain('data-act="applyPlan"');
+    p.lanes[0]!.team[0]!.effort = "low";
+    const first = applyPlan(p,false);
+    await Promise.resolve();
+    p.lanes[0]!.team[0]!.effort = "high";
+    const next = applyPlan(p,false);
+    expect(startPlan().lanes[0]!.team[0]!.effort).toBe("high");
+    finish();
+    await Promise.all([first,next]);
+    const retry = startPlan();
+    expect(retry.lanes[0]!.team[0]!.effort).toBe("high");
+    expect(planHtml(retry,"")).toContain('data-act="retryPlan" data-talk="one">重试');
+    await applyPlan(retry,false);
+    expect(api.mock.calls.map(([name]) => name)).toEqual(["talk.plan","talk.plan","talk.plan"]);
+    expect(api.mock.calls.map(([,arg]) => (arg as {lanes:typeof TABLE}).lanes[0]!.team[0]!.effort)).toEqual(["low","high","high"]);
+    expect(TABLE[0]!.team[0]).not.toHaveProperty("effort");
+  } finally { destination.mockReturnValue({kind:"new"}); }
+});
+it("分工回弹：同一成员的两种模型可调整顺序，不串强度", async () => {
+  const { planMenu } = await import("./plan");
+  const l = { ...lane("gpt-a"), how:"auto" as const, team:[{who:"codex",model:"gpt-a",effort:"low" as const},{who:"codex",model:"gpt-b",effort:"high" as const}] };
+  planMenu(l,1,vi.fn(),vi.fn()).find(o=>o.label==="上移")!.do();
+  expect(l.team.map(x=>[x.model,x.effort])).toEqual([["gpt-b","high"],["gpt-a","low"]]);
+});
+
+it("分工来源：总览、按钮和每格区分未调、默认变化、调过、恢复及老记录", async () => {
+  const { adjustedLanes } = await import("./data");
+  const { planButton, planHtml, startPlan } = await import("./plan");
+  A.lanes = [{ ...lane("gpt-a"), how: "auto" }];
+  lanesIn();
+  const initial = structuredClone(TABLE);
+  function check(lanes: typeof TABLE, stock: true | undefined, badge: boolean) {
+    destination.mockReturnValue({ kind: "same", of: { id: "source", boss: "codex", lanes, raw: { stock, lanes } } as import("./data").Talk });
+    expect(adjustedLanes(lanes, stock)).toBe(badge);
+    expect(planButton().title.includes("分工已调整")).toBe(badge);
+    const panel = planHtml(startPlan(), "");
+    expect(panel.includes("本段调整")).toBe(badge);
+    return panel;
+  }
+  try {
+    check(initial, true, false);
+    TABLE[0]!.team[0]!.effort = "high";
+    expect(check(initial, true, false)).not.toContain('data-act="resetPlan" disabled');
+    const mine = structuredClone(initial);
+    mine[0]!.team[0]!.effort = "low";
+    check(mine, undefined, true);
+    check(TABLE, true, false);
+    check(initial, undefined, true);
+    check(TABLE, undefined, false);
+  } finally { destination.mockReturnValue({ kind: "new" }); }
 });

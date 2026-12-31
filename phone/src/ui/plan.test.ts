@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { DeskLane } from "../../../product/desk";
-import { adjusted, changed, follow, free, MOST, moved, planOf, put, reset, wire } from "./plan";
+import { adjusted, canReset, changed, follow, free, MOST, moved, planOf, put, reset, wire } from "./plan";
 
 const table: DeskLane[] = [
   { id: "code", name: "写", hint: "说明", team: [{ who: "codex", model: "a", effort: "ultra" }, { who: "claude" }] },
@@ -46,4 +46,26 @@ it("一类一到六位，同一位同一个模型不排两次", () => {
   expect([free(code.team, codex, "a"), free(code.team, codex, "b"), free(code.team, codex, "a", 0), free(code.team, one("claude"))]).toEqual([false, true, true, false]);
   // 没写模型的就是用第一个模型，两边谁先谁后都算重
   expect([free([{ who: "codex" }], codex, "a"), free([{ who: "codex", model: "a" }], codex), free([{ who: "codex", model: "b" }], codex)]).toEqual([false, false, true]);
+});
+
+it("分工来源：按钮和分类在未调、改默认、调过、恢复及老记录上保持一致", () => {
+  const next = [{ ...code, team: [{ who: "claude" }] }, look];
+  const check = (p: ReturnType<typeof planOf>, badge: boolean) => {
+    expect(adjusted(p)).toBe(badge);
+    expect(moved(p, p.lanes[0]!)).toBe(badge);
+    expect(moved(p, p.lanes[1]!)).toBe(false);
+  };
+  const start = planOf(table, table, true);
+  check(start, false);
+  const old = follow(start, next, table, true);
+  check(old, false);
+  expect(canReset(old)).toBe(true);
+  expect(wire(reset(old))).toBeNull();
+  const mine = put(old, "code", [{ who: "grok" }]);
+  check(mine, true);
+  check(reset(mine), false);
+  check(follow(mine, next, mine.lanes), true);
+  check(planOf(next, next, true), false);
+  check(planOf(next, table), true);
+  check(planOf(next, next), false);
 });

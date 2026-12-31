@@ -53,7 +53,8 @@ it("画布上的 Stitch 拖入车道后，提交不带模型的成员", async ()
     expect(call).toHaveBeenCalledWith("lanes.set", { lanes: [expect.objectContaining({ team: [{ who: "api-a", model: "" }] })] });
 
     // 堆叠清单已经显示厂商图标，窄版画布不应再保留对应鲨鱼。回到临界宽度后槽位和鲨鱼都恢复。
-    TABLE.push({ id: "art", name: "设计", hint: "", how: "auto", team: [{ who: "api-a", model: "" }], spare: [] });
+    expect(TABLE).toHaveLength(1);
+    expect(TABLE[0]!.team).toEqual([{ who: "api-a", model: "" }]);
     canvas.clientWidth = 1279;
     water.layout(true);
     expect(water.slots).toEqual([]);

@@ -284,6 +284,16 @@ private struct PointerSpeed: View {
   }
 }
 
+func versionHint(_ local: String, _ remote: String?) -> String? {
+  func parts(_ text: String) -> [Int]? {
+    let fields = text.split(separator: ".", omittingEmptySubsequences: false)
+    let numbers = fields.compactMap { Int($0) }
+    return fields.count == 3 && numbers.count == 3 && numbers.allSatisfy { $0 >= 0 } ? numbers : nil
+  }
+  guard let remote, let app = parts(local), let mac = parts(remote), app != mac else { return nil }
+  return app.lexicographicallyPrecedes(mac) ? "请安装同版本的 App" : "请更新电脑版"
+}
+
 struct SettingsPage: View {
   @Bindable var m: AppModel
   @State private var dropping: Mac?
@@ -395,10 +405,17 @@ struct SettingsPage: View {
         Rule()
       }
       Text(L("settings.about")).font(.headline)
-      LabeledContent(
-        L("settings.version"),
-        value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-          ?? "")
+      let info = Bundle.main.infoDictionary
+      let version = info?["CFBundleShortVersionString"] as? String ?? ""
+      let build = info?["CFBundleVersion"] as? String
+      LabeledContent(T("手机 App"), value: version + (build.map { " (\($0))" } ?? ""))
+        .accessibilityIdentifier("version.app")
+      if m.snap.phase == .live, let mac = m.snap.macVersion, !mac.isEmpty {
+        LabeledContent(T("电脑版"), value: mac).accessibilityIdentifier("version.mac")
+        if let hint = versionHint(version, mac) {
+          Text(T(hint)).font(.footnote).foregroundStyle(l.soft)
+        }
+      }
       Text(L("settings.privacy")).font(.footnote).foregroundStyle(l.soft)
       ForEach(["ShoalSerif-OFL", "WebRTC-LICENSE", "ascii-sharks-LICENSE"], id: \.self) { name in
         DisclosureGroup(name == "ShoalSerif-OFL" ? "Shoal Serif · SIL Open Font License 1.1" : name)

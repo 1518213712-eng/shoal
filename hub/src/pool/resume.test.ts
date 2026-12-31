@@ -256,6 +256,8 @@ it("5 批量改派只认卡上的候补", async () => {
   const old = pool.asks[0]!;
   expect(old.options?.[1]?.title).toBe("全部改派给 gemini");
   pool.setLanes([{ ...lane, spare: [{ who: "claude" }] }]);
+  expect(pool.asks[0]?.id).toBe(old.id);
+  pool.plan({ talk: id, lanes:null });
   expect(pool.asks[0]?.id).not.toBe(old.id);
   expect(pool.asks[0]?.options?.[1]?.title).toBe("全部改派给 claude");
   expect(() => pool.answer({ id: old.id, do: "choose", picks: [old.options![1].title] })).toThrow(/过期/);

@@ -65,7 +65,11 @@ export function simulator(push: (p: DeskPush) => void, mac: () => { dark: boolea
     { id: "look", name: t("简单改动"), hint: t("改一两处，看得见对错"), team: [{ who: "antigravity", model: "Gemini 4 Neon", effort: "high" }] },
     { id: "find", name: t("调研搜索"), hint: t("查资料、比方案"), team: [{ who: "xai" }] },
   ];
-  const own = (now: DeskLane[] | undefined, picks?: LanePick[] | null) => picks === undefined ? now : picks === null ? undefined : (now ?? table()).map(l => ({ ...l, team: picks.find(p => p.id === l.id)?.team ?? l.team }));
+  function own(now: DeskTalk, picks?: LanePick[] | null) {
+    if (picks === undefined) return {};
+    if (picks === null) return { lanes: table(), stock: true as const };
+    return { lanes: (now.lanes ?? table()).map(l => ({ ...l, team: picks.find(p => p.id === l.id)?.team ?? l.team })), stock: undefined };
+  }
   async function respond(m: CallMsg) {
     if (lag && !m.do.startsWith("desk.put")) await new Promise(ok => setTimeout(ok, lag));
     if (deny.delete(m.do)) throw Error(t("请求超时"));
@@ -165,7 +169,7 @@ export function simulator(push: (p: DeskPush) => void, mac: () => { dark: boolea
         const item: DeskItem = { id: String(at), at, t: "me", text: a.text, files: a.files, wait: s.state === "work", sid: a.sid };
         threads.get(id)!.push(item);
         push({ t: "item", thread: id, item });
-        update(Object.assign(s, { state: "work", now: t("等待回复"), mode: a.mode, model: a.model, effort: a.effort, perm: a.perm, fast: a.fast || undefined, lanes: own(s.lanes, a.lanes), from: at, since: at }));
+        update(Object.assign(s, { state: "work", now: t("等待回复"), mode: a.mode, model: a.model, effort: a.effort, perm: a.perm, fast: a.fast || undefined, ...own(s, !s.lanes && a.lanes === undefined ? null : a.lanes), from: at, since: at }));
         return { talk: id };
       }
       case "talk.unsay": {
@@ -181,7 +185,7 @@ export function simulator(push: (p: DeskPush) => void, mac: () => { dark: boolea
         if (m.do === "talk.plan")
         {
           const { talk: _, jobs: __, lanes, fast, ...rest } = m.arg;
-          Object.assign(s, rest, { lanes: own(s.lanes, lanes) }, fast === undefined ? {} : { fast: fast || undefined });
+          Object.assign(s, rest, own(s, lanes), fast === undefined ? {} : { fast: fast || undefined });
         }
         else if (m.do === "job.stop")
           s.jobs.find(x => x.id === m.arg.job)!.state = "cut";

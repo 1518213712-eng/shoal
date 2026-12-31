@@ -51,11 +51,13 @@ export function openWith(el: HTMLElement, k: string, html: string, keepFocus = f
 }
 /** 里面的内容变了：框接着变到新大小，分段开关的玻璃块从旧位置滑过去。 */
 export function reopen(html: (key: string) => string) {
-  if (!from || !key) return;
+  if (!from || !key || $("#pop .effort.held")) return;
+  const scroll = $("#pop .plan")?.scrollTop;
   const was = $("#pop .th")?.style.getPropertyValue("--k"), had = document.activeElement?.closest("#pop") ? [...document.querySelectorAll("#pop button")].indexOf(document.activeElement as HTMLButtonElement) : -1;
   if (!from.isConnected) from = document.querySelector<HTMLElement>(`[data-panel="${key}"]`);
   if (!from) return;
   openWith(from, key, html(key), key === "who" && document.activeElement?.id === "text");
+  if (scroll && $("#pop .plan")) $("#pop .plan").scrollTop = scroll;
   if (had >= 0) document.querySelectorAll<HTMLElement>("#pop button")[had]?.focus({ preventScroll: true });
   const th = $("#pop .th"), now = th?.style.getPropertyValue("--k");
   if (th && was && was !== now && !matchMedia("(prefers-reduced-motion:reduce)").matches) th.animate([{ translate: `${Number(was) * 100}% 0` }, { translate: `${Number(now) * 100}% 0` }], { duration: 380, easing: "cubic-bezier(.22,1,.36,1)" });
@@ -101,7 +103,7 @@ export function initPop() {
   p.addEventListener("pointerleave", () => glideTo(p.querySelector(".on")));
   let prefix = "", typedAt = 0;
   p.addEventListener("keydown", (e) => {
-    const list = [...p.querySelectorAll<HTMLElement>("button:enabled, input:enabled, [role=slider]")], i = list.indexOf(document.activeElement as HTMLElement);
+    const list = [...p.querySelectorAll<HTMLElement>("button:enabled:not([hidden]), input:enabled, [role=slider]")], i = list.indexOf(document.activeElement as HTMLElement);
     if (e.isComposing) return;
     const back = list.find(el => el.matches(".backto"));
     if (back && (e.key === "Escape" || e.key === "ArrowLeft")) {
@@ -144,13 +146,14 @@ export function initPop() {
     if (!s || !e.isPrimary || e.button !== 0) return;
     e.preventDefault(); s.focus({ preventScroll: true }); s.setPointerCapture(e.pointerId); s.classList.add("held");
     const initial = position(s), start = e.clientX;
+    const knob = (e.target as Element).closest(".knob");
     const bounds = s.getBoundingClientRect();
     const pad = parseFloat(getComputedStyle(s).getPropertyValue("--pad")) || 16;
     const width = bounds.width - 2 * pad;
     const move = (ev: PointerEvent) => {
       if (ev.pointerId !== e.pointerId) return;
       const x = ev.clientX - bounds.left - pad;
-      const k = Math.abs(ev.clientX - start) < 3 ? initial : nearest(x, width, top(s), isPlan(s));
+      const k = knob && Math.abs(ev.clientX - start) < 3 ? initial : nearest(x, width, top(s), isPlan(s));
       preview(s, k);
     };
     const up = (ev: PointerEvent) => {

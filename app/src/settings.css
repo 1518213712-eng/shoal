@@ -1,7 +1,8 @@
 /* 设置页的布局和行样式。通用颜色、字体与控件沿用 style.css 的变量。 */
 #settings .sheet > .settings-shell { max-width: 1120px; margin: 24px auto 0; }
 .settings-shell { display: grid; grid-template-columns: 176px minmax(0, 1fr); gap: 44px; align-items: start; min-width: 0; }
-.settings-nav { position: sticky; top: 100px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.settings-categories { position: sticky; top: 100px; min-width: 0; }
+.settings-nav { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .settings-nav button { min-height: 36px; padding: 0 12px; border-radius: 10px; color: var(--soft); font-size: 14px; text-align: left; transition: color .12s, background .12s; }
 .settings-nav button:hover { color: var(--ink); background: var(--hover); }
 .settings-nav button[aria-current="location"] { color: var(--w-on); background: var(--w-accent); font-weight: 500; }
@@ -10,8 +11,8 @@
 .settings-panels > section { scroll-margin-top:100px }
 .settings-panels > section:last-child { min-height:calc(100vh - 100px) }
 @media(max-width:900px) {
-  .settings-panels > section { scroll-margin-top:140px }
-  .settings-panels > section:last-child { min-height:calc(100vh - 140px) }
+  .settings-panels > section { scroll-margin-top:174px }
+  .settings-panels > section:last-child { min-height:calc(100vh - 174px) }
 }
 .settings-panels .sh { padding-bottom: 18px; gap: 20px; }
 .settings-panels .sh h3 { font-size: 20px; font-weight: 550; line-height: 1.35; }
@@ -113,7 +114,8 @@
 .settings-panels .sfoot b { font-size: 14px; font-weight: 400; }
 .settings-panels .sfoot small { font-size: 13px; color: var(--faint); }
 .settings-panels .sfoot-arr { font-size: 18px; line-height: 1; color: var(--faint); }
-.settings-panels .current-build { margin-top: 18px; font-size: 12px; line-height: 1.6; color: var(--faint); font-variant-numeric: tabular-nums; user-select: text; }
+.settings-categories .current-build { margin: 18px 0 0; padding: 14px 12px 0; border-top: 1px solid var(--line); font-size: 13px; line-height: 1.6; color: var(--soft); font-variant-numeric: tabular-nums; user-select: text; cursor: text; overflow-wrap: anywhere; }
+.current-build bdi { white-space: nowrap; }
 .settings-panels .unhide { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 12px 0; border-top: 1px solid var(--line); }
 .settings-panels .unhide > span { display: inline-flex; gap: 8px; align-items: center; min-width: 0; }
 .settings-panels .unhide > span b { font-weight: 500; }
@@ -122,7 +124,10 @@
 @media (max-width: 900px) {
   #settings .sheet > .settings-shell { margin-top: 16px; }
   .settings-shell { display: block; }
-  .settings-nav { position: sticky; top: 84px; z-index: 3; flex-direction: row; gap: 4px; overflow-x: auto; padding: 3px 0 9px; margin-bottom: 14px; background: var(--w-top); scrollbar-width: none; }
+  .settings-categories { top: 84px; z-index: 3; display: flex; flex-direction: column; margin-bottom: 14px; }
+  .settings-categories::before { content: ""; position: absolute; z-index: -1; inset: -8px calc(-1 * var(--pg-gut)) 0; background: var(--air) right -76px / 100vw 100vh no-repeat; pointer-events: none; }
+  .settings-categories .current-build { order: -1; padding: 0; margin: 0 0 8px; border: 0; }
+  .settings-nav { flex-direction: row; gap: 4px; overflow-x: auto; padding: 3px 0 9px; scrollbar-width: none; }
   .settings-nav button { flex: 0 0 auto; min-height: 32px; padding-inline: 11px; font-size: 13px; }
   .settings-panels { max-width: none; }
 }

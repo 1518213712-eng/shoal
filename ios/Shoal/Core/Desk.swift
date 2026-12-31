@@ -92,8 +92,9 @@ struct DeskTalk: Codable, Equatable {
     var count: Count?, from: Double?, why: Reason?
     /** 电脑上开着才有。发话时要原样带回去，不带就等于关掉。 */
     var fast, ultracode: Bool?
-    /** 这段对话自己调过的分工，单独做时也带着。没有就是照分工表。 */
+    /** 首句和恢复默认都保留当时的分工。旧记录没有来源标记。 */
     var lanes: [DeskLane]?
+    var stock: Bool?
 }
 struct DeskStep: Codable, Equatable {
     enum Verb: String, Codable { case read, edit, run, search, web, think, tool }

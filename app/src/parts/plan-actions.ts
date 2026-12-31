@@ -10,6 +10,7 @@ import { openPop, plan, PANELS, savePlan, repanel } from "./panels";
 export const planActions: Record<string, (id: string, el: HTMLElement) => void> = {
   lead: (id) => {
     plan.boss = id;
+    void savePlan(false);
     repanel();
   },
   planFast: (id) => {
@@ -18,11 +19,13 @@ export const planActions: Record<string, (id: string, el: HTMLElement) => void> 
     if (!slot) return;
     if (!fastAvailable(slot.who, slot.model)) return;
     cycleSpeed(slot);
+    void savePlan(false);
     repanel();
   },
   planSlot: (id, el) => {
     const l = plan.lanes[Number(id)]!,
-      scroll = $("#pop .in").scrollTop,
+      scroll = $("#pop .plan").scrollTop,
+      before = JSON.stringify(l.team),
       focus = still(el);
     const next = (o: Opt[]) => {
       openPop($("#who"), o);
@@ -31,8 +34,11 @@ export const planActions: Record<string, (id: string, el: HTMLElement) => void> 
     };
     const index = Number(el.dataset.index ?? l.team.length),
       back = () => {
+        const changed = JSON.stringify(l.team) !== before;
+        if (changed) plan.stock = false;
         openWith($("#who"), "who", PANELS.who!());
-        $("#pop .in").scrollTop = scroll;
+        if (changed) void savePlan(false);
+        $("#pop .plan").scrollTop = scroll;
         $(`#pop ${focus}${el.dataset.index ? `[data-index="${el.dataset.index}"]` : ":not([data-index])"}`)?.focus({
           preventScroll: true,
         });
@@ -53,5 +59,5 @@ export const planActions: Record<string, (id: string, el: HTMLElement) => void> 
     next(menu);
   },
   resetPlan: () => void savePlan(true),
-  applyPlan: () => void savePlan(false),
+  retryPlan: () => void savePlan(plan.retryReset),
 };

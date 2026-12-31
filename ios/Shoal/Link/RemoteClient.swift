@@ -35,6 +35,7 @@ struct Snapshot {
     /** 选了记住，但钥匙串没存进去。 */
     var unsaved = false
     var water: String?
+    var macVersion: String?
     var mac = ""
     var displays: [Display] = []
     var display = ""
@@ -1078,6 +1079,7 @@ struct DirectRetry {
             $0.asks = []
             if let water { $0.water = water }
             $0.usingDevice = self.target?.device != nil
+            $0.macVersion = ok.macVersion
             $0.mac = ok.mac; $0.displays = ok.displays; $0.display = ok.display; $0.link = nil; $0.route = nil
             if let active { $0.screen = CGSize(width: active.w, height: active.h) }
         }

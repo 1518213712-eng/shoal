@@ -200,6 +200,7 @@ struct Route: Codable, Equatable {
 enum MacMsg {
     struct Ok: Codable {
         let token: String, mac: String
+        var macVersion: String?
         var lang: String?
         let displays: [Display], display: String, ice: [IceServer]
         var keep: DeviceKey?

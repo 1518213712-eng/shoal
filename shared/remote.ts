@@ -75,7 +75,7 @@ export type MacMsg =
   /** 等电脑前的人点「允许」。 */
   | { t: "wait" }
   /** keep：电脑上选了「记住这台手机」。手机把它存起来（localStorage），以后用它握手。 */
-  | { t: "ok"; token: string; mac: string; lang: "zh" | "en"; displays: Display[]; display: string; ice: { urls: string }[]; home?: true; keep?: { id: string; key: string }; /** 电脑上选的水色，手机跟着用；tide 和没带都按手机自己的钟点来。 */ water?: Water }
+  | { t: "ok"; macVersion?: string; token: string; mac: string; lang: "zh" | "en"; displays: Display[]; display: string; ice: { urls: string }[]; home?: true; keep?: { id: string; key: string }; /** 电脑上选的水色，手机跟着用；tide 和没带都按手机自己的钟点来。 */ water?: Water }
   /** 有哪几块屏幕变了（或者刚刚才知道）。 */
   | { t: "displays"; list: Display[]; display: string }
   | { t: "no"; why: "denied" | "used" | "expired" | "busy" | "closed" }

@@ -235,6 +235,34 @@ final class StayFlow: Flow {
 }
 
 final class LookTour: XCTestCase {
+    @MainActor func testSettingsVersions() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "arrival", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        func tap(_ id: String) {
+            let item = app.descendants(matching: .any)[id].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 15))
+            item.tap()
+        }
+        // arrival 先显示对话，再送第一帧桌面。等入场结束，避免点中还在移动的侧栏按钮。
+        XCTAssertTrue(app.buttons["sidebar"].waitForExistence(timeout: 15))
+        sleep(2)
+        tap("sidebar")
+        tap("settings")
+        tap("浅色")
+        app.swipeUp()
+        app.swipeUp()
+        sleep(1)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.lifetime = .keepAlways
+        add(shot)
+        for id in ["version.app", "version.mac"] {
+            XCTAssertTrue(app.descendants(matching: .any)[id].firstMatch.waitForExistence(timeout: 5))
+        }
+        tap("done")
+    }
+
     @MainActor func testTour() {
         continueAfterFailure = false
         let app = XCUIApplication()

@@ -12,7 +12,7 @@ import { reply, type Reply } from "./prose";
 import { diff } from "./file";
 import { historyWindow } from "./history";
 import { changedEvent, pending } from "./pending";
-import { follow, wire, type Plan } from "./plan";
+import { adjusted, follow, planOf, wire, type Plan } from "./plan";
 import { lanesPanel } from "./lanes";
 import { crumb, overview } from "./overview";
 import { clock, kin } from "../look/marks";
@@ -167,6 +167,7 @@ export function chat(s: DeskTalk, c: Conversation, around: Around, target: strin
       around.deliver(c, one);
       if (!home) bottom();
     },
+    adjusted: () => !!desk.lanes && adjusted(!s.id && c.plan ? follow(c.plan, desk.lanes) : planOf(desk.lanes, s.lanes, s.stock)),
     lanes: () => lanesPanel(s, c.plan, plan => { c.plan = plan; }, dock.update),
   });
   const place = home ? undefined : crumb(s.project, around.home);
@@ -498,7 +499,7 @@ export function chat(s: DeskTalk, c: Conversation, around: Around, target: strin
       const had = s.jobs, perm = s.perm === given ? p.talk.perm : tighter(s.perm, p.talk.perm);
       given = p.talk.perm;
       // 可有可无的几样这次没带，就是没有了，不能留着上一次的
-      for (const k of ["from", "why", "wait", "now", "count", "more", "end", "lanes"] as const) delete s[k];
+      for (const k of ["from", "why", "wait", "now", "count", "more", "end", "lanes", "stock"] as const) delete s[k];
       // 老版电脑不说快速开没开，手机上点过的留着
       if (desk.lanes) { delete s.fast; delete s.ultracode; }
       // 刚在手机上点的还没存完，别让这一条里的旧值盖掉
@@ -576,7 +577,7 @@ export function chat(s: DeskTalk, c: Conversation, around: Around, target: strin
   else footer();
   const settled = () => {
     const now = desk.talks.find(x => x.id === s.id);
-    if (now) Object.assign(s, { mode: now.mode, model: now.model, effort: now.effort, ...(desk.lanes ? { fast: now.fast } : {}) }, pending(s.id));
+    if (now) Object.assign(s, { mode: now.mode, model: now.model, effort: now.effort, ...(desk.lanes ? { fast: now.fast, stock: now.stock, lanes: now.lanes } : {}) }, pending(s.id));
     dock.update();
   };
   document.addEventListener(changedEvent, settled);

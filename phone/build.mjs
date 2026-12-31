@@ -25,6 +25,7 @@ export async function buildAll(captureOut = captureDist) {
     esbuild({entryPoints:[path.join(phoneSrc,"sw.ts")],outfile:path.join(phoneDist,"sw.js"),bundle:true,minify:true,target:"safari15"}),
     esbuild({
       entryPoints: [path.join(phoneSrc, "main.ts")],
+      define: { SHOAL_VERSION: JSON.stringify(JSON.parse(await readFile(path.join(rootDir, "package.json"), "utf8")).version) },
       outfile: path.join(phoneDist, "phone.js"),
       bundle: true,
       format: "iife",

@@ -2,6 +2,7 @@
 import { t } from "../../product/i18n";
 import { agents, ai, trayApis, down, here, left, leftText, member, trayMembers, modelsOf, MOST, nameOfModel, say, saveLanes, sends, slot, slotLevel, TABLE, whyDown, type Lane } from "./data";
 import "./spread.css";
+import { writeError } from "./parts/plan-writes";
 import { A, call } from "./live";
 import { esc, logo, toggle } from "./bits";
 import { EFFORT } from "./state";
@@ -101,7 +102,8 @@ export function drawTable(host: HTMLElement) {
   const keepSpread = !!active?.matches("#tbar-spread .spread button[data-spread], #tags .spread button[data-spread]");
   const reset = TABLE.some(l => [...l.team, ...l.spare].some(slotLevel))
     ? `<button type="button" class="reset-efforts" data-act="clearEfforts">${t("全部改回由总控决定")}</button>` : "";
-  const controls = reset + spreadHtml();
+  const retry = writeError() ? `<button type="button" class="reset-efforts" data-act="retryTable">${t("重试")}</button>` : "";
+  const controls = retry + reset + spreadHtml();
   const html = (list ? controls : stack ? "" : `<div class="heads"><span style="left:${g.team + 12}px">${t("首选，最多 {n} 个", { n: MOST })}${g.col * MOST >= (document.documentElement.lang === "en" ? 460 : 364) ? " · " + policy : ""}</span><span style="left:${g.spare + 12}px">${t("备选，按序替补")}</span></div>`)
     + TABLE.map(lane).join("")
     + (flat ? "" : slots.filter((s) => s.zone !== "tray").map((s) => item(s, px({ left: g[s.zone as "team"] + g.col * s.i, top: Math.round(s.y + Math.max(13, s.L * .24)), width: g.col }))).join(""))

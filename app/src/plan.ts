@@ -1,33 +1,35 @@
 import { t as tr } from "../../product/i18n";
 import { target } from "./act";
 import { esc, ic, logo } from "./bits";
-import { ai, down, members, modelsOf, nameOfModel, rawLanes, say, slotLevel, TABLE, whyDown, type Lane, type Slot } from "./data";
+import { ai, down, members, modelsOf, nameOfModel, rawLanes, selection, sameLanes, adjustedLanes, slotLevel, TABLE, whyDown, type Lane, type Slot } from "./data";
 import { TALK_MOST } from "../../shared/contract";
 import { call } from "./live";
+import { pendingPlan, writeError, writePlan, writingPlan } from "./parts/plan-writes";
 import { chief, EFFORT, project, S } from "./state";
 import { fastAvailable, levels, slotOpts, usedIn, vendorOpts, type Opt, type Pick } from "./pick";
 import { now } from "./table";
 
+// 松手到收到新快照之间，关面板或切换对话也要看得到刚才的选择。
+const edits = new Map<string, { lanes: Lane[]; before: unknown; reset: boolean }>();
 // 续聊只改分工，新对话才从草稿取总控。
 const current = () => {
   const to = target();
-  if (to.kind === "same" && to.of) return { boss: to.of.boss, lanes: to.of.lanes ?? TABLE };
-  return { boss: S.draft?.boss ?? to.of?.boss ?? chief(), lanes: S.draft?.lanes ?? TABLE };
+  if (to.kind === "same" && to.of) {
+    const k = to.of, edit = edits.get(k.id);
+    if (edit && !writingPlan(k.id) && (k.raw?.lanes !== edit.before || (k.lanes && sameLanes(k.lanes, edit.lanes))))
+      edits.delete(k.id);
+    const pending = edits.get(k.id);
+    return { boss: k.boss, lanes: pending?.lanes ?? k.lanes ?? TABLE, stock: pending?.reset ?? !!k.raw?.stock };
+  }
+  return { boss: S.draft?.boss ?? to.of?.boss ?? chief(), lanes: S.draft?.lanes ?? TABLE, stock: false };
 };
-// 来回拖动后字段的写入顺序可能不同，只比会派给谁和怎么派。
-const selection = (s: Slot) => [s.who, s.model, s.effort, s.fast];
-const signature = (lanes: Lane[]) =>
-  JSON.stringify(lanes.map(({ id, how, team, spare }) => [id, how, team.map(selection), spare.map(selection)]));
 export function cycleSpeed(slot: Slot) {
   if (slot.fast === false) delete slot.fast;
   else slot.fast = slot.fast === undefined;
 }
-const equal = (a: Lane[], b: Lane[]) => a === b || signature(a) === signature(b);
-const adjusted = ({ boss, lanes }: ReturnType<typeof current>) =>
-  !!target().of?.lanes || (target().kind !== "same" && boss !== chief()) || !equal(lanes, TABLE);
 export function planButton() {
   const p = current(),
-    custom = adjusted(p),
+    custom = adjustedLanes(p.lanes, p.stock),
     caption = tr("分工") + (custom ? `<span class="roster-note"> · ${tr("已调整")}</span>` : "");
   return {
     html: `${logo(p.boss, 18)}<b>${esc(ai(p.boss).name)}</b><span class="delivery">${ic("split")}${caption}</span>${ic("down")}`,
@@ -35,15 +37,19 @@ export function planButton() {
   };
 }
 
-// 面板里随时可以反悔，只有应用后才交给下一句话或后台。
+// 面板单独持有可修改的副本，不能改到默认表或正在写入的请求。
 const destination = () => [project().id, S.talk, target().kind].join("/");
 export function startPlan() {
-  return { ...structuredClone(current()), dest: destination(), saving: false };
+  const id = target().of?.id;
+  return { ...structuredClone(current()), dest: destination(), retryReset: !!id && !!edits.get(id)?.reset };
 }
 export type Plan = ReturnType<typeof startPlan>;
 export function planHtml(p: Plan, leads: string) {
-  const saved = current(),
-    same = saved.boss === p.boss && equal(saved.lanes, p.lanes);
+  const saved = current(), id = target().of?.id;
+  const retry = id ? `<button type="button" class="btn ink" data-act="retryPlan" data-talk="${esc(id)}"${writeError(id) ? "" : " hidden"}>${tr("重试")}</button>` : "";
+  const custom = adjustedLanes(p.lanes, p.stock);
+  // 默认变化后，旧快照没有调整标记，仍可主动换到最新默认。
+  const canReset = !sameLanes(p.lanes, TABLE) || (id ? !p.stock && (!!target().of?.lanes || edits.has(id)) : p.boss !== chief());
   const rows = p.lanes
     .map((l, i) => {
       const team = l.team
@@ -56,7 +62,7 @@ export function planHtml(p: Plan, leads: string) {
           const labels = [tr("由总控决定"), ...choices.map(EFFORT)],
             label = esc(effortLevel ? EFFORT(effortLevel) : labels[0]!);
           const original = TABLE.find((x) => x.id === l.id)?.team[j];
-          const fromTable = original && JSON.stringify(selection(original)) === JSON.stringify(selection(s));
+          const fromTable = !custom || (original && JSON.stringify(selection(original)) === JSON.stringify(selection(s)));
           const origin = `<small>${fromTable ? tr("来自分工表") : tr("本段调整")}</small>`;
           const cells = choices.map((_, n) => `<b class="${n < at ? "y" : ""}"></b>`).join("");
           const effort = choices.length
@@ -89,9 +95,9 @@ export function planHtml(p: Plan, leads: string) {
     target().kind === "same"
       ? `<div class="fixedLead">${logo(saved.boss, 16)}<b>${esc(ai(saved.boss).name)}</b><small>${tr("总控")}</small><small>${tr("主对话的总控固定，更换请新建主对话")}</small></div>`
       : `<h4>${tr("总控")}</h4>${leads}`;
-  return `${head}<h4>${tr("分工")}<small>${adjusted(p) ? tr("仅影响当前对话") : tr("来自分工表")}</small></h4>
+  return `${head}<h4>${tr("分工")}<small>${custom ? tr("仅影响当前对话") : tr("来自分工表")}</small></h4>
     <div class="plan" role="group" aria-label="${tr("当前分工")}">${rows}</div>
-    <footer><button type="button" data-act="page" data-id="table">${tr("编辑分工表")}</button><button type="button" data-act="resetPlan"${p.saving || (!adjusted(saved) && !adjusted(p)) ? " disabled" : ""}>${tr("恢复默认")}</button><button type="button" class="btn ink" data-act="applyPlan"${p.saving || same ? " disabled" : ""}>${tr("应用")}</button></footer>`;
+    <footer><button type="button" data-act="page" data-id="table">${tr("编辑分工表")}</button><button type="button" data-act="resetPlan"${canReset ? "" : " disabled"}>${tr("恢复默认")}</button>${retry}</footer>`;
 }
 
 const room = (l: Lane) =>
@@ -114,6 +120,11 @@ export function planMenu(l: Lane, index: number, back: () => void, open: (o: Opt
   };
   if (!s) return [home(), ...vendorOpts(l.name, members(), pick)];
   const efforts = levels(s.who, s.model);
+  const shift = (by: number) => {
+    l.team.splice(index, 1);
+    l.team.splice(index + by, 0, s);
+    back();
+  };
   const top = (): Opt[] => [
     home(),
     ...(efforts.length
@@ -129,6 +140,12 @@ export function planMenu(l: Lane, index: number, back: () => void, open: (o: Opt
         ]
       : []),
     ...slotOpts(s, pick, [
+      {
+        label: tr("上移"), disabled: index === 0, do: () => shift(-1),
+      },
+      {
+        label: tr("下移"), disabled: index === l.team.length - 1, do: () => shift(1),
+      },
       {
         label: tr("更换厂商"),
         more: true,
@@ -147,27 +164,28 @@ export function planMenu(l: Lane, index: number, back: () => void, open: (o: Opt
 }
 
 export async function applyPlan(p: Plan, reset: boolean) {
-  if (p.saving || p.dest !== destination()) return false;
-  const to = target(),
-    boss = reset ? chief() : p.boss,
-    lanes = reset || equal(p.lanes, TABLE) ? null : p.lanes;
-  if (to.kind === "same" && to.of) {
-    p.saving = true;
-    try {
-      await call("talk.plan", { talk: to.of.id, lanes: lanes ? rawLanes(lanes) : null });
-    } catch (e) {
-      say(e);
-      return false;
-    } finally {
-      p.saving = false;
-    }
-    if (p.dest !== destination()) return false;
-    S.draft = null;
-  } else {
-    // 新对话默认是项目的总控，选了别的才记下。
-    const change = boss !== (to.of?.boss ?? chief());
-    S.draft =
-      reset || (!change && !lanes) ? null : { key: [project().id, S.talk].join("/"), ...(change ? { boss } : {}), ...(lanes ? { lanes } : {}) };
+  if (p.dest !== destination()) return false;
+  const to = target();
+  if (reset) {
+    p.lanes = structuredClone(TABLE);
+    p.boss = to.of?.boss ?? chief();
   }
+  p.stock = reset;
+  p.retryReset = reset;
+  const lanes = structuredClone(p.lanes);
+  if (to.kind === "same" && to.of) {
+    const k = to.of;
+    edits.set(k.id, { lanes, before: k.raw?.lanes, reset });
+    const payload = reset ? null : rawLanes(lanes);
+    return writePlan(k.id, async () => {
+      if (reset) await pendingPlan();
+      await call("talk.plan", { talk: k.id, lanes: payload });
+    });
+  }
+  const change = p.boss !== (to.of?.boss ?? chief());
+  const own = !reset && !sameLanes(lanes, TABLE);
+  S.draft = change || own
+    ? { key: [project().id, S.talk].join("/"), ...(change ? { boss: p.boss } : {}), ...(own ? { lanes } : {}) }
+    : null;
   return true;
 }

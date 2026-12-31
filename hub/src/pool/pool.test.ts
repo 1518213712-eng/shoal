@@ -1429,7 +1429,64 @@ describe("卡住了", () => {
 });
 
 describe("这段对话自己的分工、总控的模型", () => {
-  it("这段对话自己的分工：只管这一段；写了强度的照写的；和分工表一样的不另存", async () => {
+  it("分工来源：首句、改默认、调整和恢复、旧记录都按各自来源落盘", () => {
+    const p = project(), k = tell(p, "开始"), next = [lanes[1]!];
+    const disk = () => JSON.parse(fs.readFileSync(path.join(dir, "talks", k + ".json"), "utf8")).talk;
+    expect(disk()).toMatchObject({ stock: true, lanes });
+    pool.setLanes(next);
+    tell(p, "续聊", { talk:k, to:"same" });
+    expect(disk()).toMatchObject({ stock: true, lanes });
+    const pulse = storage.pulse(talkOf(k));
+    pool.plan({ talk:k, lanes });
+    expect(storage.pulse(talkOf(k))).not.toBe(pulse);
+    expect(disk()).not.toHaveProperty("stock");
+    pool.plan({ talk:k, lanes:null });
+    expect(disk()).toMatchObject({ stock:true, lanes:next });
+    pool.setLanes(lanes);
+    delete talkOf(k).stock;
+    tell(p, "旧记录", { talk:k, to:"same" });
+    expect(disk().lanes).toEqual(next);
+    expect(disk()).not.toHaveProperty("stock");
+    delete talkOf(k).lanes;
+    tell(p, "补记", { talk:k, to:"same" });
+    expect(disk()).toMatchObject({ stock:true, lanes });
+    expect(talkOf(tell(p, "自选", { lanes })).stock).toBeUndefined();
+  });
+  it("分工回弹：首句保存快照，旧对话续聊时补记，以后各自独立", () => {
+    const p = project(), k = tell(p, "开始"), old = tell(p, "旧版");
+    delete talkOf(old).lanes;
+    pool.setLanes([lanes[1]!]);
+    tell(p, "继续", { talk:old, to:"same" });
+    pool.setLanes([lanes[0]!]);
+    tell(p, "继续", { talk:k, to:"same" });
+    expect(talkOf(k).lanes).toEqual(lanes);
+    expect(talkOf(old).lanes).toEqual([lanes[1]]);
+    expect(talkOf(old).lanes?.[0]).not.toBe(pool.lanes()[0]);
+  });
+  it("分工回弹：运行中换顺序和强度按本段的分类保存，不跟默认增删，也不改磁盘默认", () => {
+    const k = tell(project(), "开始");
+    pool.setLanes([lanes[0]!]);
+    pool.store.flush();
+    const disk = () => JSON.stringify(JSON.parse(fs.readFileSync(path.join(dir,"state.json"),"utf8")).lanes);
+    const prior = disk(), own = structuredClone(lanes);
+    own[1]!.team.reverse();
+    own[1]!.team[0]!.effort = "high";
+    pool.plan({ talk:k, lanes:own });
+    expect(disk()).toBe(prior);
+    expect(talkOf(k).lanes).toEqual(own);
+    expect(JSON.parse(fs.readFileSync(path.join(dir,"talks",k+".json"),"utf8")).talk.lanes).toEqual(own);
+  });
+  it("分工回弹：默认表写盘失败时不推送假结果，重试立即落盘", () => {
+    const write = vi.spyOn(pool.store as unknown as { saveJson():void }, "saveJson");
+    write.mockImplementationOnce(() => { throw new Error("ENOSPC"); });
+    try {
+      expect(() => pool.setLanes([lanes[1]!])).toThrow("未保存");
+      expect(pool.lanes()).toEqual(lanes);
+      pool.setLanes([lanes[1]!]);
+      expect(JSON.parse(fs.readFileSync(path.join(dir,"state.json"),"utf8")).lanes).toEqual([lanes[1]]);
+    } finally { write.mockRestore(); }
+  });
+  it("这段对话自己的分工：只管这一段；写了强度的照写的；和分工表一样也保存", async () => {
     const p = project(), mine: Lane[] = [{ ...lanes[0]!, team: [{ who: "gemini", effort: "high" }], spare: [] }, lanes[1]!];
     const k = tell(p, "做", { lanes: mine }); await wait(5);
     expect(talkOf(k).lanes?.[0]!.team).toEqual([{ who: "gemini", effort: "high" }]); expect(turns[0]!.o.prompt).toContain("gemini = GEMINI"); expect(turns[0]!.o.prompt).not.toContain("codex = CODEX");
@@ -1437,17 +1494,19 @@ describe("这段对话自己的分工、总控的模型", () => {
     expect(talkOf(k).jobs[0]!.who).toBe("gemini"); expect(talkOf(k).ses[0]!.effort).toBe("high");
     // 别的对话还是照分工表；总控定的强度在没写的时候才算数
     const n = turns.length, other = tell(p, "另一件"); await wait(5);
-    expect(talkOf(other).lanes).toBeUndefined(); await turns[n]!.call("dispatch", { jobs: [job("实现", { effort: "low" })] }); await wait(5);
+    expect(talkOf(other).lanes).toEqual(lanes); await turns[n]!.call("dispatch", { jobs: [job("实现", { effort: "low" })] }); await wait(5);
     expect(talkOf(other).jobs[0]!.who).toBe("codex"); expect(talkOf(other).ses[0]!.effort).toBe("low");
-    expect(talkOf(tell(p, "第三件", { lanes })).lanes).toBeUndefined();
+    expect(talkOf(tell(p, "第三件", { lanes })).lanes).toEqual(lanes);
   });
-  it("不说话也能改，改完马上算数；放回默认就跟着分工表走", async () => {
+  it("不说话也能改，改完马上算数；放回默认就复制当前分工表", async () => {
     const p = project(), k = tell(p, "做"); await wait(5);
     pool.plan({ talk: k, lanes: [{ ...lanes[0]!, team: [{ who: "grok" }] }] }); expect(talkOf(k).lanes?.map((l) => l.id)).toEqual(["build", "review"]);
     await turns[0]!.call("dispatch", { jobs: [job("实现")] }); await wait(5); expect(talkOf(k).jobs[0]!.who).toBe("grok");
     const many = ["a", "b", "c", "d", "e", "f", "g"].map((model) => ({ who: "grok", model }));
     pool.plan({ talk: k, lanes: [{ ...lanes[0]!, team: many }] }); expect(talkOf(k).lanes![0]!.team).toHaveLength(6);
-    pool.plan({ talk: k, lanes: null }); expect(talkOf(k).lanes).toBeUndefined();
+    pool.plan({ talk: k, lanes: null });
+    pool.setLanes([lanes[1]!]);
+    expect(talkOf(k).lanes).toEqual(lanes);
     expect(() => pool.plan({ talk: k, lanes: [{ ...lanes[0]!, name: "" }] })).toThrow();
   });
   it("一段对话的总控不能换；换模型和强度会记下来，对话里留一行", async () => {
@@ -2546,7 +2605,7 @@ describe("对话中切换分工", () => {
     tell(p, "继续", {talk:k, to:"same"}); await wait(8);
     await turns[0]!.call("dispatch", {jobs:[job("任务")]});
     expect(talkOf(k).jobs[0]!.who).toBe("grok");
-    expect(talkOf(tell(p, "新开")).lanes).toBeUndefined();
+    expect(talkOf(tell(p, "新开")).lanes).toEqual(lanes);
   });
 });
 

@@ -156,9 +156,13 @@ function tidy(ctx: PoolState, lanes: Lane[], most = MOST): Lane[] {
 }
 
 export function setLanes(ctx: PoolState, lanes: Lane[] | WorkerLane[]) {
+  const before = ctx.store.base.lanes;
   ctx.store.base.lanes = tidy(ctx, lanes as Lane[]);
+  if (!ctx.store.commitBase()) {
+    ctx.store.base.lanes = before;
+    bad(t("设置未保存，请检查磁盘空间后重试"));
+  }
   for (const a of [...ctx.asks]) if (a.batch) refreshBatch(ctx,a);
-  ctx.store.saveBase();
   ctx.o.push({ t: "set", lanes: defaultLanes(ctx) });
   exportLanes(ctx);
 }
@@ -187,22 +191,24 @@ export function lanesOf(ctx: PoolState, k: Talk): Lane[] {
   return k.lanes ?? defaultLanes(ctx);
 }
 
-/** 给一段对话定它自己的分工。和分工表一模一样的不另存：以后分工表改了，它跟着走。只认分工表里有的那几类，类名和说明照分工表的。 */
+/** 旧对话沿用自己保存的分类。只有明确恢复默认时才整份替换。 */
 export function setTalkLanes(ctx: PoolState, k: Talk, lanes: Lane[] | null) {
-  if (lanes === null) {
-    delete k.lanes;
-    for (const a of [...ctx.asks]) if (a.batch && a.talk===k.id) refreshBatch(ctx,a);
-    return;
+  const base = structuredClone(lanes === null ? defaultLanes(ctx) : lanesOf(ctx, k));
+  if (lanes !== null) {
+    const mine = tidy(ctx, lanes, TALK_MOST);
+    for (const b of base) {
+      const x = mine.find(y => y.id === b.id);
+      if (x) Object.assign(b, { how: x.how, team: x.team, spare: x.spare });
+    }
   }
-  const base = defaultLanes(ctx),
-    mine = tidy(ctx, lanes, TALK_MOST),
-    l = base.map((b) => {
-      const x = mine.find((y) => y.id === b.id);
-      return x ? { ...b, how: x.how, team: x.team, spare: x.spare } : b;
-    });
-  if (JSON.stringify(l) === JSON.stringify(base)) delete k.lanes;
-  else k.lanes = l;
-  for (const a of [...ctx.asks]) if (a.batch && a.talk===k.id) refreshBatch(ctx,a);
+  k.lanes = base;
+  // 即使人调回了相同的值，也只有明确恢复默认才重新标记来源。
+  if (lanes === null) k.stock = true;
+  else delete k.stock;
+}
+
+export function refreshLanes(ctx: PoolState, k: Talk) {
+  for (const a of [...ctx.asks]) if (a.batch && a.talk === k.id) refreshBatch(ctx, a);
 }
 
 /** 换模型、强度之前，先把原来的记下：老记录里没有这一项。 */
@@ -312,6 +318,7 @@ export function applyPlan(ctx: PoolState, c: Calls["talk.plan"][0]) {
     }
     throw error;
   }
+  if (c.lanes !== undefined) refreshLanes(ctx, k);
   if (c.mode) restrictTurn(ctx, s);
   refresh(ctx, s);
 }

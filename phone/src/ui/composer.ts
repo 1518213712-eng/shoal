@@ -14,6 +14,7 @@ export interface Compose {
   /** 新开一段；carry 把写好的带过去。 */ fresh(carry?: boolean): void;
   /** 新对话换个项目，挑好的和写好的都带着。 */ move(project: string): void;
   lanes(): void;
+  adjusted(): boolean;
   home: boolean;
 }
 /** 发出后这么久里不接受停止：发送键在原地变成了停止键，手快会连点到。 */
@@ -94,8 +95,9 @@ export function composer(s: DeskTalk, draft: Draft, to: Compose) {
     boss.replaceChildren(face(s.face),s.boss);
     boss.setAttribute("aria-label",t("总控")+" "+s.boss);
     split.disabled=!desk.lanes&&(!!s.id||!member?.lead);
-    split.replaceChildren(icon("split"),t(s.mode==="split"?"分工":"单独"));
-    split.setAttribute("aria-label",t("分工模式")+" "+t(s.mode==="split"?"分工":"单独"));
+    const division = s.mode === "split" ? t("分工") + (to.adjusted() ? " · " + t("已调整") : "") : t("单独");
+    split.replaceChildren(icon("split"), division);
+    split.setAttribute("aria-label", t("分工模式") + " " + division);
     const bars=el("span","lv");
     const count=s.effort?EFFORTS.indexOf(s.effort)+1:0;
     for(let k=0;k<5&&count;k++) {

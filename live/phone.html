@@ -44,6 +44,12 @@
     <div id="tap-fx" class="tap-fx" aria-hidden="true"></div>
 
     <div id="perm-notice" class="perm-notice" role="status" hidden></div>
+    <div id="game-keys" hidden>
+      <div id="game-pad"></div>
+      <div id="game-actions">
+        <button id="game-layout" type="button"></button>
+      </div>
+    </div>
     <footer id="bottombar" class="bottombar" hidden>
       <button id="btn-more" class="dock-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="mac-menu">
         <i data-glyph="more"></i>
@@ -64,6 +70,13 @@
       <button id="btn-kb" class="dock-btn" type="button">
         <i data-glyph="keyboard"></i>
         <span id="kb-label"></span>
+      </button>
+      <button id="btn-game" class="dock-btn" type="button" aria-controls="game-keys" hidden>
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+          <path d="M8 5h8q4 0 5 6l1 6q-1 5-6-1H8q-5 6-6 1l1-6q1-6 5-6Z"/>
+          <path d="M6 10.5h4m-2-2v4m7-.5h.3M17 9h.3"/>
+        </svg>
+        <span></span>
       </button>
     </footer>
 

@@ -28,7 +28,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function keyboard() {
+function keyboard(gameActive = () => false) {
   vi.useFakeTimers();
   const win = Object.assign(new EventTarget(), { innerHeight: 800, innerWidth: 400, setTimeout });
   vi.stubGlobal("window", win);
@@ -43,7 +43,7 @@ function keyboard() {
   const out: InputMsg[] = [];
   const kb = new KeyboardController(field as unknown as HTMLTextAreaElement, bar as unknown as HTMLElement,
     { style: { setProperty: vi.fn() } } as unknown as HTMLElement, {
-      onInput: msg => { out.push(msg); }, onVisibilityChange: vi.fn(), onViewportChange: vi.fn(),
+      gameActive, onInput: msg => { out.push(msg); }, onVisibilityChange: vi.fn(), onViewportChange: vi.fn(),
     });
   kb.toggleFromClick();
   const fire = (name: string, props = {}) => field.dispatchEvent(Object.assign(new Event(name, { cancelable: true }), props));
@@ -378,4 +378,19 @@ it("保留恰好 2000 个 UTF-16 单元，超出只发新增再清空", () => {
   fire("input");
   expect(field.value).toBe(seat);
   expect(replay()).toBe("原文" + full + "。");
+});
+
+it("游戏字母逐次送出并清空，关掉后保留输入法上下文", () => {
+  let enabled = true;
+  const { edit, out, field } = keyboard(() => enabled);
+  for (const letter of "wasdw") {
+    edit(letter);
+    expect(out.at(-1)).toEqual(text(letter));
+    expect(field.value).toBe(seat);
+  }
+  enabled = false;
+  edit("a");
+  expect(field.value).toBe(seat + "a");
+  edit("abc", "insertFromPaste");
+  expect(out).toEqual([..."wasdwa", "bc"].map(text));
 });

@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
@@ -66,45 +67,173 @@ func checkIdle(advance: Double = 0) {
     if !keys.isEmpty && inputClock - lastInput >= 60 { releaseAll() }
 }
 
+var heldModifiers: CGEventFlags {
+    keys.reduce(into:CGEventFlags()) { $0.formUnion(rawMods[$1] ?? []) }
+}
+
 private func sendKey(_ key: CGKeyCode, down: Bool, again: Bool = false) {
-    var flags: CGEventFlags = caps ? .maskAlphaShift : []
-    for k in keys { if let mod = rawMods[k] { flags.formUnion(mod) } }
+    var flags = heldModifiers
+    if caps { flags.insert(.maskAlphaShift) }
     if padKeys.contains(key) { flags.insert(.maskNumericPad) }
     flags.formUnion(native(key))
     let modifier = rawMods[key] != nil || key == 57
-    if dry {
+    if dry && !traceKeys {
         emit(["event":"raw", "code":key, "down":down, "again":again, "flags":flags.rawValue, "modifier":modifier])
         return
     }
-    guard let event = CGEvent(keyboardEventSource:nil, virtualKey:key, keyDown:down) else { return }
-    if modifier { event.type = .flagsChanged }
-    event.flags = flags
-    event.setIntegerValueField(.keyboardEventAutorepeat, value:again ? 1 : 0)
-    event.post(tap:.cghidEventTap)
+    postKey(key, down:down, flags:flags, modifier:modifier, again:again)
+}
+
+// 熄屏时助手会全松。单独记住手指是否仍在续期，避免每半秒点亮一次。
+private var pressUntil = [CGKeyCode: Double]()
+private struct Lease {
+    let earliestUp: Double
+    var lifting = false
+    var expires: Double
+    var next: Double
+    let interval: Double
+}
+private var leases = [CGKeyCode: Lease]()
+private struct Tap {
+    let expires: Double
+    let flags: CGEventFlags
+    let units: [UniChar]
+    let wrap: [(code: CGKeyCode, flag: CGEventFlags)]
+}
+private var taps = [CGKeyCode: Tap]()
+private var now: Double { ProcessInfo.processInfo.systemUptime }
+private let clockTimer: DispatchSourceTimer = {
+    let timer = DispatchSource.makeTimerSource(flags:.strict, queue:.main)
+    timer.setEventHandler { tick() }
+    timer.resume()
+    return timer
+}()
+
+// 同一主队列只排最近一次到期，不为每次续期积压一个延迟任务。
+private func schedule() {
+    let tap = taps.values.map(\.expires).min() ?? .infinity
+    let lease = leases.values.map { min($0.expires, $0.next) }.min() ?? .infinity
+    let delay = min(tap, lease) - now
+    clockTimer.schedule(deadline:delay.isFinite ? .now() + max(0,delay) : .distantFuture)
+}
+
+private func tick() {
+    let time = now
+    for (key,tap) in taps where time >= tap.expires { liftTap(key) }
+    if !leases.isEmpty && (!canInput || unlocking || dark()) { return releaseAll() }
+    for (key,lease) in leases {
+        if time >= lease.expires { liftKey(key) }
+        else if time >= lease.next {
+            sendKey(key, down:true, again:true)
+            // 以系统间隔为准，不累计调度误差。卡顿后跳过错过的次数。
+            let next = lease.next + lease.interval
+            leases[key]?.next = next > time ? next : time + lease.interval
+        }
+    }
+    schedule()
+}
+
+private func liftKey(_ key: CGKeyCode) {
+    leases[key] = nil
+    guard let i = keys.firstIndex(of:key) else { return }
+    keys.remove(at:i)
+    sendKey(key, down:false)
+}
+
+private func liftTap(_ key: CGKeyCode) {
+    guard let tap = taps.removeValue(forKey:key) else { return }
+    postKey(key, down:false, flags:tap.flags.union(heldModifiers), units:tap.units)
+    var flags = tap.wrap.reduce(heldModifiers) { $0.union($1.flag) }
+    for mod in tap.wrap.reversed() where !heldModifiers.contains(mod.flag) {
+        flags.remove(mod.flag)
+        postKey(mod.code, down:false, flags:flags, modifier:true)
+    }
+}
+
+func tapKey(_ key: CGKeyCode, _ flags: CGEventFlags = [], _ units: [UniChar] = []) {
+    let own = native(key)
+    // 切换应用、调度中心需要成对的修饰键事件，否则切换条会留在屏幕上。
+    let wrap = units.isEmpty && (key == 48 || !own.isEmpty)
+        ? modifierKeys.filter { flags.contains($0.flag) && !heldModifiers.contains($0.flag) } : []
+    let combined = flags.union(own)
+    if dry && !traceKeys {
+        return emit(["event":"stroke", "code":key, "flags":combined.union(heldModifiers).rawValue, "wrap":wrap.map(\.code)])
+    }
+    liftTap(key)
+    liftKey(key)
+    var pressed = heldModifiers
+    for mod in wrap {
+        pressed.insert(mod.flag)
+        postKey(mod.code, down:true, flags:pressed, modifier:true)
+    }
+    postKey(key, down:true, flags:combined.union(heldModifiers), units:units)
+    taps[key] = Tap(expires:now + 0.09, flags:combined, units:units, wrap:wrap)
+    schedule()
 }
 
 func rawKey(_ msg: Message) {
     guard let code = msg["code"] as? String, let key = rawCodes[code],
           let down = msg["down"] as? Bool else { return }
-    let again = msg["again"] as? Bool == true
+    let press = msg["k"] as? String == "press"
+    let again = !press && msg["again"] as? Bool == true
+    if press && !down { pressUntil[key] = nil }
     if down {
-        // 黑着时这一下只点亮。没记进 keys，它的抬起自然也没有下文。
-        if !unlocking && dark() { return touch() }
-        guard dry || AXIsProcessTrusted(), !unlocking, keys.contains(key) == again else { return }
+        let time = now
+        let renewing = press && (pressUntil[key] ?? 0) > time
+        if press { pressUntil[key] = time + 1.5 }
+        if !unlocking && dark() {
+            if !renewing && !again { touch() }
+            return
+        }
+        guard canInput, !unlocking else { return }
+        if let lease = leases[key], now >= lease.expires || (press && lease.lifting) { liftKey(key) }
+        if press && leases[key] != nil {
+            leases[key]?.expires = now + 1.5
+            schedule()
+            inputActivity()
+            return
+        }
+        guard leases[key] == nil, keys.contains(key) == again else { return }
+        keyGuard.beforeKey()
         if !again {
+            liftTap(key)
             keys.append(key)
             if key == 57 { remoteCaps = !caps }
         }
+        sendKey(key, down:true, again:again)
+        if press {
+            let time = now
+            let delay = NSEvent.keyRepeatDelay, interval = NSEvent.keyRepeatInterval
+            let repeats = rawMods[key] == nil && key != 57 && delay > 0 && interval > 0
+            leases[key] = Lease(earliestUp:time + 0.05, expires:time + 1.5, next:repeats ? time + delay : .infinity, interval:interval)
+            schedule()
+        }
     } else {
-        guard !again, let i = keys.firstIndex(of:key) else { return }
-        keys.remove(at:i)
+        guard !again, keys.contains(key), press == (leases[key] != nil) else { return }
+        if let lease = leases[key], now < lease.earliestUp {
+            // 极短点按也要跨过游戏帧。复用到期计时器，全松和同键重按仍可直接打断。
+            leases[key]?.lifting = true
+            leases[key]?.expires = lease.earliestUp
+            leases[key]?.next = .infinity
+            schedule()
+            return
+        }
+        keyGuard.beforeKey()
+        liftKey(key)
+        if press { schedule() }
     }
-    keyGuard.beforeKey()
-    sendKey(key, down:down, again:again)
     inputActivity()
 }
 
-func releaseKeys() {
-    while let key = keys.popLast() { sendKey(key, down:false) }
+func releaseKeys(recover: [String] = []) {
+    // 上一代异常退出时，系统仍可能记着这些键。按虚拟键码去重，沿用倒序松开。
+    if !recover.isEmpty && canInput {
+        for name in recover {
+            if let key = rawCodes[name], !keys.contains(key), taps[key] == nil { keys.append(key) }
+        }
+    }
+    for key in taps.keys { liftTap(key) }
+    while let key = keys.last { liftKey(key) }
+    clockTimer.schedule(deadline:.distantFuture)
     remoteCaps = nil
 }

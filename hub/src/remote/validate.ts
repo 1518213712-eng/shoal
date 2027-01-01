@@ -90,6 +90,9 @@ export function input(v: unknown): v is InputMsg {
   if (!object(v)) return false;
   if ("seq" in v) return point(v);
   switch (v.k) {
+    // 未知键位也要按序确认，不能把它当成丢包而松掉其他键。
+    case "press":
+      return only(v, "k", "code", "down") && typeof v.code === "string" && typeof v.down === "boolean";
     case "raw":
       return only(v, "k", "code", "down", "again") && str(v.code, 32) && Object.hasOwn(rawCodes, v.code) &&
         typeof v.down === "boolean" && (!("again" in v) || v.down && v.again === true);

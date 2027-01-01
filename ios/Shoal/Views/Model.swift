@@ -11,6 +11,8 @@ import SwiftUI
         demo.removePersistentDomain(forName: "demo")
         return demo
     }()
+    var gameKeys = box.bool(forKey: "gameKeys") { didSet { Self.box.set(gameKeys, forKey: "gameKeys") } }
+    var gameArrows = box.bool(forKey: "gameArrows") { didSet { Self.box.set(gameArrows, forKey: "gameArrows") } }
     var language = box.string(forKey: "language") ?? "" { didSet { Self.box.set(language, forKey: "language") } }
     var macLanguage = box.string(forKey:"macLanguage") { didSet { Self.box.set(macLanguage,forKey:"macLanguage") } }
     var reading = box.string(forKey: "reading") ?? "" { didSet { Self.box.set(reading, forKey: "reading") } }
@@ -71,7 +73,7 @@ enum Panel: String, Identifiable { case scan, paste, quota, settings, guide, com
     var progressOpen = false { didSet { if progressOpen != oldValue { covered(progressOpen) } } }
     /** 「进度」里点开的那段。 */
     var talkPath: [String] = [] { didSet { if talkPath != oldValue { watch(talkPath.last) } } }
-    var side = false { didSet { if side != oldValue { applyMode(); gate.reveal(); tickCards() } } }
+    var side = false { didSet { if side != oldValue { game.releaseAll(); applyMode(); gate.reveal(); tickCards() } } }
     var typing = false
     var keyboard: CGFloat = 0
     var composing = ""
@@ -79,7 +81,7 @@ enum Panel: String, Identifiable { case scan, paste, quota, settings, guide, com
     var dragging = false
     var flash: String?
     var linkError: String?
-    var locked = false { didSet { updateLock() } }
+    var locked = false { didSet { if locked { game.releaseAll() }; updateLock() } }
     private let available: () -> Bool
     var canVerify: Bool
     var removalFailed = false
@@ -100,6 +102,7 @@ enum Panel: String, Identifiable { case scan, paste, quota, settings, guide, com
     let settings = Settings(), feel = Feel(), picture: Picture
     @ObservationIgnored let ocean = OceanView()
     var gate: AskGate { client.gate }
+    @ObservationIgnored let game: GameKeys
     @ObservationIgnored let keys = KeyModel()
     @ObservationIgnored let engine: GestureEngine
     @ObservationIgnored let stage: StageView
@@ -130,6 +133,7 @@ enum Panel: String, Identifiable { case scan, paste, quota, settings, guide, com
         vault = Vault(store ?? (demo == nil ? Keychain() : MemoryStore()))
         picture = Picture(clock: clock)
         engine = GestureEngine(clock: clock)
+        game = GameKeys(clock: clock)
         field = KeyField(model: keys, clock: clock)
         stage = StageView(engine: engine, picture: picture.view, keys: field, ocean: ocean)
         client = RemoteClient(vault: vault, clock: clock, dial: dial ?? { SocketWire(origin: $0) }, makePeer: { servers in
@@ -235,6 +239,11 @@ enum Panel: String, Identifiable { case scan, paste, quota, settings, guide, com
             self.hintSeen = true
             if self.demo == nil { self.settings.hinted += 1 }
         }
+        game.acceptsInput = { [weak self] in
+            guard let self else { return false }
+            return self.gameEnabled && self.canControl && self.snap.link != nil && self.snap.macScreen == MacScreen() && self.panel == nil
+        }
+        game.input = { [weak self] in self?.client.input($0) }
         keys.input = { [weak self] e in
             guard let self else { return }
             guard self.canControl, self.snap.link != nil else { return self.field.endSegment() }
@@ -249,6 +258,12 @@ enum Panel: String, Identifiable { case scan, paste, quota, settings, guide, com
         let center = NotificationCenter.default
         center.addObserver(forName: UIPasteboard.changedNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.clip.copied() } }
         center.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { [weak self] n in MainActor.assumeIsolated { self?.keyboardMoved(n) } }
+        center.addObserver(forName: .GCKeyboardDidDisconnect, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.game.releaseAll()
+                if self?.typing == false { _ = self?.field.resignFirstResponder() }
+            }
+        }
         center.addObserver(forName: .GCKeyboardDidConnect, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.hardwareKeys() } }
     }
     var hintSeen = false
@@ -275,6 +290,7 @@ enum Panel: String, Identifiable { case scan, paste, quota, settings, guide, com
         didSet {
             guard oldValue != screenOpen else { return }
             updateLock()
+            if !screenOpen { game.releaseAll() }
             client.eyes(screenOpen)
             if screenOpen { hardwareKeys() }
             else { engine.interrupt(); closeKeys(); _ = field.resignFirstResponder(); if picture.visible { picture.previewLast() } }
@@ -336,6 +352,8 @@ enum Panel: String, Identifiable { case scan, paste, quota, settings, guide, com
         if s.phase == .idle { newcomer = false } else if !s.held { newcomer = true }
         dock(s)
         snap = s
+        if !gameEnabled || s.frozen || !s.inputAllowed || s.macScreen != MacScreen() || s.link != was.link || s.origin != was.origin { game.releaseAll() }
+        field.game = gameEnabled ? game : nil
         if was.macScreen.locked, !s.macScreen.locked, unlocking.open, !unlocking.busy { unlocking.close() }
         engine.pointing = s.can.contains(.point)
         if s.lang != was.lang {
@@ -559,6 +577,7 @@ enum Panel: String, Identifiable { case scan, paste, quota, settings, guide, com
         macs = vault.macs
     }
     func leave() {
+        game.releaseAll()
         closeKeys()
         progressOpen = false
         if let demo { demo.leave(self) } else { client.disconnect() }
@@ -592,6 +611,7 @@ enum Panel: String, Identifiable { case scan, paste, quota, settings, guide, com
         show(snap.displays[(i + 1) % snap.displays.count])
     }
     func show(_ d: Display) {
+        game.releaseAll()
         say(d.name)
         if let demo { demo.show(self, d) } else { client.show(display: d.id) }
     }
@@ -612,6 +632,21 @@ enum Panel: String, Identifiable { case scan, paste, quota, settings, guide, com
     }
     private func applyMode() { engine.setMode(mode); client.pointer.direct = mode == .direct }
 
+    var gameEnabled: Bool { live && snap.press && settings.gameKeys }
+    var showPad: Bool { gameEnabled && !typing && keyboard < 80 && canControl && snap.link != nil && snap.macScreen == MacScreen() }
+    func toggleGame() {
+        guard snap.press else { return }
+        game.releaseAll()
+        settings.gameKeys.toggle()
+        field.game = gameEnabled ? game : nil
+        hardwareKeys()
+    }
+    func switchDirections() {
+        game.releaseAll()
+        settings.gameArrows.toggle()
+        feel.select()
+    }
+
     func toggleKeys() { if typing || field.isFirstResponder { closeKeys() } else { openKeys() } }
     func openKeys() {
         progressOpen = false
@@ -626,6 +661,7 @@ enum Panel: String, Identifiable { case scan, paste, quota, settings, guide, com
     }
     private func setTyping(_ on: Bool) {
         guard on != typing else { return }
+        if on { game.releaseAll() }
         withAnimation(.smooth(duration: 0.28)) { typing = on }
         engine.setTyping(on)
         if !on { composing = ""; gate.reveal(); tickCards() }
@@ -671,6 +707,7 @@ enum Panel: String, Identifiable { case scan, paste, quota, settings, guide, com
         active = phase == .active
         updateLock()
         if !active {
+            game.releaseAll()
             // 没开面容锁的，切换器里那张图由外面糊一层，页面自己不动，回来才接得上
             curtain = secret
             engine.interrupt()

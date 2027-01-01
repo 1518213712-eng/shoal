@@ -80,6 +80,7 @@ final class PictureFlow: Flow {
         XCTAssertGreaterThan(t, 1.5)
         showScreen(); status(has: "中转"); lit("中转"); until("中转的画面一张张确认") { n($0, "acks") >= 4 }
         XCTAssertTrue(app.buttons["keyboard"].isHittable)
+        XCTAssertFalse(app.buttons["game"].exists)
         pad.tap(); until("中转时轻点") { list($0, "inputs").contains { $0["k"] as? String == "click" && $0["via"] as? String == "ws" } }
 
         ctl("unblock")

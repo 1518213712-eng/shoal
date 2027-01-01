@@ -138,7 +138,7 @@ export function pages(changed: (page: number) => void) {
       return finish(true);
     const p = e.touches[0], left = p.clientX <= tokens.edge, right = p.clientX >= width - tokens.edge;
     if (!(left && target < 1 || right && target > -1) || !layer().hidden || !(by("status-layer").hidden) ||
-      (e.target as Element).closest(".ask-bar,.sheet-layer,.pop-layer,.keybar"))
+      (e.target as Element).closest(".ask-bar,.sheet-layer,.pop-layer,.keybar,#game-keys"))
       return;
     cancelAnimationFrame(frame);
     finger = { id: p.identifier, from: x, start: p.clientX, last: p.clientX, y: p.clientY, time: performance.now(), moving: false };

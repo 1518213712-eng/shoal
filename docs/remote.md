@@ -24,7 +24,7 @@
 - 采集窗口重新报 `ready`、屏幕亮了、解锁了，立刻重试。收到新一轮的 `look` 才算好，推不带 `picture` 的 `mac`。
 - 熄屏时系统会说一块屏幕也没有。这时留着原来选的那块，不告诉手机。
 - 输入助手退出就重新起，一分钟最多 5 次。再不行就报没有输入权限，画面改用系统自带的那种，下次有人看画面时再试着起。
-- 写给助手的管道攒过 256 KB，移动、滚动和查询先丢掉，点按和按键照写；攒过 1 MB 当它卡死，换一个。画面管道对不上长度也是换一个。
+- 写给助手的管道攒过 256 KB，移动、滚动和查询先丢掉，点按和按键照写；攒过 1 MB 或画面长度无效就换助手。先发 SIGTERM 给它机会松键，500 毫秒后原进程还活着才发 SIGKILL。
 
 **屏幕黑没黑、锁没锁**
 
@@ -144,8 +144,7 @@ export class Remote {
 `native/input/build.sh` 用 `swiftc -O` 把 `native/input/` 下的 Swift 源码编译成 `native/input/dist/sp-input`。标准输入一行一个 JSON（`HelperIn`）。
 
 - 用 CGEvent。移动是相对当前鼠标位置、夹在所选屏幕范围内；按着键移动时发 drag 事件；`click` 的 `n` 要设 `mouseEventClickState`；滚动用像素单位。
-- `text`：用 `keyboardSetUnicodeString` 直接打，按 UTF-16 每 20 个单元一段，不拆开代理对。换行当 Enter。
-- `key`：虚拟键码表 + 修饰键 flags；字母数字符号按美式键盘的键码。
+- `text` 和 `key` 的格式不变。逐字打字和快捷键会短按，整段文字直接送字。长按用 `press`，详见下节。
 - `media` 走系统定义的媒体键按下和抬起事件，只接收播放、上一首、下一首、音量增减和静音。带坐标的 `click/down/up` 接受不重复的 cmd、shift、alt、ctrl。只设置对应鼠标事件的 flags，拖动继承按下时的 flags，松手后清除。
 - `display`：id 是 Electron 的 display id（等于 CGDirectDisplayID）。
 - `status`：`AXIsProcessTrusted()`、`CGPreflightScreenCaptureAccess()`。`ask`：弹系统的授权窗口。
@@ -154,11 +153,25 @@ export class Remote {
 
 测试（vitest，放在源码旁边）：握手、允许、不允许、第二台手机、token 重连、超时、猜口令、假 cloudflared（一个打印网址的小脚本）、输入校验、重放的帧。测试不许真起隧道、不许真动鼠标（输入助手用假的可执行文件，把收到的行写进文件）。
 
+### 逐字输入、点按和长按
+
+旧手机发来的 `text` 同样生效。一个可见 ASCII 字符（含空格）先按 Mac 当前键盘布局反查虚拟键码和 Shift，找不到就按美式键盘处理。回车、退格、Tab 有各自的键码。事件用 `keyboardSetUnicodeString` 保留原字符。按下约 90 毫秒后松开，不等松开就能按下一键。同一键连打时先松再按。`key` 的 Esc、方向键和快捷键也保持约 90 毫秒，快捷键的字母和符号仍按美式键位。
+
+一次发来多个字符，或发来中文、表情时，仍每次最多送 20 个 UTF-16 单元，不拆代理对，换行当 Enter，不等待 90 毫秒。Mac 当前使用输入法或它的输入模式（包括拼音、日文、韩文等），且辅助功能确认焦点在文本框等编辑控件时，可见 ASCII 也沿用原来的 Unicode 送字方式，避免干扰候选词。根据输入源类型区分输入法和键盘布局，不按语言猜测。只查控件角色，不读文本内容。
+
+电脑在 `ok` 的 `macVersion` 旁带 `press: true`，手机看到后才显示长按入口。通过原有的有序输入通道发 `{t:"input",e:{k:"press",code:"KeyW",down:true}}`，松开改为 `down:false`。键位用 W3C `KeyboardEvent.code`，未知键位忽略。直连和中转与鼠标、文字共用编号、权限检查和限流。只有当前获准的手机在看画面、电脑允许辅助功能时才能控制。
+
+- 每个按住的键每 500 毫秒重发一次按下，只续期。助手独立计时，1500 毫秒没有续期就松开该键。熄屏后仍能辨认续期，只有新按下才会点亮屏幕。例如可以一直按 W，同时点按 A、D。
+- 轻点 `press` 不足 50 毫秒时，助手等到从按下算满 50 毫秒再松开。等待期间又按同一键，先松开上一下再重新按下。其他键可同时操作。全部松开立即执行，外接键盘的 `raw` 也保持原始时序。
+- 普通键按系统的重复延迟和间隔发送带 `keyboardEventAutorepeat` 的按下。Shift、Control、Option、Command 不重复，作用于同时按下的键和鼠标点击。外接键盘已有的 `raw` 仍由手机报告重复。
+- 断线、暂停、不看画面、换人或结束遥控时，后台让助手全松。后台退出或崩溃导致标准输入关闭时，助手也会松开所有键和鼠标。失去辅助功能权限时，后台先记下按住的键再全松，权限恢复或新助手可用时补松一次。如果助手崩溃或被强杀，后台合并尚未松开的 `press` 和 `raw` 键位。给新助手的第一条指令是带 `codes` 的 `release`，即使新进程没有对应的按下记录也要补发抬键。该指令仅在后台和助手之间使用。正式日志不记录键位或字符。
+- 这些事件由 macOS 合成，少数直接读取硬件状态的游戏收不到。试跑用 `native/input/dist/sp-input --dry-run --trace-keys`，只输入测试数据。此模式打印事件字段和单调时钟毫秒数，不向系统投递事件。
+
 ### 手机按键保护
 
 Computer Use 操作应用时或操作结束后，同一应用可能留有多个键盘监听，导致输入的字、退格和回车生效两次。相关报告见 [Codex #58228](https://github.com/openai/codex/issues/58228) 和 [#53861](https://github.com/openai/codex/issues/53861)。这里参考[按进程接入的验证记录](https://github.com/wzh-zzZ/macos-computer-use-double-typing/blob/main/docs/investigation.md)做临时缓解，具体原因尚未确定。
 
-手机发来 `text`、`key` 或 `raw` 时，助手先用 `CGGetEventTapList` 检查前台应用。只统计可执行文件路径为 `~/.codex/computer-use/Codex Computer Use.app/Contents/MacOS/SkyComputerUseService`、已经启用、可改动事件且同时覆盖按下和松开的监听。按注册编号去重后至少有两个，才在该进程的事件链首位接入保护，然后发送第一键。独立线程只原样返回按下、松开和修饰键变化事件，保护逻辑不读取或记录键码和文字。
+手机发来 `text`、`key`、`press` 或 `raw` 时，助手先用 `CGGetEventTapList` 检查前台应用。只统计可执行文件路径为 `~/.codex/computer-use/Codex Computer Use.app/Contents/MacOS/SkyComputerUseService`、已经启用、可改动事件且同时覆盖按下和松开的监听。按注册编号去重后至少有两个，才在该进程的事件链首位接入保护，然后发送第一键。独立线程只原样返回按下、松开和修饰键变化事件，保护逻辑不读取或记录键码和文字。
 
 切换或退出前台应用、监听条件消失、手机连续 10 秒没发按键、手机断开或助手退出时撤掉保护。系统停用保护时重新启用一次，再被停用就撤掉。接不上时照常发送，不申请权限，同一组注册在助手本次运行期间不再尝试。后台只记 `remote: key guard on taps 2`、`off` 或 `failed` 和监听数。接通日志只能说明保护已接入，实际是否重复仍需在目标应用里确认。
 

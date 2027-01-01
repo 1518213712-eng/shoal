@@ -97,6 +97,7 @@ echo $$ > "${dir}/input-pid"
 n=0
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "${dir}/events"
+  case "$line" in *'"press"'*) echo press >> "${dir}/cycles";; *'"release"'*) echo release >> "${dir}/cycles";; esac
   case "$line" in *'"where"'*) n=$((n+1)); if [ $n -lt 4 ]; then echo '{"k":"at","x":0.25,"y":0.5}'; else echo '{"k":"at","x":0.75,"y":0.125}'; fi;; esac
 done
 `,
@@ -599,6 +600,103 @@ it("手机切到后台：停采集、放掉助手、输入不算数、详情暂�
   expect(sent.at(-1)).toBe("start");
   deliver({ t: "input", e: { k: "key", key: "c", mods: ["cmd"] } });
   await vi.waitFor(() => expect(events().map((e) => e.k).filter((k) => k !== "where").at(-1)).toBe("key"));
+});
+
+it.each(["断线","停止","换人","暂停","不看画面","后台退出"])("%s 会通知输入助手全部松开", async reason => {
+  const p = await live();
+  const ok = await p.wait("ok");
+  expect(ok.press).toBe(true);
+  const cycles = () => readFileSync(join(dir,"cycles"),"utf8").trim().split("\n");
+  const down = (code: string) => p.send({t:"input",e:{k:"press",code,down:true}});
+  down("ShiftLeft");
+  down("UnknownKey");
+  down("KeyW");
+  await vi.waitFor(() => expect(cycles()).toEqual(["press","press"]));
+  switch (reason) {
+    case "断线": p.ws.terminate(); break;
+    case "停止": remote.stop(); break;
+    case "换人": await (await connect(ok.token)).wait("ok"); break;
+    case "暂停": p.send({t:"rest"}); break;
+    case "不看画面": p.send({t:"eyes",on:false}); break;
+    case "后台退出": remote.shutdown(); break;
+  }
+  await vi.waitFor(() => expect(cycles().slice(0,3)).toEqual(["press","press","release"]));
+});
+
+it.each([false,true])("权限收回先记住按键，恢复只补松一次，换助手 %s", async restart => {
+  await live();
+  const current = () => (remote as unknown as {helper: import("node:child_process").ChildProcess}).helper;
+  const status = (input:boolean) => current().stdout!.emit("data",Buffer.from(JSON.stringify({k:"status",input,screen:true,keys:true})+"\n"));
+  Object.assign(remote,{keysEnabled:true});
+  deliver({t:"input",e:{k:"press",code:"KeyW",down:true}});
+  deliver({t:"input",e:{k:"raw",code:"ShiftLeft",down:true}});
+  status(false);
+  status(false);
+  await vi.waitFor(()=>expect(events().some(e=>e.k==="release")).toBe(true));
+  if (restart) {
+    const old = current();
+    old.kill("SIGKILL");
+    await once(old,"exit");
+    await vi.waitFor(()=>expect(remote.state().perms.input).toBe(true));
+  }
+  status(true);
+  status(true);
+  deliver({t:"input",e:{k:"text",s:"a"}});
+  await vi.waitFor(()=>expect(events().some(e=>e.k==="text")).toBe(true));
+  expect(events().filter(e=>e.codes || e.k==="text")).toEqual([
+    {k:"release",codes:["KeyW","ShiftLeft"]},{k:"text",s:"a"}
+  ]);
+});
+
+it.each(["press","raw"] as const)("强杀后第一条指令只补松一次 %s，迟到的抬键无效", async k => {
+  // 这里的旧助手夹具默认不声明实体键盘能力。
+  const file = join(dir,"helper");
+  writeFileSync(file,readFileSync(file,"utf8").replace('"input":true','"input":true,"keys":true'));
+  Object.assign(remote,{rawCapable:true});
+  const p = await live();
+  const pid = () => Number(readFileSync(join(dir,"input-pid"),"utf8"));
+  const old = pid();
+  const send = (down:boolean) => p.send({t:"input",e:{k,code:"KeyW",down}});
+  send(true);
+  if (k === "press") send(true);
+  await vi.waitFor(() => expect(events().filter(e=>e.k===k)).toHaveLength(k==="press" ? 2 : 1));
+  process.kill(old,"SIGKILL");
+  await vi.waitFor(() => {
+    expect(pid()).toBeGreaterThan(1);
+    expect(pid()).not.toBe(old);
+    expect(events()[0]).toEqual({k:"release",codes:["KeyW"]});
+  });
+  send(false);
+  p.send({t:"input",e:{k:"text",s:"a"}});
+  await vi.waitFor(()=>expect(events().some(e=>e.k==="text")).toBe(true));
+  expect(events().filter(e=>e.codes || e.k===k)).toEqual([{k:"release",codes:["KeyW"]}]);
+});
+
+it.each(["管道积压","帧长度异常"])("%s 时忽略 SIGTERM 的助手约半秒后也会被替换", async reason => {
+  const file = join(dir,"helper");
+  writeFileSync(file,readFileSync(file,"utf8").replace("#!/bin/sh", "#!/bin/sh\ntrap '' TERM"));
+  await live();
+  const current = () => (remote as unknown as {helper: import("node:child_process").ChildProcess}).helper;
+  const child = current();
+  deliver({t:"input",e:{k:"press",code:"KeyW",down:true}});
+  await vi.waitFor(()=>expect(events().some(e=>e.k==="press")).toBe(true));
+  const kill = vi.spyOn(child,"kill");
+  const exit = once(child,"exit");
+  const start = performance.now();
+  if (reason==="管道积压") {
+    Object.defineProperty(child.stdin!, "writableLength",{value:2**21});
+    deliver({t:"input",e:{k:"press",code:"KeyW",down:false}});
+    deliver({t:"input",e:{k:"text",s:"a"}});
+  } else {
+    child.stdio[3]!.emit("data",Buffer.alloc(8));
+  }
+  expect(kill.mock.calls).toEqual([["SIGTERM"]]);
+  expect(await exit).toEqual([null,"SIGKILL"]);
+  expect(performance.now()-start).toBeGreaterThanOrEqual(480);
+  expect(kill.mock.calls).toEqual([["SIGTERM"],["SIGKILL"]]);
+  await vi.waitFor(()=>expect(current()?.pid).toBeGreaterThan(1));
+  expect(current()).not.toBe(child);
+  await vi.waitFor(()=>expect(events()[0]).toEqual({k:"release",codes:["KeyW"]}));
 });
 
 it("replaces a half-open connection, rejects replayed token Hello", async () => {

@@ -5,7 +5,8 @@ import { clamp, lerp, smooth } from "./school";
 
 /** id 是哪张截图；at 排在第几个，带小数的只路过、不停；side 往旁边错开多少。 */
 interface Shot { id: string; at: number; side: number; high: number; el: HTMLElement; img: HTMLImageElement; veil: HTMLElement }
-export const picture = (id: string) => asset(`img/app-${id}-${lang()}.webp`);
+const screenTone = () => document.documentElement.dataset.theme === "white" ? "-light" : "";
+export const picture = (id: string) => asset(`img/app-${id}-${lang()}${id === "screen" ? screenTone() : ""}.webp`);
 
 export function createParade(root: HTMLElement, beats: string[], have: Record<string, string>) {
   const glass = beats.indexOf("chat"), line: [string, number, number, number][] = beats.map((id, i) => [id, i, 0, 0]);
@@ -19,7 +20,7 @@ export function createParade(root: HTMLElement, beats: string[], have: Record<st
   return {
     size(a: number, b: number) { w = a; h = b; last = ""; },
     /** 快到了才下图；换语言也走这里。 */
-    load() { const k = lang(); if (k === want) return; want = k; for (const s of shots) { s.img.src = picture(s.id); void s.img.decode().catch(() => {}); } },
+    load() { const k = lang() + screenTone(); if (k === want) return; want = k; for (const s of shots) { s.img.src = picture(s.id); void s.img.decode().catch(() => {}); } },
     /** q 走到第几部，seen 整队露出多少，rise 进出场时上下挪多少。 */
     place(q: number, seen: number, rise: number) {
       const key = seen <= .002 ? "off" : `${q.toFixed(4)} ${seen.toFixed(3)} ${rise.toFixed(3)} ${w} ${h}`; if (key === last) return; last = key;

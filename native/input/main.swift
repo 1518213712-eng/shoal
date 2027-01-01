@@ -43,27 +43,9 @@ func native(_ code: CGKeyCode) -> CGEventFlags {
 let modifierKeys: [(code: CGKeyCode, flag: CGEventFlags)] = [(59, .maskControl), (58, .maskAlternate), (56, .maskShift), (55, .maskCommand)]
 @discardableResult
 func stroke(_ code: CGKeyCode, _ flags: CGEventFlags = [], _ units: [UniChar] = []) -> Bool {
-    let own = units.isEmpty ? native(code) : []
-    // 切换应用、调度中心由系统自己接：要看见修饰键真的按下又松开，不然切换条会留在屏幕上
-    let wrap = units.isEmpty && (code == 48 || !own.isEmpty) ? modifierKeys.filter { flags.contains($0.flag) } : []
-    if dry { emit(["event":"stroke", "code":code, "flags":flags.union(own).rawValue, "wrap":wrap.map(\.code)]); return true }
-    guard let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true),
-          let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) else { return false }
-    var pressed: CGEventFlags = []
-    func turn(_ key: CGKeyCode, _ on: Bool) {
-        guard let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: on) else { return }
-        event.type = .flagsChanged; event.flags = pressed; event.post(tap: .cghidEventTap)
-    }
-    for m in wrap { pressed.insert(m.flag); turn(m.code, true) }
-    defer { for m in wrap.reversed() { pressed.remove(m.flag); turn(m.code, false) } }
-    for event in [down, up] {
-        event.flags = flags.union(own)
-        if !units.isEmpty {
-            event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-        }
-        event.post(tap: .cghidEventTap)
-    }
-    return true
+    if dry && !traceKeys { emit(["event":"stroke", "code":code, "flags":flags.rawValue, "wrap":[]]); return true }
+    guard postKey(code, down:true, flags:flags, units:units) else { return false }
+    return postKey(code, down:false, flags:flags, units:units)
 }
 
 // 熄屏时按键可能只唤醒屏幕。优先直接请求锁屏，不依赖辅助功能和当前显示器。
@@ -113,7 +95,8 @@ func media(_ code: Int) {
 
 var mouseFlags = [CGMouseButton: CGEventFlags]()
 func mouse(_ button: CGMouseButton, _ down: Bool, _ count: Int = 1, _ mods: CGEventFlags? = nil) {
-    let flags = mods ?? (down ? [] : mouseFlags[button] ?? [])
+    let local = mods ?? (down ? [] : mouseFlags[button] ?? [])
+    let flags = local.union(heldModifiers)
     let type: CGEventType = button == .left
         ? (down ? .leftMouseDown : .leftMouseUp) : (down ? .rightMouseDown : .rightMouseUp)
     guard let point = here() else { return }
@@ -124,14 +107,14 @@ func mouse(_ button: CGMouseButton, _ down: Bool, _ count: Int = 1, _ mods: CGEv
         event.setIntegerValueField(.mouseEventClickState, value:Int64(count))
         event.post(tap:.cghidEventTap)
     }
-    mouseFlags[button] = down ? flags : nil
+    mouseFlags[button] = down ? local : nil
     held.removeAll { $0 == button }
     if down { held.append(button) }
 }
 
-func releaseAll() {
+func releaseAll(recover: [String] = []) {
     cancelWheel()
-    releaseKeys()
+    releaseKeys(recover:recover)
     keyGuard.stop()
     for button in held { mouse(button, false) }
 }
@@ -144,7 +127,7 @@ func spent(_ msg: Message) -> Bool {
 func handle(_ msg: Message) {
     guard let k = msg["k"] as? String else { return }
     switch k {
-    case "raw": rawKey(msg)
+    case "raw", "press": rawKey(msg)
     case "guardScene" where dry: keyGuard.simulate(msg)
     case "advance" where dry: checkIdle(advance: msg["seconds"] as? Double ?? 0)
     case "status", "ask":
@@ -158,10 +141,10 @@ func handle(_ msg: Message) {
         print("{\"k\":\"status\",\"keys\":true,\"input\":\(AXIsProcessTrusted()),\"screen\":\(CGPreflightScreenCaptureAccess())}")
         fflush(stdout)
     case "media":
-        guard dry || AXIsProcessTrusted(), let key = msg["key"] as? String, let code = mediaKeys[key] else { return }
+        guard canInput, let key = msg["key"] as? String, let code = mediaKeys[key] else { return }
         inputActivity()
         media(code)
-    case "release": releaseAll()
+    case "release": releaseAll(recover:msg["codes"] as? [String] ?? [])
     case "lock":
         print("{\"k\":\"locked\",\"ok\":\(lockScreen())}")
         fflush(stdout)
@@ -188,13 +171,14 @@ func handle(_ msg: Message) {
             simulated = CGRect(x:r[0], y:r[1], width:r[2], height:r[3])
             simulatedHz = msg["hz"] as? Double ?? 60
         }
+        prepareKeyboard()
         startFrames(msg["quality"] as? String ?? "sharp", msg["still"] as? Int ?? 1920)
     default:
         guard !bounds().isEmpty, !unlocking else { return }
         // 和真鼠标一样，黑着时的这一下只点亮，不算点击也不算打字。抬起不叫醒：按着时屏幕黑了，仍要松开。
         let asleep = k != "up" && dark()
         if asleep { touch() }
-        guard dry || AXIsProcessTrusted() else { return }
+        guard canInput else { return }
         inputActivity()
         var flags = CGEventFlags()
         if let raw = msg["mods"] {
@@ -239,14 +223,14 @@ func handle(_ msg: Message) {
         case "text":
             guard let s = msg["s"] as? String, !s.isEmpty, s.utf16.count <= 2000 else { return }
             keyGuard.beforeKey()
-            typeText(s)
+            if !typeSingle(s) { typeText(s) }
         case "key":
             guard let key = msg["key"] as? String, codes[key] != nil || key.unicodeScalars.count == 1 else { return }
             keyGuard.beforeKey()
-            if let code = codes[key] { stroke(code, flags) }
+            if let code = codes[key] { tapKey(code, flags) }
             else if let index = Array(shifted).firstIndex(of: Character(key)) {
-                stroke(physical[index], flags.union(.maskShift))
-            } else { stroke(0, flags, Array(key.utf16)) }
+                tapKey(physical[index], flags.union(.maskShift))
+            } else { tapKey(0, flags, Array(key.utf16)) }
         default: break
         }
     }

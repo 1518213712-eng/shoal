@@ -35,6 +35,8 @@ const state = {
 const store = new Store(home, () => {});
 let history = false;
 const pages: string[] = [];
+const game = process.argv.includes("--game"), gameInputs: Msg[] = [];
+let diagonal = false;
 const s = {
   keep: undefined as { id: string; key: string } | undefined, token: b64(randomBytes(16)), down: false, connections: 0, rests: [] as unknown[], eyes: [] as unknown[],
   calls: [] as string[], wrong: [] as string[], dark: false, locked: false, lost: false, pass: "swordfish", stamp: 1, clip: "电脑上刚复制的", copied: at,
@@ -152,9 +154,17 @@ function connection(ws: WebSocket) {
       const old = phone; phone = me; old?.ws.terminate();
       const fresh = !device && !body.token;
       if (fresh) s.keep = { id: b64(randomBytes(8)), key: b64(randomBytes(32)) };
-      send({ t: "ok", token: s.token, mac: "测试的 Mac", lang: "zh", water: "abyss", display: "1", displays: [{ id: "1", name: "内建", ...(crisp ? { w: 1512, h: 982 } : { w: 960, h: 600 }) }], ice: [], near,
+      send({ t: "ok", ...(game && { press: true }), token: s.token, mac: "测试的 Mac", lang: "zh", water: "abyss", display: "1", displays: [{ id: "1", name: "内建", ...(crisp ? { w: 1512, h: 982 } : { w: 960, h: 600 }) }], ice: [], near,
         can: ["desk", "files", "point", "power", "unlock", "tray", "notify", ...(crisp ? ["crisp"] : [])], ...(fresh && { keep: s.keep }) });
       mac();
+    }
+    if (game && m.t === "input") {
+      gameInputs.push(m.e);
+      if (m.e.k === "press" && m.e.code === "KeyD" && m.e.down && !diagonal && process.env.SHOAL_SHOTS) {
+        diagonal = true;
+        execFileSync("xcrun", ["simctl", "io", process.env.SHOAL_SIM!, "screenshot", "--type=png", path.join(process.env.SHOAL_SHOTS, "W+D.png")], { stdio: "ignore" });
+      }
+      return;
     }
     if (m.t === "ping") return send({ t: "pong", at: m.at });
     if (crisp) {
@@ -228,7 +238,7 @@ const server = http.createServer((req, res) => {
         ({ t: "say", id: "m" + i, at: at + i * 1000, text: i === 122 ? "始" : "编号 " + i, live: i === 122 }))));
       break;
     }
-    case "new": history = false; phone?.ws.terminate(); Object.assign(s, { keep: undefined, down: false, dark: false, locked: false, lost: false, tray: [], calls: [], wrong: [], rests: [], eyes: [], looks: 0, slow: 0, refuse: false, lag: 0, shut: false, sends: [], answers: [] }); if (crisp) Object.assign(crisp.s, { block: on("block"), px: 1206, quality: "auto", link: "", fits: [], relays: 0, starts: 0, inputs: [], sent: 0, acked: 0, big: 0 }); break;
+    case "new": gameInputs.length = 0; history = false; phone?.ws.terminate(); Object.assign(s, { keep: undefined, down: false, dark: false, locked: false, lost: false, tray: [], calls: [], wrong: [], rests: [], eyes: [], looks: 0, slow: 0, refuse: false, lag: 0, shut: false, sends: [], answers: [] }); if (crisp) Object.assign(crisp.s, { block: on("block"), px: 1206, quality: "auto", link: "", fits: [], relays: 0, starts: 0, inputs: [], sent: 0, acked: 0, big: 0 }); break;
     // 从模拟器外面拍，一个像素不差。没给放哪儿就不拍
     case "shot": if (process.env.SHOAL_SHOTS) execFileSync("xcrun", ["simctl", "io", process.env.SHOAL_SIM!, "screenshot", "--type=png", path.join(process.env.SHOAL_SHOTS, q.get("name") + ".png")], { stdio: "ignore" }); break;
     case "block": crisp!.s.block = on("on"); break;
@@ -251,7 +261,7 @@ const server = http.createServer((req, res) => {
       const item = { id, kind: /\.jpg$/.test(name) ? "image" : "file", name, size: statSync(file).size, at: Date.now(), from: { id: "mac", name: "测试的 Mac", kind: "mac" } };
       s.tray.unshift({ item, file }); push({ t: "tray", item }); break;
     }
-    default: out = { pages, connections: s.connections, online: !!phone, code: !!waiting, rests: s.rests, eyes: s.eyes, sends: s.sends, answers: s.answers, modes: Object.fromEntries(state.talks.map(k => [k.id, k.mode])), calls: s.calls, wrong: s.wrong, clip: s.clip, dark: s.dark, locked: s.locked, tray: s.tray.map(x => x.item), looks: s.looks, ...crisp?.s };
+    default: out = { pages, ...(game && { inputs: gameInputs }), connections: s.connections, online: !!phone, code: !!waiting, rests: s.rests, eyes: s.eyes, sends: s.sends, answers: s.answers, modes: Object.fromEntries(state.talks.map(k => [k.id, k.mode])), calls: s.calls, wrong: s.wrong, clip: s.clip, dark: s.dark, locked: s.locked, tray: s.tray.map(x => x.item), looks: s.looks, ...crisp?.s };
   }
   res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(out));
 });

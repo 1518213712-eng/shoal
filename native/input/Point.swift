@@ -23,7 +23,7 @@ func emit(_ record: Message) {
 func place(_ p: CGPoint) {
     spot = clamp(p, bounds())
     movedAt = Date()
-    let flags = held.last.flatMap { mouseFlags[$0] } ?? []
+    let flags = (held.last.flatMap { mouseFlags[$0] } ?? []).union(heldModifiers)
     if dry { return emit(["flags":flags.rawValue,"event":held.isEmpty ? "move":"drag","x":spot.x,"y":spot.y,"seq":seq]) }
     let type: CGEventType = held.isEmpty ? .mouseMoved : held.last == .left ? .leftMouseDragged : .rightMouseDragged
     let event = CGEvent(mouseEventSource:nil, mouseType:type, mouseCursorPosition:spot, mouseButton:held.last ?? .left)

@@ -14,7 +14,7 @@ final class MessageTests: XCTestCase {
     private func check(_ what: String, _ v: JSON) throws -> Bool { try XCTUnwrap(ask(["op": "check", "what": what, "value": v])["ok"] as? Bool) }
 
     func testEveryPhoneMessagePassesTheRealValidator() throws {
-        let inputs: [InputMsg] = [.move(dx: 0.1, dy: -1), .to(x: 0, y: 1), .down(.left), .up(.right), .click(.left, n: 3), .scroll(dx: 0, dy: 0.5), .text("你好 🐟"), .key("Enter"), .key("c", mods: [.cmd, .shift]), .key("ArrowLeft", mods: Mod.allCases), .key("Space", mods: [.cmd])]
+        let inputs: [InputMsg] = [.press("KeyW", down: true), .press("KeyW", down: false), .move(dx: 0.1, dy: -1), .to(x: 0, y: 1), .down(.left), .up(.right), .click(.left, n: 3), .scroll(dx: 0, dy: 0.5), .text("你好 🐟"), .key("Enter"), .key("c", mods: [.cmd, .shift]), .key("ArrowLeft", mods: Mod.allCases), .key("Space", mods: [.cmd])]
         for i in inputs { XCTAssertTrue(try check("input", i.json), "\(i)"); XCTAssertTrue(try check("phone", PhoneMsg.input(i).json)) }
         let all: [PhoneMsg] = [
             .answerSdp("v=0"), .ice(IceCandidate(candidate: "c", sdpMid: "0", sdpMLineIndex: 0, usernameFragment: "u")), .ice(IceCandidate(candidate: "c")), .relay, .ack(1), .look(display: "12", quality: .smooth), .look(display: nil, quality: .sharp), .look(display: nil, quality: nil), .fit(px: 320, quality: .auto), .fit(px: 16384, quality: .sharp), .fit(px: nil, quality: .smooth),

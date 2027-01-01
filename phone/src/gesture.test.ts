@@ -15,7 +15,8 @@ async function setup() {
   const el = () => ({style:{},closest:()=>null,append:vi.fn(),replaceChildren:vi.fn(),setAttribute:vi.fn(),
     addEventListener:vi.fn(),getBoundingClientRect:()=>rect});
   const rect = {width:400,height:300,left:12,top:25};
-  vi.stubGlobal("document",{...el(),createElementNS:el});
+  const doc = {...el(),createElementNS:el};
+  vi.stubGlobal("document",doc);
   vi.stubGlobal("addEventListener",vi.fn());
   vi.stubGlobal("window",{...el(),setTimeout,clearTimeout});
   const {StageController} = await import("./gesture");
@@ -30,7 +31,7 @@ async function setup() {
     const touches = points.map(([x,y],identifier)=>({identifier,clientX:x+rect.left,clientY:y+rect.top}));
     target.addEventListener.mock.calls.find(([name])=>name===kind)![1]({currentTarget:target,target,touches,targetTouches:touches,preventDefault:vi.fn()});
   }
-  return {g,touch,rect,out,surface};
+  return {g,touch,rect,out,surface,doc};
 }
 
 it("阈值前不动，越过不补死区，手指抬起的微动不算，双击和长按拖动仍可用",async()=>{
@@ -96,4 +97,16 @@ it("放大平移和旋转后按渲染变换反算坐标，黑边不点",async()=
     touch("touchstart",[width/2,height/2]); touch("touchend");
     expect(out.at(-1)).toMatchObject({k:"click",x:(width/2-tx)/parseFloat(style.width)/z,y:(height/2-ty)/parseFloat(style.height)/z,snap:true});
   }
+});
+
+it("拖动中另一指按游戏键，直到画面那一指离开才松鼠标",async()=>{
+  const {touch,out,doc}=await setup();
+  touch("touchstart",[50,80]);
+  vi.advanceTimersByTime(400);
+  touch("touchmove",[110,85]);
+  const start=doc.addEventListener.mock.calls.find(([name])=>name==="touchstart")![1];
+  start({target:{closest:(s:string)=>s==="#game-keys"}});
+  expect(out.at(-1)?.k).toBe("drag");
+  touch("touchend");
+  expect(out.at(-1)?.k).toBe("up");
 });

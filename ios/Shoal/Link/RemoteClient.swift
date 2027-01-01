@@ -36,6 +36,7 @@ struct Snapshot {
     var unsaved = false
     var water: String?
     var macVersion: String?
+    var press = false
     var mac = ""
     var displays: [Display] = []
     var display = ""
@@ -487,6 +488,10 @@ struct DirectRetry {
     }
     func input(_ e: InputMsg) {
         guard snap.phase == .live, !sleeping, !changingDisplay else { return }
+        if case let .press(_, down) = e {
+            guard snap.press, !down || (!snap.frozen && snap.link != nil && snap.inputAllowed) else { return }
+            return reliable(String(decoding: encode(e.json), as: UTF8.self))
+        }
         if snap.can.contains(.point) {
             if snap.frozen || snap.link == nil {
                 if case .up = e, let m = pointer.encode(e) { point(m) }
@@ -1080,6 +1085,7 @@ struct DirectRetry {
             if let water { $0.water = water }
             $0.usingDevice = self.target?.device != nil
             $0.macVersion = ok.macVersion
+            $0.press = ok.press == true
             $0.mac = ok.mac; $0.displays = ok.displays; $0.display = ok.display; $0.link = nil; $0.route = nil
             if let active { $0.screen = CGSize(width: active.w, height: active.h) }
         }

@@ -54,7 +54,7 @@ struct PointInput: Encodable {
     func encode(_ e: InputMsg) -> PointInput? {
         guard epoch > 0 else { return nil }
         switch e {
-        case .key, .text: return nil
+        case .key, .text, .press: return nil
         case let .move(dx,dy): return position(at.x+dx,at.y+dy)
         case let .to(x,y): return position(x,y)
         case let .click(b,n):

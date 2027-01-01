@@ -1,5 +1,27 @@
 [
   {
+    "version": "0.3.9",
+    "date": "2027-01-01",
+    "zh": {
+      "added": [
+        "用手机遥控 Mac 时，在手机键盘上点一个字母，Mac 收到的就是真实的按键，游戏也能认。以前只送过去文字，按 W、A、S、D 没有反应。",
+        "遥控页新增「游戏键」：屏幕上的 W、A、S、D（可切成方向键）、空格、Shift 和 Q、E、R、F，能一直按住，也能几个键一起按。手指放在 W 和 D 之间的角上，两个键会一起按下。",
+        "开着「游戏键」时，iPhone App 的键盘会换成英文键盘，外接键盘的按下和松开也照实传过去。",
+        "断线、切到后台、锁屏或结束遥控时，按着的键会自动松开。",
+        "Mac 和手机都要更新。Mac 还是旧版时，手机上不显示「游戏键」。少数直接读取键盘硬件的游戏收不到模拟按键。"
+      ]
+    },
+    "en": {
+      "added": [
+        "When you control your Mac from your phone, each letter you tap on the phone’s keyboard now reaches the Mac as a real key press, so games respond to it. Before, only text was sent, and W, A, S and D did nothing in games.",
+        "The remote control screen now has Game keys: W, A, S, D (or the arrow keys), Space, Shift, Q, E, R and F. Hold them down or press several at once. Touch the corner between W and D to press both.",
+        "While Game keys are on, the iPhone app switches to an English keyboard, and an external keyboard sends both key presses and releases.",
+        "Held keys are released when the connection drops, the app goes into the background, the Mac locks or you stop controlling it.",
+        "Update both your Mac and your phone. If your Mac is on an older version, you won’t see Game keys on your phone. A few games that read keyboard hardware directly cannot receive simulated key presses."
+      ]
+    }
+  },
+  {
     "version": "0.3.8",
     "date": "2026-12-31",
     "zh": {

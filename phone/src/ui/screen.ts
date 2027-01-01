@@ -1,3 +1,4 @@
+import { gameKeys } from "../game";
 import { mountScene } from "../look/scene";
 import { isWater } from "../../../shared/waters";
 import { tokens } from "../gen";
@@ -153,6 +154,7 @@ function applyMode(): void {
 function turn(): void {
   // 老一点的安卓弹出键盘会把窗口压得比宽还矮：宽没变就不是转屏
   if (sideQuery.matches === side || (kb.isOpen() && innerWidth === sideWidth)) return;
+  game.release();
   asks.reveal();
   side = sideQuery.matches;
   sideWidth = innerWidth;
@@ -567,7 +569,7 @@ function render(snap: ClientSnapshot): void {
  appRoot.dataset.demo="true";
  for(const id of ["chat","sidebar","shade"])byId(id).hidden=false;
  pages=pocket(client,showSettings,next=>{
- if(page!==next){hardwareInput.release();stage.interrupt();if(kb.isOpen())kb.close();}
+ if(page!==next){client.releaseKeys?.();stage.interrupt();if(kb.isOpen())kb.close();}
  page=next;armHold();
  if(client instanceof RemoteClient)client.eyes(page===-1);
  asks.reveal();queueMicrotask(syncReviews);renderStatus(latestSnap);renderVeil(latestSnap);syncWater()
@@ -579,7 +581,7 @@ function render(snap: ClientSnapshot): void {
   if (pages && client instanceof RemoteClient) client.eyes(page === -1);
   appRoot.dataset.live = String(snap.phase === "live");
   if (was.can !== snap.can) hardwareInput.labels();
-  if (snap.phase !== "live" || !snap.perms.screen || !snap.perms.input) hardwareInput.release();
+  if (snap.phase !== "live" || !snap.perms.screen || !snap.perms.input) client.releaseKeys?.();
   const live = snap.phase === "live", lost = !live && up;
   topbar.hidden = !up;
   padEl.hidden = !up || currentMode() !== "trackpad";
@@ -589,6 +591,7 @@ function render(snap: ClientSnapshot): void {
   if (!live && was.phase === "live") stage.interrupt();
   if (!live && kb.isOpen()) kb.close();
   bottombar.hidden = !up || kb.isOpen();
+  game.render(live ? snap.press : undefined, kb.isOpen(), lang, snap.screen);
   keybar.hidden = !live || !kb.isOpen();
   // 断一下网面板不关：接上以后还在原来那一段
   if (!live && !lost) progress.close();
@@ -648,7 +651,7 @@ const client: ClientLike = demoMode
       },
       onSwap() {
         kb.endSegment();
-        hardwareInput.release();
+        client.releaseKeys?.();
         stage.interrupt();
         holdFrame(); jpeg.reset();
         hasDirectFrame = false; hasRelayFrame = false; resetVideo();
@@ -685,7 +688,7 @@ latestSnap = client.snapshot();
 function covered(open: boolean): void {
   asks.reveal();
   if (open) {
-    hardwareInput.release();
+    client.releaseKeys?.();
     stage.interrupt();
     if (kb.isOpen()) kb.close();
   }
@@ -765,7 +768,10 @@ try { hintSeen = demoMode || far ? 0 : Number(localStorage.getItem(HINT_KEY)) ||
 padHintEl.hidden = hintSeen >= 3;
 
 const canControl = (): boolean => !latestSnap.changingDisplay && (demoMode || !can("point") || !!pointer.epoch) && hasActiveFrame() && holdCanvas.hidden && latestSnap.perms.screen && latestSnap.perms.input;
-const hardwareInput = hardware(client, () => page === -1 && latestSnap.phase === "live" && canControl() && layer().hidden);
+const ready = () => page === -1 && latestSnap.phase === "live" && canControl() && layer().hidden;
+const game = gameKeys(msg => client.sendInput(msg), () => ready() && !menu.isOpen() && !progress.isOpen() && !home.isOpen(), () => stage.layout());
+const hardwareInput = hardware(client, ready, game.keyboard);
+client.releaseKeys = () => { game.release(); hardwareInput.release(); };
 const stage = new StageController(stageEl, padEl, surfaceEl, {
   onInput(msg) {
     if (msg.k === "click" || msg.k === "down") kb.endSegment();
@@ -799,6 +805,7 @@ const stage = new StageController(stageEl, padEl, surfaceEl, {
 });
 
 const kb = new KeyboardController(imeInput, keybar, appRoot, {
+  gameActive: game.active,
   onInput(msg) {
     // 没送出去的文字不能留作下次退格的依据。
     if (latestSnap.screen?.dark && can("unlock")) { kb.endSegment(); return light(); }

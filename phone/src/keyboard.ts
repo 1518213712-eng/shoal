@@ -1,6 +1,7 @@
 import type { InputKey, InputMsg, Mod } from "../../shared/remote";
 
 export interface KeyboardCallbacks {
+  gameActive?: () => boolean;
   onInput: (msg: InputMsg) => void;
   onVisibilityChange: (open: boolean) => void;
   onViewportChange: () => void;
@@ -172,6 +173,12 @@ export class KeyboardController {
       // 空框时只有占位字真的被删掉才转发，长按会反复删掉补上的占位字。
       if (!this.sent && !this.textarea.value && (!ie.inputType || ie.inputType === "deleteContentBackward")) {
         return this.sendKey("Backspace");
+      }
+      // 游戏时逐键清空上下文，避免输入法把前几个字母当作一个词回改。
+      if (this.cb.gameActive?.() && ie.inputType === "insertText" &&
+          !this.sent && !this.afterCommit && !this.activeMods().length && /^[a-zA-Z]$/.test(ie.data ?? "")) {
+        this.cb.onInput({ k: "text", s: ie.data! });
+        return this.endSegment();
       }
       this.syncText(ie.inputType);
     });

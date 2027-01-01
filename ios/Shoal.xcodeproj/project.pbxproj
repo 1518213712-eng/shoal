@@ -62,6 +62,7 @@
 		69179C8C4CDBEA3CBAEE390A /* RemoteClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E4B4634684B812B864634D2 /* RemoteClient.swift */; };
 		6A2081C445F49FB139BC769B /* ShoalSerif-600.otf in Resources */ = {isa = PBXBuildFile; fileRef = 6CD2FED0F68CD76DE7B886E4 /* ShoalSerif-600.otf */; };
 		6FF7D92217046BA1ABA4498C /* AskGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76AF7EE0B1B8C362DA711E90 /* AskGate.swift */; };
+		70667D94C2F2C88352A9D177 /* GameFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58CD1352DF151EDE61142D5A /* GameFlow.swift */; };
 		719A236ED5DDCC374405900F /* Computer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F30292ECAC035BF9B9E9AA1C /* Computer.swift */; };
 		71D3DC848F8046E55E810D25 /* ProgressViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = D755872E67C7F4221E25064C /* ProgressViews.swift */; };
 		7350668071EE91E579292123 /* Timeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAC25564F90E83CF5F966A08 /* Timeline.swift */; };
@@ -76,6 +77,7 @@
 		836D96A3D2B77A4531AD45C9 /* Notice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CD2230733286376180C24B1 /* Notice.swift */; };
 		8545385BEC4E29930936718B /* Water.swift in Sources */ = {isa = PBXBuildFile; fileRef = 580FE13CFAF22DAD5C9FA754 /* Water.swift */; };
 		87F9FCE33DA8C00312FACA3C /* TouchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9170D567068F4979838EA4AB /* TouchTests.swift */; };
+		88EC5DFAD59A5E4DD2E486C2 /* GameKeysTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAC1F9AA1E57D28717EAD239 /* GameKeysTests.swift */; };
 		8940B0BB9B1133175D4602E9 /* Face.swift in Sources */ = {isa = PBXBuildFile; fileRef = B273B3CC6BC183D1237DE2D9 /* Face.swift */; };
 		894F4530B54D69A98B469FFC /* Waters.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C1A2A22AE1636D3125AEC54 /* Waters.swift */; };
 		89F6C764B51FA1D7BE27FBC0 /* ReturnFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = C360804FABBBD471051ABA69 /* ReturnFlow.swift */; };
@@ -90,8 +92,10 @@
 		A3CAA7DC23A0683D0CE93DE5 /* Mobile.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9A54F4143379D16D0D12DB6 /* Mobile.swift */; };
 		A50D16022BD5706D81A79B1A /* CrispFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A280F9E2127839863075B5 /* CrispFlow.swift */; };
 		A5298A71B974AE09DA8D93CC /* MessageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51D7E96FB046089EB66DF49F /* MessageTests.swift */; };
+		A567BD44199A4CBEC83C06C3 /* GamePad.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6DF51B09247D661BC22FBF65 /* GamePad.swift */; };
 		A5E17A70BA3DACEFDA13F119 /* Icons.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 1DCEA6FA0ACF89784F534356 /* Icons.xcassets */; };
 		A65549732E5760AFB70D079C /* Composer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85227FEA099C9898A5499686 /* Composer.swift */; };
+		A74DC89606D4A2435F6C1419 /* GameKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9998294603AD7A8D7139C9FB /* GameKeys.swift */; };
 		A7D7E6172D6FCDAE9DE49923 /* Menu.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF42413D1924DFE29B47FD48 /* Menu.swift */; };
 		ACCA41ED567D2B5548F5145C /* Sidebar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F1BB0683EB4277F1A441EA4 /* Sidebar.swift */; };
 		B51933D4251FCCA6E9A38C14 /* Pages.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8548BA9EE079899AF570B91 /* Pages.swift */; };
@@ -212,6 +216,7 @@
 		57D763A1EE6B0C898A23B54A /* SettingsPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsPage.swift; sourceTree = "<group>"; };
 		5803DF6C083B9D5DFFD72E8B /* Atoms.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Atoms.swift; sourceTree = "<group>"; };
 		580FE13CFAF22DAD5C9FA754 /* Water.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Water.swift; sourceTree = "<group>"; };
+		58CD1352DF151EDE61142D5A /* GameFlow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameFlow.swift; sourceTree = "<group>"; };
 		5A1A9AD8E008FEFE60B201A6 /* FlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlowTests.swift; sourceTree = "<group>"; };
 		5B0FB7D677B639A98B835C14 /* PowerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PowerTests.swift; sourceTree = "<group>"; };
 		5B70910312468777C0D39EEE /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
@@ -223,6 +228,7 @@
 		69FD5D331DD10C43DD39B428 /* Prose.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Prose.swift; sourceTree = "<group>"; };
 		6AD3DCDB0ADF9B61B67B5B08 /* SocketWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SocketWire.swift; sourceTree = "<group>"; };
 		6CD2FED0F68CD76DE7B886E4 /* ShoalSerif-600.otf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "ShoalSerif-600.otf"; sourceTree = "<group>"; };
+		6DF51B09247D661BC22FBF65 /* GamePad.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GamePad.swift; sourceTree = "<group>"; };
 		6F1C5DFA199A3D9A4956823E /* Demo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Demo.swift; sourceTree = "<group>"; };
 		751C593C06EF04C959916407 /* Sample.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sample.swift; sourceTree = "<group>"; };
 		76AF7EE0B1B8C362DA711E90 /* AskGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AskGate.swift; sourceTree = "<group>"; };
@@ -238,6 +244,7 @@
 		8F1BB0683EB4277F1A441EA4 /* Sidebar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sidebar.swift; sourceTree = "<group>"; };
 		906E2D5AE4B358EC2B0D9C7B /* Model.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Model.swift; sourceTree = "<group>"; };
 		9170D567068F4979838EA4AB /* TouchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchTests.swift; sourceTree = "<group>"; };
+		9998294603AD7A8D7139C9FB /* GameKeys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameKeys.swift; sourceTree = "<group>"; };
 		99E4242EFE0F2894A6AF6250 /* WidgetFeed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetFeed.swift; sourceTree = "<group>"; };
 		9A1847793F01C1882BE622F2 /* Lanes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Lanes.swift; sourceTree = "<group>"; };
 		9CD2230733286376180C24B1 /* Notice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Notice.swift; sourceTree = "<group>"; };
@@ -267,6 +274,7 @@
 		C514A710C94FFA9A11F193A4 /* DeskLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeskLink.swift; sourceTree = "<group>"; };
 		C6ADEB9B4004011D25510C47 /* Words.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Words.swift; sourceTree = "<group>"; };
 		C907F39EFFB3BD7F3FB3857F /* Clarity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Clarity.swift; sourceTree = "<group>"; };
+		CAC1F9AA1E57D28717EAD239 /* GameKeysTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameKeysTests.swift; sourceTree = "<group>"; };
 		CF42413D1924DFE29B47FD48 /* Menu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Menu.swift; sourceTree = "<group>"; };
 		D23387B5E5A5E5C7035D3E80 /* MoreDemo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoreDemo.swift; sourceTree = "<group>"; };
 		D5C27F1EB5CC73A9884AE6BC /* ShoalWidget.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = ShoalWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -359,6 +367,7 @@
 				8CCB92362F9140C6A9B9C9BE /* ClientTests.swift */,
 				A81371EDC37872CF98B12E11 /* DeskTests.swift */,
 				F12293B588EB040E2472B4C9 /* Frames.json */,
+				CAC1F9AA1E57D28717EAD239 /* GameKeysTests.swift */,
 				1D58472F2FA438EB7BBC4C02 /* GateTests.swift */,
 				0F85A20372C41FF374E19D83 /* GestureTests.swift */,
 				79B69FDA60C9BB64740AD038 /* Kit.swift */,
@@ -473,6 +482,7 @@
 			children = (
 				51A280F9E2127839863075B5 /* CrispFlow.swift */,
 				5A1A9AD8E008FEFE60B201A6 /* FlowTests.swift */,
+				58CD1352DF151EDE61142D5A /* GameFlow.swift */,
 				8053FA3F9B6F058988D01738 /* RealFlow.swift */,
 				C360804FABBBD471051ABA69 /* ReturnFlow.swift */,
 				EA93EDCFAE08A3147D936542 /* WidgetFlow.swift */,
@@ -488,6 +498,7 @@
 				6F1C5DFA199A3D9A4956823E /* Demo.swift */,
 				29C2819D2374633AF9E8C6B4 /* Desk.swift */,
 				B273B3CC6BC183D1237DE2D9 /* Face.swift */,
+				9998294603AD7A8D7139C9FB /* GameKeys.swift */,
 				12740C11A3210E66B1B2250E /* Gesture.swift */,
 				54AB4AE2E5D60622B634C2CA /* Keys.swift */,
 				3C26321074B7C27D509B76EE /* Messages.swift */,
@@ -545,6 +556,7 @@
 			children = (
 				3947BA08026EBA33B666E238 /* App.swift */,
 				1EBD9071335B4839210354BF /* Asks.swift */,
+				6DF51B09247D661BC22FBF65 /* GamePad.swift */,
 				BEE6778D58E16B1761763173 /* Home.swift */,
 				B78526DA1A42BF12D308FCFE /* Live.swift */,
 				906E2D5AE4B358EC2B0D9C7B /* Model.swift */,
@@ -728,6 +740,7 @@
 				7D640865D340367A6B255A41 /* ClarityTests.swift in Sources */,
 				3131552329DC35767F0CA1B9 /* ClientTests.swift in Sources */,
 				02344B9B9687C2C749EF37CC /* DeskTests.swift in Sources */,
+				88EC5DFAD59A5E4DD2E486C2 /* GameKeysTests.swift in Sources */,
 				3560A1DA71490391DE5ED920 /* GateTests.swift in Sources */,
 				353A53ED35768A78045948E5 /* GestureTests.swift in Sources */,
 				A254ECC03325FDCBFD040CA2 /* Kit.swift in Sources */,
@@ -753,6 +766,7 @@
 			files = (
 				A50D16022BD5706D81A79B1A /* CrispFlow.swift in Sources */,
 				1D925F51E81F333F9E4057A6 /* FlowTests.swift in Sources */,
+				70667D94C2F2C88352A9D177 /* GameFlow.swift in Sources */,
 				A3CAA7DC23A0683D0CE93DE5 /* Mobile.swift in Sources */,
 				1F9133148C1A1AB5C34FE7F7 /* RealFlow.swift in Sources */,
 				89F6C764B51FA1D7BE27FBC0 /* ReturnFlow.swift in Sources */,
@@ -797,6 +811,8 @@
 				EB4BE54EA67A52DE4ED1D1F5 /* DirectPeer.swift in Sources */,
 				8940B0BB9B1133175D4602E9 /* Face.swift in Sources */,
 				4EEF8242D5806DE29AA94025 /* Fish.swift in Sources */,
+				A74DC89606D4A2435F6C1419 /* GameKeys.swift in Sources */,
+				A567BD44199A4CBEC83C06C3 /* GamePad.swift in Sources */,
 				686C1F2C058E7E30C64AC6D6 /* Gesture.swift in Sources */,
 				91F45AB10B89D2A25A732C30 /* Glance.swift in Sources */,
 				376457B4FD2C25ABA8B816AB /* Glass.swift in Sources */,
@@ -1001,7 +1017,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 13;
+				CURRENT_PROJECT_VERSION = 14;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEPLOYMENT_POSTPROCESSING = YES;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -1017,7 +1033,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 0.3.8;
+				MARKETING_VERSION = 0.3.9;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				OTHER_SWIFT_FLAGS = "$(inherited) -file-prefix-map $(SRCROOT)=. -debug-prefix-map $(SRCROOT)=.";
@@ -1145,7 +1161,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 13;
+				CURRENT_PROJECT_VERSION = 14;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -1166,7 +1182,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 0.3.8;
+				MARKETING_VERSION = 0.3.9;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;

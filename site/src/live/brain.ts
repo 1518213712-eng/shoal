@@ -116,7 +116,7 @@ export function play(at: At, first: Look, tapes: Record<"zh" | "en", () => Promi
   const news = () => { if (told || !port) return; told = back.timeout(() => { told = 0; port?.change(); }, 16) as number; };
   world.ears.add(p => { if (p.t === "set" ? p.asks || p.settings : p.t === "talk" || p.t === "talk-gone") news(); });
   const phonePort: Port = {
-    snap: () => phase === "live" ? { phase, away: undefined, stuck: false, can: ["desk", "files", "point", "power", "unlock", "tray"], mac: macName(), lang: look.lang, water: settings.water, displays: [{ id: "1", name: word("内建显示器", "Built-in Display"), w: WIN.w, h: WIN.h }] as never, display: "1", link: "direct", rttMs: 12, perms: { screen: true, input: true }, asks: copy(reviews()), talks: copy(phoneBoard(source())), detail: null } : { phase, away, link: null, rttMs: null },
+    snap: () => phase === "live" ? { phase, away: undefined, stuck: false, press: true, can: ["desk", "files", "point", "power", "unlock", "tray"], mac: macName(), lang: look.lang, water: settings.water, displays: [{ id: "1", name: word("内建显示器", "Built-in Display"), w: WIN.w, h: WIN.h }] as never, display: "1", link: "direct", rttMs: 12, perms: { screen: true, input: true }, asks: copy(reviews()), talks: copy(phoneBoard(source())), detail: null } : { phase, away, link: null, rttMs: null },
     async call(op, arg) {
       if (op === "wake") { if (phase === "disconnected") later(500, wakeUp); else if (away) later(2500, wakeUp); return {}; }
       if (op === "leave") { phase = "disconnected"; port?.change(); return {}; }

@@ -39,6 +39,7 @@ enum InputMsg: Equatable {
     case down(MouseButton), up(MouseButton)
     case click(MouseButton, n: Int)
     case scroll(dx: Double, dy: Double)
+    case press(String, down: Bool)
     case text(String)
     case key(String, mods: [Mod] = [])
 
@@ -50,6 +51,7 @@ enum InputMsg: Equatable {
         case let .up(b): ["k": "up", "b": b.rawValue]
         case let .click(b, n): ["k": "click", "b": b.rawValue, "n": n]
         case let .scroll(dx, dy): ["k": "scroll", "dx": dx, "dy": dy]
+        case let .press(code, down): ["k": "press", "code": code, "down": down]
         case let .text(s): ["k": "text", "s": s]
         case let .key(key, mods): mods.isEmpty ? ["k": "key", "key": key] : ["k": "key", "key": key, "mods": mods.map(\.rawValue)]
         }
@@ -201,6 +203,7 @@ enum MacMsg {
     struct Ok: Codable {
         let token: String, mac: String
         var macVersion: String?
+        var press: Bool?
         var lang: String?
         let displays: [Display], display: String, ice: [IceServer]
         var keep: DeviceKey?

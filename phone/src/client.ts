@@ -70,6 +70,7 @@ export interface ClientSnapshot {
   stuck?: boolean;
   /** 电脑上选的水色。 */
   water?: Water;
+  press?: true;
   macVersion?: string;
   mac: string;
   lang?: Lang;
@@ -472,9 +473,10 @@ export class RemoteClient {
   }
 
   sendInput(e: LocalInput): void {
+    if (e.k === "press" && this.snap.press !== true) return;
     if (e.k === "raw" && !this.snap.can?.includes("keys")) return;
-    if (this.snap.phase !== "live" || this.sleeping || (document.hidden && !(e.k === "raw" && !e.down))) return;
-    if (e.k !== "raw" && e.k !== "media" && this.point && !pointer.epoch && e.k !== "text" && e.k !== "key") return;
+    if (this.snap.phase !== "live" || this.sleeping || (document.hidden && !((e.k === "raw" || e.k === "press") && !e.down))) return;
+    if (e.k !== "raw" && e.k !== "press" && e.k !== "media" && this.point && !pointer.epoch && e.k !== "text" && e.k !== "key") return;
     if (this.switching || this.snap.changingDisplay || this.watching === false) {
       if (e.k === "media") this.sendJson({ t: "input", e });
       return;
@@ -1148,6 +1150,7 @@ export class RemoteClient {
           asks: [],
           ...(isWater(msg.water) ? { water: msg.water } : {}),
           home: msg.home === true,
+          press: msg.press,
           macVersion: msg.macVersion,
           mac: msg.mac,
           lang: msg.lang,

@@ -140,6 +140,8 @@ export class StageController {
     };
 
     document.addEventListener("touchstart", e => {
+      // 另一只手按游戏键时，画面上已有的拖动要继续。
+      if ((e.target as Element).closest?.("#game-keys")) return;
       if (this.state !== "idle" && !this.on.contains(e.target as Node)) this.interrupt();
     }, { passive: true, capture: true });
     for (const el of [stage, pad]) {
@@ -352,14 +354,15 @@ export class StageController {
     e.preventDefault();
     const el = e.currentTarget as HTMLElement;
     // 跨区域或第三指打断后，余下的手指不能再拼成一次点击。
-    if (e.touches.length !== e.targetTouches.length || e.touches.length > 2) {
+    const count = Array.from(e.touches).filter(t => !(t?.target as Element | undefined)?.closest?.("#game-keys")).length;
+    if (count !== e.targetTouches.length || count > 2) {
       this.interrupt();
       this.state = "cooldown";
       return;
     }
     this.on = el;
     this.cb.onActivity();
-    if (pointer.epoch && e.touches.length === 1) this.endScroll(true);
+    if (pointer.epoch && count === 1) this.endScroll(true);
 
     if (e.targetTouches.length === 1) {
       const t = e.targetTouches[0]!;

@@ -120,7 +120,7 @@ export class PointerSession {
   }
 
   encode(e: PointerEventInput): PointInput | InputMsg {
-    if (e.k === "text" || e.k === "key") return e;
+    if (e.k === "press" || e.k === "text" || e.k === "key") return e;
     // 旧网关按字段白名单收包，多带一个修饰键也会整次拒掉。
     if (!this.epoch) {
       if (e.k === "scroll") return { k: e.k, dx: e.dx, dy: e.dy };

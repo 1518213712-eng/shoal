@@ -16,7 +16,7 @@ struct LiveFrame: Equatable {
     /** 键盘开着时快捷键条的下沿。 */
     var floor: CGFloat
 
-    init(full: CGSize, insets: EdgeInsets, side: Bool, mode: ControlMode, typing: Bool, keyboard: CGFloat, ratio: CGFloat) {
+    init(full: CGSize, insets: EdgeInsets, side: Bool, mode: ControlMode, typing: Bool, keyboard: CGFloat, ratio: CGFloat, game: Bool = false) {
         self.full = full; self.insets = insets; self.side = side; self.ratio = max(0.4, ratio)
         let bottom = max(insets.bottom - 8, 12)
         floor = typing ? full.height - max(keyboard, bottom) : full.height
@@ -31,12 +31,13 @@ struct LiveFrame: Equatable {
         } else {
             barTop = typing ? floor - Self.strip - 6 : full.height - bottom - Self.bar
             let top = insets.top + 52
+            let limit = barTop - (game ? GamePad.height + 16 : 0)
             if mode == .direct {
-                stage = CGRect(x: 0, y: top, width: full.width, height: max(80, barTop - 10 - top)); pad = .null
+                stage = CGRect(x: 0, y: top, width: full.width, height: max(80, limit - 10 - top)); pad = .null
             } else {
-                let room = barTop - top
-                stage = CGRect(x: 0, y: top, width: full.width, height: max(80, min(full.width / max(0.4, ratio), room * (typing ? 0.72 : 0.56))))
-                pad = CGRect(x: 0, y: stage.maxY, width: full.width, height: max(0, barTop - stage.maxY))
+                let room = limit - top
+                stage = CGRect(x: 0, y: top, width: full.width, height: max(80, min(full.width / max(0.4, ratio), room * (game ? 1 : typing ? 0.72 : 0.56))))
+                pad = CGRect(x: 0, y: stage.maxY, width: full.width, height: max(0, limit - stage.maxY))
             }
         }
     }
@@ -55,7 +56,12 @@ struct Live: View {
         let f = frame
         ZStack(alignment: .topLeading) {
             StageHost(view: m.stage, stage: f.stage, pad: f.pad, label: L(m.mode == .trackpad ? "live.pad" : "live.screen"), held: held)
-            if !f.side && !held && !board.active { hint }
+            if !f.side && !held && !board.active && !m.showPad { hint }
+            if m.showPad && !board.active {
+                GamePad(m: m, frame: f, look: look)
+                    .frame(width: f.full.width, height: f.full.height)
+                    .transaction { $0.animation = nil }
+            }
             // 输密码时让开，免得两张卡叠着
             if !m.unlocking.open { veil }
             // 特大字号时菜单会顶到最上面，玻璃又透，两处字会叠在一起
@@ -74,6 +80,8 @@ struct Live: View {
             }
 
         }
+        .onChange(of: board.active) { if board.active { m.game.releaseAll() } }
+        .onChange(of: m.showPad) { if !m.showPad && !m.typing { m.game.releaseAll() } }
         .onChange(of: m.screenOpen) { if !m.screenOpen { board.close() } }
         .animation(.smooth(duration: 0.3), value: held)
         .animation(.smooth(duration: 0.3), value: m.snap.asks.isEmpty)
@@ -185,7 +193,7 @@ struct Live: View {
                 more.frame(width: LiveFrame.bar, height: LiveFrame.bar).pane(15,small:true)
             }
         }
-        .padding(.horizontal, 16).frame(width: frame.full.width).offset(y: frame.barTop)
+        .padding(.horizontal, m.snap.press ? 10 : 16).frame(width: frame.full.width).offset(y: frame.barTop)
         .transition(.opacity)
     }
     private var column: some View {
@@ -204,6 +212,10 @@ struct Live: View {
             Tool(icon: "bolt", name: T("快捷动作"), labelled: labels) { m.panel = .shortcuts }.disabled(held).accessibilityIdentifier("shortcuts")
         }
         Tool(icon: "keyboard", name: L("live.keyboard"), labelled: labels, on: m.typing) { m.toggleKeys() }.disabled(held || !m.snap.inputAllowed).accessibilityIdentifier("keyboard")
+        if m.snap.press {
+            Tool(icon: "gamecontroller", name: L("game.title"), labelled: labels, on: m.gameEnabled) { m.toggleGame() }
+                .disabled(held || !m.snap.inputAllowed).accessibilityIdentifier("game")
+        }
         // 和旁边几个一样，写的是按下去会怎样
         let pad = m.mode == .trackpad
         Tool(icon: pad ? "bend" : "pad", name: T(pad ? "换触屏" : "换触控板"), voice: L(pad ? "live.toTouch" : "live.toTrackpad"), labelled: labels) { m.toggleMode() }
@@ -290,12 +302,13 @@ private struct Tool: View {
                         else if count > 0 && !size.isAccessibilitySize { Text(String(count)).font(.caption2.bold()).foregroundStyle(look.onMain).frame(minWidth: 16, minHeight: 16).background(look.main, in: .capsule).offset(x: 12, y: -6) }
                     }
                 if labelled && !size.isAccessibilitySize {
-                    ViewThatFits { Text(name).font(.footnote.weight(.medium)).fixedSize(); Text(name).font(.caption2.weight(.medium)).fixedSize(); Color.clear.frame(height: 0) }
+                    Text(name).font(.footnote.weight(.medium)).lineLimit(1).allowsTightening(true)
+                        .minimumScaleFactor(0.65).padding(.horizontal, 1)
                 }
             }
             .foregroundStyle(on ? look.onMain : look.ink).opacity(enabled ? 1 : 0.4)
-            .frame(maxWidth: .infinity, minHeight: 48)
-            .background { if on { Selection() } }
+            .frame(maxWidth: .infinity, minHeight: labelled ? 48 : 44)
+            .background { if on { RoundedRectangle(cornerRadius: 14).fill(look.main) } }
             .contentShape(.rect)
         }
         .buttonStyle(.plain).accessibilityLabel(voice.isEmpty ? name : voice)

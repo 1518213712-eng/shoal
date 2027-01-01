@@ -82,6 +82,13 @@
 "live.direct" = "Direct";
 "live.relay" = "Relay";
 "live.keyboard" = "Keyboard";
+"game.title" = "Game keys";
+"game.arrows" = "Arrows";
+"game.space" = "Space";
+"game.up" = "Up";
+"game.down" = "Down";
+"game.left" = "Left";
+"game.right" = "Right";
 "live.mode" = "Mode";
 "live.trackpad" = "Trackpad";
 "live.touch" = "Touch";
@@ -140,6 +147,8 @@
 "ask.choiceTag" = "Your choice";
 "ask.allow" = "Allow once";
 "ask.deny" = "Deny";
+"ask.review" = "Review first";
+"ask.readOn" = "Keep reading";
 "ask.fold" = "Less";
 "ask.more" = "Details";
 "ask.onMac" = "Review on Mac";

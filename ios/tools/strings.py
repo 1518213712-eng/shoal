@@ -86,6 +86,13 @@ step.now | 正在进行 | In progress
 live.direct | 直连 | Direct
 live.relay | 中转 | Relay
 live.keyboard | 键盘 | Keyboard
+game.title | 游戏键 | Game keys
+game.arrows | 方向键 | Arrows
+game.space | 空格 | Space
+game.up | 上 | Up
+game.down | 下 | Down
+game.left | 左 | Left
+game.right | 右 | Right
 live.mode | 模式 | Mode
 live.trackpad | 触控板 | Trackpad
 live.touch | 触屏 | Touch

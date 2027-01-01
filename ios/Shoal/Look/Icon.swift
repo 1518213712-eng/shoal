@@ -10,7 +10,9 @@ struct DeskIcon: View {
     }
     var body: some View {
         Group {
-            if name == "save" || name == "share" {
+            if name == "gamecontroller" {
+                Image(systemName: name).font(.system(size: min(side, 28), weight: .medium))
+            } else if name == "save" || name == "share" {
                 Image(systemName: name == "save" ? "square.and.arrow.down" : "square.and.arrow.up").font(.system(size: min(side, 28), weight: .regular))
             } else {
                 Image("ic-" + name).resizable().renderingMode(.template).scaledToFit()

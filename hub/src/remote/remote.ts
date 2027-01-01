@@ -32,7 +32,7 @@ import { reach } from "./reach";
 import { findTunnel, tunnel } from "./tunnel";
 import { installCloudflared } from "./install";
 import { accepts } from "./reviews";
-import { host, lanAddress, object, parse } from "./validate";
+import { host, lanAddress, object, parse, rawCodes } from "./validate";
 
 export function executable(file: string) {
   try { accessSync(file, constants.X_OK); return statSync(file).isFile(); } catch { return false; }
@@ -122,7 +122,7 @@ const WAITS = [1000, 2000, 5000, 10000], LONG = 15000;
 const LOOP = 20;
 const MOVES = new Set(["move", "to", "point", "drag", "scroll"]);
 /** 按下去画面多半要变的那几样。滚动只认开头，后面跟着的不算。 */
-const acts = (e: InputMsg) => ["click", "down", "up", "key", "text"].includes(e.k) || (e.k === "raw" && e.down) || (e.k === "scroll" && (!("phase" in e) || e.phase === "begin"));
+const acts = (e: InputMsg) => ["click", "down", "up", "key", "text"].includes(e.k) || ((e.k === "raw" || e.k === "press") && e.down) || (e.k === "scroll" && (!("phase" in e) || e.phase === "begin"));
 const spread = (list: number[]): [number, number] | undefined => {
   if (!list.length) return;
   const l = [...list].sort((a, b) => a - b);
@@ -144,6 +144,8 @@ export class Remote {
   private retry?: NodeJS.Timeout;
   private told = "";
   private darkAt = 0;
+  // 熄屏会清空已转发的按键，但手机还在续期，不能把续期当成一次新的唤醒。
+  private pressUntil = new Map<string, number>();
   /** 人在手机上点了熄屏是什么时候。没人再动它之前，不自己点亮。 */
   private hush?: number;
   /** 有人刚要看画面：等助手说出屏幕黑没黑，黑着就点亮一次。 */
@@ -176,6 +178,8 @@ export class Remote {
   private rawCapable = false;
   private keysEnabled = false;
   private pressed = new Set<string>();
+  private stranded = new Set<string>();
+  private stopping?: ReturnType<typeof spawn>;
   private initial?: NodeJS.Timeout;
   private gate?: ReturnType<typeof gateway>;
   private link?: ReturnType<Fixed["open"]>;
@@ -798,7 +802,7 @@ export class Remote {
     this.desk = this.deps.desk?.(m => { if (this.conn === peer && !this.s.phone?.idle) peer.send(m); }, can, this.s.phone?.device, this.s.phone?.device ? "d:" + this.s.phone.device : "p:" + this.token);
     if (this.deps.reviews) this.setAsks(this.deps.reviews(), true);
     this.conn!.send({
-      t: "ok", can, macVersion: this.deps.macVersion,
+      t: "ok", can, macVersion: this.deps.macVersion, press: true,
       token: this.token!,
       mac: hostname().replace(/\.local$/, ""),
       lang: this.deps.lang(),
@@ -842,6 +846,7 @@ export class Remote {
   }
   /** 输入助手和画面都收掉。连接不在了，idle 的计时也跟着作废。 */
   private halt() {
+    this.pressUntil.clear();
     this.cancelInitial();
     this.calmDown();
     this.lamp = false;
@@ -1327,9 +1332,9 @@ export class Remote {
     this.lift();
   }
   private lift() {
+    this.write({ k: "release" });
     this.pressed.clear();
     this.ahead = undefined;
-    this.write({ k: "release" });
   }
 
   private readonly delivered = new WeakMap<Peer, {
@@ -1390,7 +1395,17 @@ export class Remote {
 
   private input(e: InputMsg) {
     // 手机看不见屏幕的时候点的东西不算数：免得后台的误触动了电脑
+    if (this.s.stage !== "live" || !this.conn || !this.s.perms.input) return;
+    if (e.k === "press" && !Object.hasOwn(rawCodes, e.code)) return;
     if (this.s.phone?.idle || !this.helper || (!this.eyes && e.k !== "media")) return;
+    // 先看管道再改按键记录，触发换助手的那条消息也可能正是抬键。
+    if (this.blocked(this.helper)) return;
+    // 和 raw 分开记，只有转发过按下的键才准免限额抬起一次。
+    if (e.k === "press" && !e.down) {
+      this.pressUntil.delete(e.code);
+      if (this.pressed.delete("press:" + e.code)) this.write(e);
+      return;
+    }
     if (this.mac?.dark && e.k !== "media") return this.stir(e);
     const now = this.now();
     while (this.times.length && now - this.times[0] >= 1000) this.times.shift();
@@ -1420,6 +1435,10 @@ export class Remote {
       this.seq = e.seq;
     }
     if (e.k === "raw") this.pressed.add(e.code);
+    if (e.k === "press") {
+      this.pressUntil.set(e.code, now + 1500);
+      this.pressed.add("press:" + e.code);
+    }
     this.times.push(now);
     this.touch(true);
     this.write(e);
@@ -1439,17 +1458,42 @@ export class Remote {
   }
   /** 屏幕黑着时动了一下：和真鼠标一样只点亮，这一下不算点击。 */
   private stir(e: InputMsg) {
+    if (e.k === "press") {
+      const now = this.now(), until = this.pressUntil.get(e.code) ?? 0;
+      this.pressUntil.set(e.code, now + 1500);
+      if (until > now) return;
+    }
     if (e.k === "up" || e.k === "settle" || (e.k === "raw" && (!e.down || e.again)) || ("phase" in e && (e.phase === "end" || e.phase === "cancel"))) return;
     // 刚点完熄屏，手指离开时带出来的那点移动不算
     if (MOVES.has(e.k) && this.now() - this.darkAt < 1500) return;
     void this.light();
   }
-  private write(msg: ToHelper) {
+  private rememberKeys() {
+    for (const key of this.pressed) this.stranded.add(key.replace(/^press:/, ""));
+  }
+  private blocked(child: ReturnType<typeof spawn>) {
+    if (child === this.stopping) return true;
+    if ((child.stdin?.writableLength ?? 0) <= 1024 * 1024) return false;
+    this.replaceHelper(child);
+    return true;
+  }
+  // 主队列能动时给助手时间松键。卡住时只强杀这一代，不因后续写入重置期限。
+  private replaceHelper(child: ReturnType<typeof spawn>) {
+    if (child !== this.helper || child === this.stopping) return;
+    this.stopping = child;
+    this.rememberKeys();
+    const timeout = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    }, 500);
+    timeout.unref();
+    child.once("exit", () => clearTimeout(timeout));
+    child.kill("SIGTERM");
+  }
+  private write(msg: ToHelper | { k: "release"; codes: string[] }) {
     const stream = this.helper?.stdin;
-    if (!stream?.writable) return;
+    if (!stream?.writable || this.blocked(this.helper!)) return;
     // 助手一时读不过来：移动和问位置的丢掉，后面还会有；攒到一兆就是卡死了，换一个
     if (stream.writableLength > 256 * 1024 && (MOVES.has(msg.k) || msg.k === "where" || msg.k === "status")) return;
-    if (stream.writableLength > 1024 * 1024) return void this.helper?.kill("SIGKILL");
     stream.write(JSON.stringify(msg) + "\n");
   }
   /** 让助手做一件事，等它回那一句。没有助手在跑就临时起一个，做完收掉。没做成是 undefined。 */
@@ -1502,10 +1546,14 @@ export class Remote {
     return true;
   }
   /** 助手自己退出了：重新起一个。一分钟里退了五次还不行，就当没有输入权限，连接照样留着。 */
-  private fell(child: unknown) {
+  private fell(child: ReturnType<typeof spawn>) {
     if (child !== this.helper) return;
     this.deps.log("remote: input helper unavailable");
     this.settle(child);
+    // 正常处理 SIGTERM 的助手在退出前已经松过。崩溃或被强杀时由下一代补齐。
+    if (child === this.stopping && child.exitCode === 0 && this.s.perms.input) this.stranded.clear();
+    else this.rememberKeys();
+    this.stopping = undefined;
     this.helper = undefined;
     this.pressed.clear();
     clearInterval(this.poll);
@@ -1547,7 +1595,7 @@ export class Remote {
           // 长度的最高两位是给采集窗口看的记号（动着的、分块的），原样带过去
           const epoch = all.readUInt32BE(), n = all.readUInt32BE(4) & 0x3fffffff;
           // 对不上长度就再也找不回边界，只能换一个助手
-          if (!n || n > 16 * 1024 * 1024) return void child.kill("SIGKILL");
+          if (!n || n > 16 * 1024 * 1024) return this.replaceHelper(child);
           want = n + 8;
           if (all.length < want) break;
           this.feed(epoch, all.subarray(0, want));
@@ -1561,7 +1609,7 @@ export class Remote {
     child.stdio[3]?.on("error", () => {});
     const fail = () => this.fell(child);
     child.on("error", fail).on("exit", fail);
-    child.stdin!.on("error", fail);
+    child.stdin!.on("error", () => this.replaceHelper(child));
     let reported = false;
     createInterface({ input: child.stdout! }).on("line", (line) => {
       const v = parse(line);
@@ -1577,14 +1625,26 @@ export class Remote {
         return this.cursor(v.x, v.y, v);
       }
       if (v.k !== "status" || typeof v.input !== "boolean" || typeof v.screen !== "boolean") return;
+      if (v.input && this.stranded.size) {
+        // 新助手首次上报时没权限，等恢复后在开放输入前补松。
+        if (reported && !this.s.perms.input) this.write({ k: "release", codes: [...this.stranded] });
+        this.stranded.clear();
+      }
       this.rawCapable = v.keys === true;
       if (!this.rawCapable) this.keysEnabled = false;
       if (reported && v.input === this.s.perms.input && v.screen === this.s.perms.screen) return;
       reported = true;
+      if (!v.input && this.s.perms.input) {
+        // 此时系统已不接收抬键，等权限恢复或新助手接手再补一次。
+        this.rememberKeys();
+        this.release();
+      }
       this.s.perms = { input: v.input, screen: v.screen };
       this.conn?.send({ t: "perms", ...this.s.perms });
       this.emit();
     });
+    // 管道保序，补抬必须早于位置查询、采集和后续输入。收到状态回执前保留以防再次崩溃。
+    if (this.stranded.size) this.write({ k: "release", codes: [...this.stranded] });
     this.pollCursor();
     this.write({ k: "status" });
     this.poll = setInterval(() => this.write({ k: "status" }), 3000);

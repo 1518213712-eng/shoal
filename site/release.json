@@ -1,17 +1,27 @@
 {
   "mac": {
-    "version": "0.3.8",
-    "url": "https://github.com/1518213712-eng/shoal/releases/download/v0.3.8/Shoal-0.3.8-arm64.dmg",
-    "size": "107.1 MB",
+    "version": "0.3.9",
+    "url": "https://github.com/1518213712-eng/shoal/releases/download/v0.3.9/Shoal-0.3.9-arm64.dmg",
+    "size": "107.0 MB",
     "minOS": "macOS 13",
     "arch": "Apple 芯片",
-    "sha256": "93f173b909047a044d9a73486689d4086295da669e9cecfde23a1176250892ad"
+    "sha256": "5854d598520edcef2d45da0b743c4eea3b6f2119e9a9c6b83d3a9009e759f7d7",
+    "bytes": 107045711
   },
   "iphone": {
-    "version": "0.3.8",
-    "url": "https://github.com/1518213712-eng/shoal/releases/download/v0.3.8/Shoal-0.3.8-unsigned.ipa",
-    "size": "22 MB",
+    "version": "0.3.9",
+    "url": "https://github.com/1518213712-eng/shoal/releases/download/v0.3.9/Shoal-0.3.9-unsigned.ipa",
+    "size": "21.7 MB",
     "minOS": "iOS 26",
-    "sha256": "7e88c6ceb8a94d68965ee14fbdbd5b311347e4e5afdc002ce896f85650733234"
+    "sha256": "40f428d9c4a05c199e8f33e12ecec5d199f716df56a4e09c884de086322c4eb4",
+    "bytes": 21734303
+  },
+  "iphoneNoWidget": {
+    "version": "0.3.9",
+    "url": "https://github.com/1518213712-eng/shoal/releases/download/v0.3.9/Shoal-0.3.9-no-widget-unsigned.ipa",
+    "size": "21.5 MB",
+    "minOS": "iOS 26",
+    "sha256": "f46fbc54dea5e63b919a1a0694dfa1e79d8ca32fc55e3fea9ca1a1b600b1583a",
+    "bytes": 21450669
   }
 }

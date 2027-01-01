@@ -75,7 +75,7 @@ export type MacMsg =
   /** 等电脑前的人点「允许」。 */
   | { t: "wait" }
   /** keep：电脑上选了「记住这台手机」。手机把它存起来（localStorage），以后用它握手。 */
-  | { t: "ok"; macVersion?: string; token: string; mac: string; lang: "zh" | "en"; displays: Display[]; display: string; ice: { urls: string }[]; home?: true; keep?: { id: string; key: string }; /** 电脑上选的水色，手机跟着用；tide 和没带都按手机自己的钟点来。 */ water?: Water }
+  | { t: "ok"; macVersion?: string; press?: true; token: string; mac: string; lang: "zh" | "en"; displays: Display[]; display: string; ice: { urls: string }[]; home?: true; keep?: { id: string; key: string }; /** 电脑上选的水色，手机跟着用；tide 和没带都按手机自己的钟点来。 */ water?: Water }
   /** 有哪几块屏幕变了（或者刚刚才知道）。 */
   | { t: "displays"; list: Display[]; display: string }
   | { t: "no"; why: "denied" | "used" | "expired" | "busy" | "closed" }
@@ -139,6 +139,8 @@ export type InputMsg =
   | { k: "scroll"; dx: number; dy: number }
   /** 手机键盘打出来的字，任何语言；输入法选好词才发。 */
   | { k: "text"; s: string }
+  /** 物理键位用 KeyboardEvent.code。按住时每 500 毫秒续期，1500 毫秒没续期自动松开。 */
+  | { k: "press"; code: string; down: boolean }
   | { k: "key"; key: InputKey; mods?: Mod[] };
 export type Mod = "cmd" | "shift" | "alt" | "ctrl";
 export const KEYS = ["Enter", "Backspace", "Delete", "Tab", "Escape", "Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"] as const;

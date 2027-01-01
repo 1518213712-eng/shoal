@@ -622,3 +622,38 @@ h1,h2,h3,.task,.ask-title,.side-item b,.status-title {text-wrap:balance}
   #app[data-layout=full] .key-owner {margin-left:auto}
   #app[data-layout=wide] .key-owner,#app[data-layout=full] .key-owner {white-space:nowrap}
 }
+
+#btn-game { order:-3 }
+#app #screen #btn-game[aria-pressed=true] { color:var(--w-on); background:var(--w-accent) }
+#game-keys {
+  --unit:clamp(48px,13.25vw,58px);
+  display:flex; flex:none; align-items:end; justify-content:space-between;
+  padding:8px max(4px,calc((100% - 7 * var(--unit) - 9px) / 4));
+  pointer-events:none;
+}
+#game-pad,#game-actions {
+  display:grid; grid-template-columns:repeat(3,var(--unit)); grid-auto-rows:var(--unit);
+  pointer-events:auto; touch-action:none; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none;
+}
+#game-actions { pointer-events:none; grid-template-columns:repeat(4,var(--unit)); gap:clamp(0px,calc((100vw - 350px) / 3),3px) }
+#game-keys button {
+  display:grid; place-items:center; border:0; padding:0; font:600 17px system-ui; touch-action:none;
+  background:var(--w-panel); color:var(--ink); border-radius:15px;
+  box-shadow:inset 0 0 0 1px var(--line),inset 0 -3px var(--line);
+}
+#game-actions button { pointer-events:auto }
+#game-pad button { pointer-events:none }
+#game-pad button[data-code=""] { background:none; box-shadow:none; color:var(--soft); font-size:24px }
+#game-keys #game-layout { grid-column:1/-1; justify-self:end; min-width:94px; font-size:14px; background:var(--w-panel); border-radius:24px; box-shadow:none }
+#game-actions button:nth-last-child(-n+2) { grid-column:span 2; font-size:15px }
+#game-keys button[aria-pressed=true] { color:var(--w-on); background:var(--w-accent); box-shadow:inset 0 0 0 2px var(--w-on) }
+#app[data-side=true] #game-keys {
+  position:absolute; z-index:4; bottom:max(10px,var(--low)); left:calc(var(--left) + 10px); right:calc(var(--tray) + 10px);
+  padding:0; --unit:clamp(48px,14vh,60px);
+}
+#app[data-side=true] #game-keys button { opacity:.82 }
+#app[data-side=true] #game-pad button[data-code=""] { color:white; text-shadow:0 1px 3px black }
+#app[data-side=true] #game-keys button[aria-pressed=true] { opacity:1 }
+@media (prefers-reduced-motion:no-preference) {
+  #game-keys button { transition:background-color 80ms,color 80ms }
+}

@@ -1,3 +1,4 @@
+import { externalKeys } from "../external";
 import { KEYS, type Mod } from "../../../shared/remote";
 import type { ClientLike } from "../demo";
 import type { Position } from "../../../product/phone";
@@ -24,7 +25,7 @@ function flags(e: KeyboardEvent | MouseEvent) {
   return mods.length ? { mods } : {};
 }
 
-export function hardware(client: ClientLike, ready: () => boolean) {
+export function hardware(client: ClientLike, ready: () => boolean, gameKey: (event: KeyboardEvent) => boolean) {
   const app = by("app"), surface = by("surface"), fine = matchMedia("(any-pointer: fine)");
   const far = window.shoalFar;
   let active = false, ctrl = false, lastCtrl = -Infinity, wheel = 0;
@@ -56,11 +57,9 @@ export function hardware(client: ClientLike, ready: () => boolean) {
     wheel = 0;
     client.sendInput({ k: "scroll", dx: 0, dy: 0, vx: 0, vy: 0, phase: "end" });
   }
-  const held = new Set<string>();
-  client.releaseKeys = release;
+  const keyboard = externalKeys(key => client.sendInput(key));
   function release() {
-    for (const code of held) client.sendInput({ k: "raw", code, down: false });
-    held.clear();
+    keyboard.release();
     endWheel();
     const pending = press;
     press = last = undefined;
@@ -81,19 +80,12 @@ export function hardware(client: ClientLike, ready: () => boolean) {
   document.addEventListener("pointerdown", e => { if (e.target !== surface && e.target !== keys) release(); }, true);
   document.addEventListener("viewchange", release);
   const key = (e: KeyboardEvent) => {
-    if (!active) return;
+    if (gameKey(e) || !active) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     if (!ready()) return release();
     const raw=client.snapshot().can?.includes("keys");
-    if (raw && e.code) {
-      const down = e.type === "keydown";
-      if (down || held.has(e.code)) {
-        if (down) held.add(e.code);
-        else held.delete(e.code);
-        client.sendInput({ k: "raw", code: e.code, down, ...(down && e.repeat ? { again: true } : {}) });
-      }
-    }
+    if (raw && e.code) keyboard.handle(e);
     if (e.code === "ControlLeft" || e.code === "ControlRight") {
       if (e.type === "keydown" && !e.repeat) ctrl = !e.metaKey && !e.altKey && !e.shiftKey;
       if (e.type === "keyup" && ctrl) {

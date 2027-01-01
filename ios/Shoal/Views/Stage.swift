@@ -154,6 +154,7 @@ final class StageView: UIView {
         }
     }
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        keys.game?.releaseAll()
         for t in touches { if let id = fingers.removeValue(forKey: t) { ocean?.lift(id) } }
         engine.interrupt()
     }
@@ -172,6 +173,16 @@ final class KeyField: UITextView, UITextViewDelegate {
     private var sent = ""
     private var sealed = false
     let model: KeyModel
+    var game: GameKeys? {
+        didSet {
+            guard oldValue !== game else { return }
+            oldValue?.releaseAll()
+            stopRepeat()
+            endSegment()
+            keyboardType = game == nil ? .default : .asciiCapable
+            if isFirstResponder { reloadInputViews() }
+        }
+    }
     /** 正在拼、还没选好的字。 */
     var composing: (String) -> Void = { _ in }
     var opened: (Bool) -> Void = { _ in }
@@ -219,7 +230,7 @@ final class KeyField: UITextView, UITextViewDelegate {
         let ok = super.resignFirstResponder()
         resetting = false
         // 没选完的词不发：人已经走了
-        if ok { stopRepeat(); endSegment(); composing(""); opened(false) }
+        if ok { game?.releaseAll(); stopRepeat(); endSegment(); composing(""); opened(false) }
         return ok
     }
     override func deleteBackward() {
@@ -258,11 +269,15 @@ final class KeyField: UITextView, UITextViewDelegate {
         }
         // 自动修正不能变成 ⌘⌫，也不能消耗下一次快捷键。
         for _ in 0..<backspaces { model.input(.key("Backspace")) }
+        // 按本次新增的总长度判断，避免长粘贴或听写拆成大量消息触发限流。
+        if game != nil && added.count > 32 { return model.text(added) }
         for (i, line) in added.components(separatedBy: "\n").enumerated() {
             if i > 0 { model.key("Enter") }
             for (j, part) in line.components(separatedBy: "\t").enumerated() {
                 if j > 0 { model.key("Tab") }
-                model.text(part)
+                if game != nil && part.utf8.allSatisfy({ $0 < 128 }) {
+                    for letter in part { model.text(String(letter)) }
+                } else { model.text(part) }
             }
         }
     }
@@ -270,6 +285,16 @@ final class KeyField: UITextView, UITextViewDelegate {
     // MARK: 外接键盘
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if let game {
+            // 同批按下时先送修饰键，已处理的按键不再交给 UITextView 插入文字。
+            let keys = presses.compactMap(\.key).sorted {
+                GameKeys.isModifier($0.keyCode.rawValue) && !GameKeys.isModifier($1.keyCode.rawValue)
+            }
+            for key in keys { game.keyboardDown(key.keyCode, flags: key.modifierFlags) }
+            let rest = presses.filter { $0.key == nil }
+            if !rest.isEmpty { super.pressesBegan(rest, with: event) }
+            return
+        }
         var rest = Set<UIPress>()
         for p in presses {
             guard markedTextRange == nil, let k = p.key, let hit = KeyModel.hardware(k.keyCode, k.charactersIgnoringModifiers, k.modifierFlags) else { rest.insert(p); continue }
@@ -281,10 +306,17 @@ final class KeyField: UITextView, UITextViewDelegate {
         if !rest.isEmpty { super.pressesBegan(rest, with: event) }
     }
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if let game {
+            for p in presses { if let key = p.key { game.keyboardUp(key.keyCode) } }
+            let rest = presses.filter { $0.key == nil }
+            if !rest.isEmpty { super.pressesEnded(rest, with: event) }
+            return
+        }
         if presses.contains(where: { $0.key?.keyCode == held }) { stopRepeat() }
         super.pressesEnded(presses, with: event)
     }
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        game?.releaseAll()
         stopRepeat()
         super.pressesCancelled(presses, with: event)
     }

@@ -108,10 +108,13 @@ it("旧电脑保留原消息，新电脑按通道分流，转中继后坐标和�
   const ok = {t:"ok",token:"dummy",display:"2",displays:[{id:"2",w:1440,h:900}],ice:[]};
   const look = {t:"look",display:"2",link:"direct",w:2880,h:1800};
   recv(ok); recv(look);
+  const press = { k:"press", code:"KeyW", down:true } as const;
+  client.sendInput(press);
+  expect(direct).toEqual([]);
   client.sendInput({k:"move",dx:.25,dy:0});
   client.sendInput({k:"click",b:"left"});
   expect(direct.splice(0)).toEqual([{k:"move",dx:.25,dy:0},{k:"click",b:"left"}]);
-  recv({...ok,can:["point"]});
+  recv({...ok,press:true,can:["point"]});
   expect(client.snapshot().quality).toBe("auto");
   recv({...look,epoch:3,local:true});
   client.sendInput({k:"move",dx:.6,dy:0});
@@ -121,6 +124,12 @@ it("旧电脑保留原消息，新电脑按通道分流，转中继后坐标和�
   expect(moves).toEqual([{k:"point",seq:1,epoch:3,x:1439/1440,y:.5,after:0}]);
   expect(direct).toMatchObject([{k:"click",x:1439/1440,seq:2},{k:"key"},{k:"text"}]);
   recv({...look,link:"relay",epoch:3,local:true});
+  client.sendInput(press);
+  expect(relay.at(-1)).toEqual({t:"input",e:{k:"press",code:"KeyW",down:true}});
+  Object.assign(document,{hidden:true});
+  client.sendInput({...press,down:false});
+  expect(relay.at(-1)).toEqual({t:"input",e:{k:"press",code:"KeyW",down:false}});
+  Object.assign(document,{hidden:false});
   client.sendInput({k:"to",x:.2,y:.4});
   expect(relay.at(-1)).toMatchObject({t:"input",e:{k:"point",x:.2,y:.4,seq:3,epoch:3,after:2}});
   recv(ok);
@@ -390,7 +399,7 @@ it("1000 组随机延迟、断路和换屏，交给助手的操作恰好是本�
     type Action = Extract<import("../../product/phone").FromPhone,{t:"input"}>;
     let epoch = 0, direct = true, mouse = false, expected:string[] = [], actual:string[] = [];
     const r = Object.assign(Object.create(Remote.prototype), {
-      conn:{send:(msg:unknown)=>setTimeout(()=>p.recv(msg), random(501))}, s:{phone:{link:"direct"}},
+      conn:{send:(msg:unknown)=>setTimeout(()=>p.recv(msg), random(501))}, s:{stage:"live",perms:{input:true},phone:{link:"direct"}},
       pressed:new Set(), keysEnabled:true, eyes:true, helper:{}, now:Date.now,
       delivered:new WeakMap(), times:[], touch:()=>{},
       write:(e:{k:string})=>{

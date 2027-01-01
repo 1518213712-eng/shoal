@@ -51,7 +51,7 @@ struct Root: View {
         GeometryReader { g in
             let side = g.size.width > g.size.height, insets = g.safeAreaInsets
             let full = CGSize(width: g.size.width + insets.leading + insets.trailing, height: g.size.height + insets.top + insets.bottom)
-            let frame = LiveFrame(full: full, insets: insets, side: side, mode: m.mode, typing: m.typing, keyboard: m.keyboard, ratio: m.snap.screen == .zero ? 1.6 : m.snap.screen.width / m.snap.screen.height)
+            let frame = LiveFrame(full: full, insets: insets, side: side, mode: m.mode, typing: m.typing, keyboard: m.keyboard, ratio: m.snap.screen == .zero ? 1.6 : m.snap.screen.width / m.snap.screen.height, game: m.showPad)
             ZStack {
                 if m.up, let p = m.pocket {
                     Deck(p,frame:frame).id(ObjectIdentifier(p)).frame(width:full.width,height:full.height)
@@ -160,6 +160,10 @@ struct Root: View {
         .modifier(WidgetHook(m:m))
         .onChange(of:m.live) { if m.live { m.client.wake.cancel() } }
         .onChange(of: phase, initial: true) { m.scene(phase) }
+        // 横屏左右互换时，画面宽高未变。
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+            if UIDevice.current.orientation.isValidInterfaceOrientation { m.game.releaseAll() }
+        }
         .alert(L("lock.eraseFailed"), isPresented: $m.removalFailed) { Button(L("common.close")) {} }
         // 弹单子的样式在这儿浮在正中、看不到「取消」，说明也淡，用提示框说清楚。
         .alert(phrase("换到 {name}？", ["name": m.parting?.name ?? ""]),

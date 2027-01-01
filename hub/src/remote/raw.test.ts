@@ -27,7 +27,7 @@ it("拒绝未知键、非布尔、抬起时重复和夹带字段", () => {
 function receiver() {
   const writes: {k:string;down?:boolean;s?:string}[] = [], send = vi.fn();
   const r = Object.assign(Object.create(Remote.prototype), {
-    conn:{send}, s:{phone:{link:"direct"}}, pressed:new Set(), keysEnabled:true, eyes:true,
+    conn:{send}, s:{stage:"live",perms:{input:true},phone:{link:"direct"}}, pressed:new Set(), pressUntil:new Map(), keysEnabled:true, eyes:true,
     helper:{}, epoch:1, now:()=>1000, delivered:new WeakMap(), times:[], touch:vi.fn(),
     write:(e:typeof writes[number])=>writes.push(e)
   });
@@ -84,4 +84,57 @@ it("首次重拨后迟到应答不打断定时重试", async () => {
     await h.handleRtc({type:"answer",sdp:"fake"});
     expect(h.seekTimer).toBeDefined();
   } finally { vi.useRealTimers(); vi.unstubAllGlobals(); }
+});
+
+const press = (code: string, down = true) => ({ k: "press" as const, code, down });
+
+it("按住与文字、鼠标共用顺序，未知键位不阻塞确认", () => {
+  const {r,writes,send} = receiver();
+  const sequence = [press("KeyW"), {k:"text",s:"A"}, press("constructor"), {k:"click",b:"left"},
+    press("KeyW"), press("KeyW",false)];
+  for (const i of [5,2,1,3,0,4]) {
+    expect(input(sequence[i])).toBe(true);
+    r.action(sequence[i],i+1,1);
+  }
+  expect(writes).toEqual(sequence.filter((_,i)=>i!==2));
+  expect(send).toHaveBeenLastCalledWith({t:"applied",epoch:1,id:6});
+  for (const bad of [{down:1},{code:13},{again:true},{mods:[]},{seq:1}]) {
+    expect(input({...press("KeyW"),...bad})).toBe(false);
+  }
+});
+
+it("未允许、只读、暂停、无辅助功能权限都不能按，限流时仍可松手", () => {
+  const {r,writes} = receiver();
+  for (const disable of [()=>r.s.stage="ready",()=>r.eyes=false,()=>r.s.phone.idle=true,()=>r.s.perms.input=false]) {
+    disable();
+    for (const e of [press("ShiftLeft"),{k:"text",s:"W"},{k:"click",b:"left"}]) r.action(e);
+    Object.assign(r,{eyes:true,s:{stage:"live",phone:{},perms:{input:true}}});
+  }
+  expect(writes).toEqual([]);
+  r.action(press("KeyW"));
+  r.times = Array(400).fill(1000);
+  r.action(press("KeyW",false));
+  expect(writes).toEqual([press("KeyW"),press("KeyW",false)]);
+});
+
+it("熄屏全松后续期不点亮，松手再按或过期才点亮", () => {
+  const {r} = receiver();
+  let now = 1000;
+  r.now = () => now;
+  r.light = vi.fn();
+  r.action(press("KeyW"));
+  r.mac = {dark:true};
+  r.release();
+  for (let i=0;i<5;i++) {
+    now += 500;
+    r.action(press("KeyW"));
+  }
+  expect(r.light).not.toHaveBeenCalled();
+  r.action(press("KeyW",false));
+  r.action(press("KeyW"));
+  r.action(press("KeyW"));
+  expect(r.light).toHaveBeenCalledTimes(1);
+  now += 1500;
+  r.action(press("KeyW"));
+  expect(r.light).toHaveBeenCalledTimes(2);
 });
